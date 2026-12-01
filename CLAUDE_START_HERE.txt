@@ -1,0 +1,9 @@
+Read docs/PROJECT_HANDOFF.md, docs/INTEGRATION_STATUS.md and CLAUDE.md first. My previous Claude chat was deleted; these files recover the project context.
+
+The original mineplan-earth folder is still the legacy code on main. Codex prepared the reviewed v5.2 IBM engine in:
+C:/Users/Dhruv/Documents/Codex/2026-10-13/ju/work/mineplan-earth-ibm-integration
+Branch: integration/ibm-v52-20261201
+
+Continue IBM engine work in that integration folder. Do not overwrite the old folder from a ZIP. Read docs/reviews/ibm-v52-windows/REVIEW.md there and reproduce the three geometry-bounds defects. Add regression tests and fix those first; preserve streaming indexing and legacy features. Then implement bounded conversion within one plate. Keep provenance, frozen calibration/classification context, output completeness and honest reports. We will merge into main after reviewing and testing the fixes.
+
+First confirm the actual current branch, code state, key issues and your immediate implementation plan from the files. The handoff includes verified Windows results and real 1.75 GB probe reports. Do not claim survey accuracy or IBM approval from internal checks.
