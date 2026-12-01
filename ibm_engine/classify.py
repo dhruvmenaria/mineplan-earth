@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import collections
 import math
+import os
 import re
+import shutil
+import tempfile
 
 from ezdxf import bbox
 from shapely.geometry import LineString, Point, Polygon
 
 from .params import DEFAULT
+from .plate_store import LazyItem, PlateStore
 from .util import (LINEAR_TYPES, polygons_of, ROMAN, ROMAN_INV, parse_year_label, entity_geoms, hatch_polygon, hkey, is_dashed,
                    linetype_class, linetype_of, norm, resolve_aci, rgb_of, safe_union)
 
@@ -45,6 +49,29 @@ class Classifier:
             if d.get("signature"):
                 self._decisions[self._sig_key(d["signature"])].append(d)
         self.new_sig_handles = collections.defaultdict(list)
+        # plate_store mode: item geometry on disk, one store per plate (docs/WITHIN_PLATE_INVENTORY.md)
+        self.stores = {}
+        self.store_dir = None
+        self._own_dir = None
+
+    def _new_store(self, pk):
+        if self.store_dir is None:
+            self.store_dir = self._own_dir = tempfile.mkdtemp(prefix="mineplan-plates-")
+        path = os.path.join(self.store_dir, f"plate_{len(self.stores) + 1}.sqlite")
+        S = self.stores[pk] = PlateStore(path, cache_bytes=int(self.P.plate_store_cache_mb * 2 ** 20))
+        return S
+
+    def close(self):
+        """Release the plate stores (their files are temporary). Compact item fields stay readable."""
+        for S in self.stores.values():
+            try:
+                S.close()
+                os.remove(S.path)
+            except OSError:
+                pass
+        if self._own_dir:
+            shutil.rmtree(self._own_dir, ignore_errors=True)
+            self._own_dir = None
 
     # ------------------------------------------------------------------ names
     def fname(self, plate, key):
@@ -200,7 +227,13 @@ class Classifier:
                 continue
             if "near_text_re" in w:
                 rx = re.compile(w["near_text_re"], re.I)
-                if not any(rx.search(t["s"]) and it["shape"].distance(Point(t["pos"])) <= w.get("near_m", 5) for t in texts):
+                S = self.stores.get(plate)
+                if S is not None:
+                    hit = any(rx.search(texts[S.texts[q]["i"]]["s"])
+                              for _, q in S.texts_within(it["shape"], w.get("near_m", 5), strict=False))
+                else:
+                    hit = any(rx.search(t["s"]) and it["shape"].distance(Point(t["pos"])) <= w.get("near_m", 5) for t in texts)
+                if not hit:
                     continue
             key = rule["feature"]
             if rule.get("require_legend", True) and not self.in_any_legend(key):
@@ -217,7 +250,7 @@ class Classifier:
         p = D.plates[pk]
         doc = D.doc
         u = D.unit_to_m_inv          # metres -> drawing units
-        S = self.R["structural"]
+        SR = self.R["structural"]
         yc = {a: y for a, y in D.year_colours.items()}
         kind = p["kind"]
         year_max = p.get("year") or max(yc.values() or [5])
@@ -228,11 +261,26 @@ class Classifier:
             texts.append({"e": t, "h": t.dxf.handle, "s": D.tstr(t), "pos": D.tpos(t), "aci": resolve_aci(t, doc),
                           "aci_raw": t.dxf.get("color", 256), "height": D.theight(t), "rot": t.dxf.get("rotation", 0),
                           "layer": t.dxf.layer})
+        S = self._new_store(pk) if P.plate_store else None
+        Item = LazyItem if S is not None else dict
+        if S is not None:
+            for i, tx in enumerate(texts):
+                S.add_text({"h": tx["h"], "pos": tx["pos"], "i": i})
+        def setf(it, feat, step, conf, note="", year=None, sub=None):
+            it["feat"], it["step"], it["conf"], it["note"] = feat, step, conf, note
+            if year is not None:
+                it["year"] = year
+            if sub is not None:
+                it["sub"] = sub
+
+        def lines_of(it):
+            return [LineString(g) for k, g in it["geoms"] if k in ("line", "ring") and len(g) >= 2]
+
         items = []
         for e in sorted(p["raw"], key=lambda e: hkey(e.dxf.handle)):
-            it = {"h": e.dxf.handle, "t": e.dxftype(), "e": e, "layer": e.dxf.layer, "aci": resolve_aci(e, doc),
+            it = Item({"h": e.dxf.handle, "t": e.dxftype(), "e": e, "layer": e.dxf.layer, "aci": resolve_aci(e, doc),
                   "aci_raw": e.dxf.get("color", 256), "tc": e.dxf.get("true_color"), "lt": linetype_of(e, doc),
-                  "feat": None, "year": None, "step": None, "conf": None, "note": "", "sub": None, "cands": []}
+                  "feat": None, "year": None, "step": None, "conf": None, "note": "", "sub": None, "cands": []})
             it["rgb"], it["col_src"] = rgb_of(e, doc)
             it["sig"] = D.signature(e)
             gi = D.geometry(e)                      # extract.py: native reader or the app's DXFExtractor
@@ -246,19 +294,6 @@ class Classifier:
                 ins = e.dxf.insert
                 it["center"] = (((min(x for x, _ in pts) + max(x for x, _ in pts)) / 2, (min(y for _, y in pts) + max(y for _, y in pts)) / 2)
                                 if pts else (ins.x, ins.y))
-            items.append(it)
-
-        def setf(it, feat, step, conf, note="", year=None, sub=None):
-            it["feat"], it["step"], it["conf"], it["note"] = feat, step, conf, note
-            if year is not None:
-                it["year"] = year
-            if sub is not None:
-                it["sub"] = sub
-
-        def lines_of(it):
-            return [LineString(g) for k, g in it["geoms"] if k in ("line", "ring") and len(g) >= 2]
-
-        for it in items:
             gs = []
             for k, g in it["geoms"]:
                 if k in ("line", "ring") and len(g) >= 2:
@@ -307,10 +342,26 @@ class Classifier:
                          "🔴" if it["partial_kind"] == "failed" else "🟡", it["h"])
             it["closed"] = any(k == "ring" or (k == "line" and len(g) > 3 and math.dist(g[0], g[-1]) < 1e-3) for k, g in it["geoms"])
 
+            if S is None:
+                items.append(it)
+                continue
+            # plate_store mode: geometry to disk now, only the compact record stays in memory
+            shape = dict.pop(it, "shape")
+            heavy = {"geoms": dict.pop(it, "geoms"), "children": dict.pop(it, "children")}
+            hp = None
+            if dict.__contains__(it, "hpoly"):
+                it["_hp"] = True
+                hp = dict.pop(it, "hpoly")
+            S.add_item(it, shape, heavy, hp)
+            D.geom_cache.pop(it["h"], None)
+        if S is not None:
+            S.freeze()
+            items = S.items
+
         # ============================== pre-passes
         # trees
-        crown_aci = set(S.get("tree_crown_aci", [3]))
-        trunk_aci = set(S.get("tree_trunk_aci", [15]))
+        crown_aci = set(SR.get("tree_crown_aci", [3]))
+        trunk_aci = set(SR.get("tree_trunk_aci", [15]))
         def closed_small(it, acis, max_a=None):
             if it["t"] not in ("LWPOLYLINE", "POLYLINE", "CIRCLE") or it["aci"] not in acis:
                 return False
@@ -345,6 +396,7 @@ class Classifier:
         self.trees[pk] = trees
         # plantation blocks
         yr_texts = [t for t in texts if parse_year_label(t["s"])]
+        yr_idx = {i for i, t in enumerate(texts) if parse_year_label(t["s"])}
         for it in items:
             if it["feat"] or it["t"] not in ("LWPOLYLINE", "POLYLINE") or it["aci"] not in yc:
                 continue
@@ -358,7 +410,10 @@ class Classifier:
                 if not (P.block_min_m2 * u * u < poly.area < P.block_max_m2 * u * u):
                     continue
                 ntree = sum(1 for tr in trees if poly.contains(Point(tr["pos"])))
-                ytx = [t for t in yr_texts if poly.buffer(1 * u).contains(Point(t["pos"]))]
+                if S is not None:
+                    ytx = [texts[S.texts[q]["i"]] for q in S.texts_in(poly.buffer(1 * u), pred=lambda t: t["i"] in yr_idx)]
+                else:
+                    ytx = [t for t in yr_texts if poly.buffer(1 * u).contains(Point(t["pos"]))]
                 if ntree == 0 and not ytx:
                     continue
                 y = parse_year_label(ytx[0]["s"]) if ytx else yc.get(it["aci"])
@@ -374,14 +429,14 @@ class Classifier:
         for it in items:
             if it["t"] == "HATCH" and it.get("hpoly") is not None:
                 hatch_by[(it["sig"]["pattern"], it["aci"])].append(it)
-        dump_pats = {x.upper() for x in S.get("dump_hatch_patterns", ["AR-B88"])}
+        dump_pats = {x.upper() for x in SR.get("dump_hatch_patterns", ["AR-B88"])}
         dump_zone = {}
         for (pat, aci), lst in hatch_by.items():
             if pat in dump_pats:
                 dump_zone[aci] = safe_union([x["hpoly"] for x in lst]).buffer(P.dump_zone_m * u)
-        wall = safe_union([x["hpoly"] for (pat, a), lst in hatch_by.items() if pat in {q.upper() for q in S.get("wall_hatch_patterns", [])} for x in lst])
+        wall = safe_union([x["hpoly"] for (pat, a), lst in hatch_by.items() if pat in {q.upper() for q in SR.get("wall_hatch_patterns", [])} for x in lst])
         wall_zone = wall.buffer(P.wall_zone_m * u) if not wall.is_empty else None
-        msy = safe_union([x["hpoly"] for (pat, a), lst in hatch_by.items() if pat in {q.upper() for q in S.get("msy_hatch_patterns", [])} for x in lst])
+        msy = safe_union([x["hpoly"] for (pat, a), lst in hatch_by.items() if pat in {q.upper() for q in SR.get("msy_hatch_patterns", [])} for x in lst])
         msy_zone = msy.buffer(P.msy_zone_m * u) if not msy.is_empty else None
         self.zones[pk] = {"dump": dump_zone, "wall": wall_zone, "msy": msy_zone}
         dip_texts = [t for t in texts if re.fullmatch(r"\d+\s*°", t["s"])]
@@ -427,8 +482,13 @@ class Classifier:
                 setf(it, *rm)
                 continue
             # a hatch with a feature name written inside it
-            for tx in texts:
-                if it.get("hpoly") is not None and it["hpoly"].buffer(0.5 * u).contains(Point(tx["pos"])):
+            if S is not None:
+                hp_ = it.get("hpoly")
+                in_hatch = [texts[S.texts[q]["i"]] for q in S.texts_in(hp_.buffer(0.5 * u))] if hp_ is not None else []
+            else:
+                in_hatch = texts
+            for tx in in_hatch:
+                if S is not None or (it.get("hpoly") is not None and it["hpoly"].buffer(0.5 * u).contains(Point(tx["pos"]))):
                     k2 = None
                     for rx, lp in [(re.compile(lp["re"], re.I), lp) for lp in self.R.get("label_patterns", [])]:
                         if rx.search(tx["s"]) and lp["feature"] in ("REJECT", "WATER", "MSY", "XDUMP"):
@@ -539,13 +599,27 @@ class Classifier:
                 continue
 
         # ---- closed rings named by a label inside them ("AREA OF WORKING 2.59 HECT"): smallest ring wins
-        rings = [(ring_poly(it), it) for it in items if not it["feat"] and it["t"] in LINEAR]
-        rings = [(pg, it) for pg, it in rings if pg is not None and pg.is_valid]
+        if S is None:
+            rings = [(ring_poly(it), it) for it in items if not it["feat"] and it["t"] in LINEAR]
+            rings = [(pg, it) for pg, it in rings if pg is not None and pg.is_valid]
+        else:
+            ring_ok = {it["_seq"] for it in items if not it["feat"] and it["t"] in LINEAR}
+
+            def rings_at(pt):
+                out = []
+                for q in S.item_candidates(pt.bounds, 0.0):
+                    if q in ring_ok:
+                        pg = ring_poly(items[q])
+                        if pg is not None and pg.is_valid:
+                            out.append((pg, items[q]))
+                return out
         for tx in texts:
             m = re.search(r"AREA\s*OF\s*(.+?)\s*([\d.]+)\s*HECT", tx["s"], re.I)
             if not m:
                 continue
-            holders = [(pg.area, hkey(it["h"]), pg, it) for pg, it in rings if not it["feat"] and pg.contains(Point(tx["pos"]))]
+            pt_ = Point(tx["pos"])
+            holders = [(pg.area, hkey(it["h"]), pg, it) for pg, it in (rings if S is None else rings_at(pt_))
+                       if not it["feat"] and pg.contains(pt_)]
             if not holders:
                 continue
             area, _, pg, it = min(holders, key=lambda x: (x[0], x[1]))
@@ -566,12 +640,17 @@ class Classifier:
             self.ring_labels.setdefault(pk, {})[tx["h"]] = it
             if not ok:
                 D.decide(23, pk, f'Ring {it["h"]} labelled "{tx["s"]}" measures {calc:.4f} ha', "🟡", it["h"])
-        for pg, ring_it in [(ring_poly(x), x) for x in items if x.get("ring_label")]:
+        for pg, ring_it in [(ring_poly(x), x) for x in items if dict.get(x, "ring_label")]:
             zone_r = pg.buffer(0.5 * u)
-            for it in items:
+            if S is not None:
+                inside = [items[q] for q in S.contained_in(
+                    zone_r, pred=lambda r: not r["feat"] and r["t"] in LINEAR and r["aci"] == ring_it["aci"])]
+            else:
+                inside = items
+            for it in inside:
                 if it["feat"] or it["t"] not in LINEAR or it["aci"] != ring_it["aci"]:
                     continue
-                if zone_r.contains(it["shape"]):
+                if S is not None or zone_r.contains(it["shape"]):
                     setf(it, ring_it["feat"], "5", "MEDIUM", f'inside the labelled ring {ring_it["h"]} of the same colour', year=ring_it["year"])
 
         # ---- phase B2: generic index swatch, remaining template rules, layer names
@@ -596,10 +675,30 @@ class Classifier:
 
         # ============================== cascade 4-6 for the rest
         resolved = [it for it in items if it["feat"] and it["feat"] not in ("EXCLUDED", "UNSUPPORTED", "EXTRACTION_ERROR")]
+        rpos = {it["_seq"]: i for i, it in enumerate(resolved)} if S is not None else None
+
+        def res_add(it):
+            if rpos is not None:
+                rpos[it["_seq"]] = len(resolved)
+            resolved.append(it)
+
+        def resolved_near(shp, d, feat):
+            """Resolved items of a feature with distance < d, in resolution order (as the list filter)."""
+            if S is None:
+                return [o for o in resolved if o["feat"] == feat and o["shape"].distance(shp) < d]
+            hits = S.within(shp, d, strict=True, pred=lambda r: r["feat"] == feat and r["_seq"] in rpos)
+            return [items[q] for q in sorted((q for _, q in hits), key=lambda q: rpos[q])]
         lab_pats = [(re.compile(lp["re"], re.I), lp) for lp in self.R.get("label_patterns", [])]
         BLACK = (7, 256, 0)
 
         def kin(it):
+            if S is not None:
+                def ok(o):
+                    return (o is not it and o["_seq"] in rpos and o["feat"] not in ("PILLARPT", "LEASE")
+                            and o["aci_raw"] == it["aci_raw"] and o["aci"] == it["aci"] and o["lt"].upper() == it["lt"].upper()
+                            and o["t"] in LINEAR_TYPES and it["t"] in LINEAR_TYPES and (o["t"] == "SPLINE") == (it["t"] == "SPLINE"))
+                hit = S.nearest(it["shape"], P.kinship_m * u, strict=False, pred=ok)
+                return (hit[0], items[hit[1]]) if hit else None
             best = None
             for o in resolved:
                 if o is it or o["feat"] in ("PILLARPT", "LEASE"):
@@ -621,18 +720,22 @@ class Classifier:
                 shp = it["shape"]
                 # pit outline pieces first: black solid splines touching a pit piece / beside an existing-pit RL
                 if it["t"] == "SPLINE" and it["aci"] in BLACK and not is_dashed(it["lt"]):
-                    near = [o for o in resolved if o["feat"] == "PIT" and o["shape"].distance(shp) < 0.3 * u]
+                    near = resolved_near(shp, 0.3 * u, "PIT")
                     if near:
                         setf(it, "PIT", "6", "MEDIUM", f'black outline piece joined to pit outline {near[0]["h"]}')
-                        resolved.append(it)
+                        res_add(it)
                         changed = True
                         continue
                 # 4 — attached label (the long same-colour reach is not used for black/white;
                 #     a point-feature label such as "PBH-2" only names a small symbol)
                 lab = None
                 small = it["shape"].length * D.unit_to_m <= 20 if it["t"] != "HATCH" else True
-                for tx in texts:
-                    dd = shp.distance(Point(tx["pos"]))
+                if S is not None:
+                    cand = [(dd, texts[S.texts[q]["i"]]) for dd, q in
+                            S.texts_within(shp, max(P.label_m, P.label_same_colour_m) * u, strict=True)]
+                else:
+                    cand = ((shp.distance(Point(tx["pos"])), tx) for tx in texts)
+                for dd, tx in cand:
                     same = tx["aci"] == it["aci"] and it["aci"] not in BLACK
                     if dd < P.label_m * u or (dd < P.label_same_colour_m * u and same):
                         for rx, lp in lab_pats:
@@ -644,7 +747,7 @@ class Classifier:
                         break
                 if lab:
                     setf(it, lab[0], "4", "MEDIUM", f'label "{lab[1]}" {lab[2] * D.unit_to_m:.1f} m away')
-                    resolved.append(it)
+                    res_add(it)
                     changed = True
                     continue
                 # 5 — containment in a dump zone of another colour
@@ -656,19 +759,26 @@ class Classifier:
                                 setf(it, par[0]["feat"], "5", "MEDIUM",
                                      f'inside the zone of hatch {par[0]["h"]} ({self.fname(pk, par[0]["feat"])[0]}); colour ACI {it["aci"]} differs',
                                      year=par[0]["year"])
-                                resolved.append(it)
+                                res_add(it)
                                 changed = True
                                 break
                     if it["feat"]:
                         continue
-                if it["t"] == "HATCH":
+                if it["t"] == "HATCH" and S is not None:
+                    ihp = it.get("hpoly")
+                    sib = [] if ihp is None else [items[q] for _, q in S.within(
+                        ihp, P.kinship_m * u, strict=False, of="hpoly",
+                        pred=lambda o: o["_seq"] in rpos and o["t"] == "HATCH" and o["feat"]
+                        and o["sig"].get("pattern") == it["sig"].get("pattern") and o["aci"] == it["aci"])]
+                elif it["t"] == "HATCH":
                     sib = [o for o in resolved if o["t"] == "HATCH" and o["feat"] and o["sig"].get("pattern") == it["sig"].get("pattern")
                            and o["aci"] == it["aci"] and o.get("hpoly") is not None and it.get("hpoly") is not None
                            and o["hpoly"].distance(it["hpoly"]) <= P.kinship_m * u]
+                if it["t"] == "HATCH":
                     if sib:
                         o = min(sib, key=lambda x: hkey(x["h"]))
                         setf(it, o["feat"], "6", "MEDIUM", f'same hatch pattern + colour as {o["h"]} ({self.fname(pk, o["feat"])[0]}), adjacent', year=o["year"])
-                        resolved.append(it)
+                        res_add(it)
                         changed = True
                         continue
                 # 6 — kinship
@@ -676,21 +786,21 @@ class Classifier:
                 if k6:
                     o = k6[1]
                     setf(it, o["feat"], "6", "MEDIUM", f'same colour + linetype as {o["h"]} ({self.fname(pk, o["feat"])[0]}), {k6[0] * D.unit_to_m:.2f} m away', year=o["year"])
-                    resolved.append(it)
+                    res_add(it)
                     changed = True
                     continue
                 if it["aci"] == 9 and it["t"] in LINEAR:
-                    near = [o for o in resolved if o["feat"] == "XDUMP" and o["shape"].distance(shp) < 4 * u]
+                    near = resolved_near(shp, 4 * u, "XDUMP")
                     if near:
                         setf(it, "XDUMP", "6", "LOW", f'grey slope tick beside existing dump {near[0]["h"]}; colour differs from the brown swatch')
-                        resolved.append(it)
+                        res_add(it)
                         changed = True
                         continue
                 if it["t"] == "SPLINE" and it["aci"] in BLACK and not is_dashed(it["lt"]):
                     rl = [q for q in black_rl if q.distance(shp) < 8 * u]
                     if rl and self.in_any_legend("PIT"):
                         setf(it, "PIT", "4", "MEDIUM", f"black outline with an existing-pit RL label {rl[0].distance(shp) * D.unit_to_m:.1f} m away")
-                        resolved.append(it)
+                        res_add(it)
                         changed = True
                         continue
         # year from the index colour for year features (year and closure plates only — on layout / conceptual
@@ -736,8 +846,12 @@ class Classifier:
         excl_rx = re.compile(self.R["structural"].get("exclude_text_re", r"$^"))
         pillar_texts = set(p.get("pillar_texts", []))
         labs = []
+        S = self.stores.get(pk)
 
         def near_feat(pos, feats, maxd):
+            if S is not None:
+                hit = S.nearest(Point(pos), maxd, strict=False, pred=lambda r: r["feat"] in feats)
+                return (hit[0], items[hit[1]]) if hit else None
             best = None
             for it in items:
                 if it["feat"] in feats:
@@ -798,9 +912,13 @@ class Classifier:
                             lab.update(feat="PIT", kind="rl_orphan", conf="LOW",
                                        note="black RL text (existing-pit level style); its pit outline is not drawn on this plate")
                             D.decide(23, pk, f'Text {tx["h"]} "{s}" is a black RL with no pit outline within {P.orphan_pit_rl_m:.0f} m — kept under EXIST. PIT labels (LOW)', handle=tx["h"])
+            if lab["feat"] is None and S is not None:
+                hit = S.nearest(Point(pos), P.text_fallback_m * u, strict=True,
+                                pred=lambda r: r["feat"] not in (None, "UNRESOLVED", "PILLARPT", "LEASE") and r["aci"] == aci)
+                best = (hit[0], items[hit[1]]) if hit else None
             if lab["feat"] is None:
-                best = None
-                for it in items:
+                best = None if S is None else best
+                for it in (items if S is None else ()):
                     if it["feat"] in (None, "UNRESOLVED", "PILLARPT", "LEASE") or it["aci"] != aci:
                         continue
                     d = it["shape"].distance(Point(pos))

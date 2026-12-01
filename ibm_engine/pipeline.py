@@ -235,11 +235,23 @@ def current_output(out_dir):
 
 def _run_into(dxf, out, mapping, rules, params, log, overlays, step, cancel=None, provenance=None, prepared=None, batch=None):
     """prepared = (D, C) already analysed (batched mode); batch = {"combined": bool, "shp": "full" | "lease_only" | None}
-    says which cross-plate products this batch may build (None = single pass: everything)."""
+    says which cross-plate products this batch may build (None = single pass: everything). The classifier's plate
+    stores (params.plate_store) are released when the outputs are written; compact item fields stay readable."""
+    held = {}
+    try:
+        return _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel, provenance, prepared, batch, held)
+    finally:
+        C = held.get("C")
+        if C is not None and hasattr(C, "close"):
+            C.close()
+
+
+def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel, provenance, prepared, batch, held):
     if prepared is not None:
         D, C = prepared
     else:
         D, C = analyse(dxf, mapping, rules, params, log, cancel=cancel)
+    held["C"] = C
     D.provenance = provenance or getattr(D, "provenance", {}) or {}
     B = Builder(D, C, params)
     mine = D.mine["mine_name"]

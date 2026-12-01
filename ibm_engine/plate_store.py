@@ -56,18 +56,19 @@ class PlateStore:
 
     # ------------------------------------------------------------------ building
     def add_item(self, rec, shape, geoms=None, hpoly=None):
-        """rec: compact attributes (must hold "h"). shape: shapely geometry (may be empty / None)."""
+        """rec: compact attributes (must hold "h"); kept as the live record (not copied), so feature state set on
+        it later is what the query predicates see. The store adds "_box", "_len" and "_seq". shape: shapely
+        geometry (may be empty / None)."""
         if self.frozen:
             raise RuntimeError("store is frozen")
         ins = len(self._items)
-        r = dict(rec)
+        r = rec
         if shape is not None and not shape.is_empty:
-            b = shape.bounds
-            r["box"] = b
-            r["length"] = shape.length
+            r["_box"] = shape.bounds
+            r["_len"] = shape.length
         else:
-            r["box"] = None
-            r["length"] = 0.0
+            r["_box"] = None
+            r["_len"] = 0.0
         self._items.append(r)
         self.db.execute("INSERT INTO geom VALUES (?,?,?,?)",
                         (ins, wkb.dumps(shape) if shape is not None else None,
@@ -88,9 +89,11 @@ class PlateStore:
         self._ins_of_seq = order
         rows = []
         for seq, r in enumerate(self._items):
-            r["seq"] = seq
-            if r["box"] is not None:
-                x0, y0, x1, y1 = r["box"]
+            r["_seq"] = seq
+            if isinstance(r, LazyItem):
+                r._store = self
+            if r["_box"] is not None:
+                x0, y0, x1, y1 = r["_box"]
                 rows.append((seq, x0, x1, y0, y1))
         self.db.executemany("INSERT INTO item_r VALUES (?,?,?,?,?)", rows)
         self._texts.sort(key=lambda t: hkey(t["h"]))
@@ -235,6 +238,54 @@ class PlateStore:
             gi = self.shape(i)
             if gi is None or gi.is_empty:
                 continue
-            for dd, j in self.within(gi, d, strict=True, pred=lambda r: r["seq"] in want and r["seq"] > i):
+            for dd, j in self.within(gi, d, strict=True, pred=lambda r: r["_seq"] in want and r["_seq"] > i):
                 out.append((i, j))
         return out
+
+
+GEO_KEYS = frozenset(("shape", "geoms", "children", "hpoly"))
+
+
+class LazyItem(dict):
+    """A classifier item whose geometry lives in a PlateStore. Before the store is frozen it is a plain dict
+    (geometry keys removed by the builder). Afterwards "shape", "hpoly" and the extracted "geoms" / "children" are
+    loaded on access through the store's bounded cache; everything else is an ordinary dict value. "hpoly" exists
+    only for items that had one (HATCH), as in the in-memory item ("_hp" flag). Geometry is read-only."""
+    __slots__ = ("_store",)
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._store = None
+
+    def _has(self, k):
+        return k != "hpoly" or dict.get(self, "_hp", False)
+
+    def _geo(self, k):
+        S, seq = self._store, dict.__getitem__(self, "_seq")
+        if k == "shape":
+            return S.shape(seq)
+        if k == "hpoly":
+            return S.hpoly(seq)
+        return S.geoms(seq)[k]
+
+    def __getitem__(self, k):
+        if k in GEO_KEYS and self._store is not None:
+            if not self._has(k):
+                raise KeyError(k)
+            return self._geo(k)
+        return dict.__getitem__(self, k)
+
+    def get(self, k, default=None):
+        if k in GEO_KEYS and self._store is not None:
+            return self._geo(k) if self._has(k) else default
+        return dict.get(self, k, default)
+
+    def __contains__(self, k):
+        if k in GEO_KEYS and self._store is not None:
+            return self._has(k)
+        return dict.__contains__(self, k)
+
+    def __setitem__(self, k, v):
+        if k in GEO_KEYS and self._store is not None:
+            raise TypeError(f"{k} of a stored item is read-only")
+        dict.__setitem__(self, k, v)

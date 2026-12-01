@@ -29,3 +29,13 @@ Validation, Windows / Python 3.13 (legacy interpreter plus the review dependency
 * 1.75 GB drawing, `ibm-large-probe --until plan --strict-batches`: completed in 89.7 s (v5.2: 85.3 s). Index stage 79.1 s. Process peak working set 277 MB (v5.2 review: 236 MB), reached in global analysis, which these changes do not touch, so the difference is probably host variance; not investigated further. All 53,319 entities were measured, and the 11 batches have the same plates and sizes as before.
 
 Unchanged limits: a batch still converts a whole plate (131–159 MiB each on the 1.75 GB drawing); strict mode still omits the combined KMZ and year shapefiles; TEXT/ATTDEF extrusion is still ignored for model-space text points, as in v5.2; LINE/CIRCLE thickness is not bounded. The proposed design for the next step is in `docs/WITHIN_PLATE_DESIGN.md`.
+
+## Update — classifier runs on the plate store (2 December 2026, Claude Code)
+
+`params.plate_store` (default **False**) makes `classify.Classifier` build each item and immediately move its shape, extracted geometry, block children and hatch polygon into a per-plate `PlateStore` (temporary SQLite). It also evicts the entity from `Drawing.geom_cache`. Items become `LazyItem` records that load geometry on access through a bounded cache, so features, KML, shapefiles and checks are unchanged. Each whole-plate loop listed in `WITHIN_PLATE_INVENTORY.md` (C2, C5, C8, C10a–f, template-rule texts, L1, L4) uses an R-tree prefiltered store query with the same thresholds, distance direction and tie-break. The stores are removed when `_run_into` finishes.
+
+Validation:
+
+* `tests/test_plate_store_mode.py`: the synthetic plan and a large synthetic plan give byte-identical deliverables with the store on and off. This holds in single mode with a 10 KB cache and in batched mode. The temporary store files are removed.
+* Real drawings, each run in its own process, with overlays off: Mitra, SHIVSHANKAR, 03-2020 and updated are byte-identical to the archived v5.2 single-pass hashes with the store on, in single and batched mode. In batched mode the only extra files are per-batch internal `traceability.csv` copies, which the review's comparison also excluded. Verdicts are unchanged.
+* Peak working set, store off → on (single mode): Mitra 318 → 330 MB, SHIVSHANKAR 244 → 258 MB, 03-2020 263 → 278 MB, updated 840 → 862 MB. **The store alone does not lower the peak.** The peak is still set by the whole-drawing ezdxf document, the entity references kept on records and texts, and the whole-plate placemark tree / KML string. The memory saving needs the next two steps: tiled extraction, so no whole-plate ezdxf document is loaded, and streamed output. Leave the default off until those steps lower the peak.

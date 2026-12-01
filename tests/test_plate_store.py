@@ -46,7 +46,7 @@ def built(tmp_path):
              for i in rnd.sample(range(3000), 300)]
     S = PlateStore(tmp_path / "plate.sqlite", cache_bytes=8 * 1024)     # tiny cache: forces reloads from disk
     for rec, g, geoms in items:
-        S.add_item(rec, g, geoms, hpoly=Polygon(geoms[0][1]) if rec["t"] == "ring" else None)
+        S.add_item(dict(rec), g, geoms, hpoly=Polygon(geoms[0][1]) if rec["t"] == "ring" else None)
     for t in texts:
         S.add_text(t)
     S.freeze()
@@ -62,7 +62,7 @@ def test_handle_order_and_roundtrip(built):
     for seq, (rec, g, geoms) in enumerate(brute):
         assert S.shape(seq).equals_exact(g, 0.0)
         assert S.geoms(seq) == geoms
-        assert S.items[seq]["box"] == g.bounds
+        assert S.items[seq]["_box"] == g.bounds
     assert S.stats["evictions"] > 0 and S.stats["peak_cached_bytes"] <= 8 * 1024
 
 
