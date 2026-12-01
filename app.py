@@ -354,6 +354,9 @@ class App(tk.Tk):
         self.submission_button.pack(side="left")
         ttk.Button(bottom, text="Grouped large export", command=self._export_grouped,
                    style="Soft.TButton").pack(side="left", padx=5)
+        self.ibm_button = ttk.Button(bottom, text="IBM mining plan (all plates)", command=self._ibm_plan,
+                                     style="Soft.TButton")
+        self.ibm_button.pack(side="left", padx=5)
         self.open_button = ttk.Button(bottom, text="Open last export", command=self._open_export, state="disabled")
         self.open_button.pack(side="left", padx=8)
         self.cancel_button = ttk.Button(bottom, text="Cancel", command=self._cancel,
@@ -695,6 +698,11 @@ class App(tk.Tk):
             self.status.set("Grouped export ready: " + result["output"])
         self._run(lambda token, log, progress: grouped_export.export(
             options, folder, government=government, cancel=token, log=log, progress=progress), done)
+
+    def _ibm_plan(self):
+        """Deterministic IBM mining-plan engine: every plate, combined KMZ, shapefiles, QA report."""
+        from ibm_dialog import IBMDialog
+        IBMDialog(self)
 
     def _create_large_subset(self, source, output, selected):
         def done(result):
@@ -1733,7 +1741,7 @@ class App(tk.Tk):
         self.progressbar["value"] = 0
         for button in [self.browse_button, self.scan_button, self.demo_button,
                        self.preview_button, self.export_button, self.submission_button,
-                       self.plan_button, self.review_button, self.control_button]:
+                       self.plan_button, self.review_button, self.control_button, self.ibm_button]:
             button.configure(state="disabled")
         self.file_entry.configure(state="disabled")
         self.cancel_button.configure(state="normal")
@@ -1753,7 +1761,7 @@ class App(tk.Tk):
         self.busy = False
         self.verify_panel.set_busy(False)
         for button in [self.browse_button, self.scan_button, self.demo_button,
-                       self.preview_button, self.export_button]:
+                       self.preview_button, self.export_button, self.ibm_button]:
             button.configure(state="normal")
         self.review_button.configure(
             state="normal" if self.scanned_path else "disabled")

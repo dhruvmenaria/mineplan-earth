@@ -1,0 +1,129 @@
+{
+ "file": "BHAREWA, BIHARAKALA, TIKARKALA FINAL.dxf",
+ "until": "index",
+ "status": "completed",
+ "error": null,
+ "last_progress": null,
+ "seconds": 79.8,
+ "engine": "1.4.0",
+ "process_peak_mb": 161.8,
+ "private_memory": "commit charge",
+ "stages": [
+  {
+   "stage": "1-2 stream index + block extents",
+   "seconds": 79.68,
+   "rss_before_mb": 71.1,
+   "rss_after_mb": 134.7,
+   "stage_peak_mb": 160.9,
+   "process_peak_mb": 161.8,
+   "private_after_mb": 467.7,
+   "stage_private_peak_mb": 494.3,
+   "process_private_peak_mb": 495.6,
+   "facts": {
+    "bytes read": 1750784624,
+    "entities indexed": 53319,
+    "largest entity MB": 32.08
+   }
+  }
+ ],
+ "index": {
+  "file_mb": 1669.7,
+  "file_bytes": 1750784624,
+  "entities": 53319,
+  "paper_space_entities_not_indexed": 2,
+  "sections_mb": {
+   "HEADER": 0.01,
+   "CLASSES": 0.0,
+   "TABLES": 0.29,
+   "BLOCKS": 1.0,
+   "ENTITIES": 1667.89,
+   "after ENTITIES (OBJECTS \u2026)": 0.48
+  },
+  "parse_failures": 0,
+  "unmeasured": {},
+  "measured_by": {
+   "streamed": 53319
+  },
+  "blocks": 42,
+  "largest_entity_mb": 32.08,
+  "largest_entities": [
+   {
+    "handle": "2F2D9A0",
+    "type": "POLYLINE",
+    "mb": 32.08,
+    "vertices": 155869
+   },
+   {
+    "handle": "24CD9E7",
+    "type": "POLYLINE",
+    "mb": 32.08,
+    "vertices": 155869
+   },
+   {
+    "handle": "1662F2A",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "15A2977",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "14E23C4",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "21594B7",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "1F1D5EB",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "1FDA40E",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "135F9D4",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "ECA517",
+    "type": "POLYLINE",
+    "mb": 31.78,
+    "vertices": 155869
+   }
+  ],
+  "scan_s": 79.57,
+  "blocks_s": 0.02,
+  "scan_mb_per_s": 21.0,
+  "types": {
+   "TEXT": 30890,
+   "MTEXT": 6288,
+   "LWPOLYLINE": 6083,
+   "LINE": 4188,
+   "POLYLINE": 2487,
+   "CIRCLE": 1376,
+   "INSERT": 713,
+   "SPLINE": 675,
+   "HATCH": 605,
+   "POINT": 14
+  }
+ },
+ "rough_batch_memory": [],
+ "rough_note": "ROUGH GUIDE ONLY, not a limit: about 31 MB of RAM per MB of batch source + 0.4 GB, the average of synthetic and real plans in pass B. It varies with the entity mix (a POLYLINE costs ~1 KB per VERTEX in ezdxf); measure with --until passA and a full run"
+}

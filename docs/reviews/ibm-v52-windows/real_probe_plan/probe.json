@@ -1,0 +1,599 @@
+{
+ "file": "BHAREWA, BIHARAKALA, TIKARKALA FINAL.dxf",
+ "until": "plan",
+ "status": "completed",
+ "error": null,
+ "last_progress": null,
+ "seconds": 85.3,
+ "engine": "1.4.0",
+ "process_peak_mb": 236.0,
+ "private_memory": "commit charge",
+ "stages": [
+  {
+   "stage": "1-2 stream index + block extents",
+   "seconds": 74.5,
+   "rss_before_mb": 71.1,
+   "rss_after_mb": 133.3,
+   "stage_peak_mb": 160.2,
+   "process_peak_mb": 161.1,
+   "private_after_mb": 466.1,
+   "stage_private_peak_mb": 493.6,
+   "process_private_peak_mb": 494.7,
+   "facts": {
+    "bytes read": 1750784624,
+    "entities indexed": 53319,
+    "largest entity MB": 32.08
+   }
+  },
+  {
+   "stage": "3 global analysis on the skeleton",
+   "seconds": 10.15,
+   "rss_before_mb": 134.1,
+   "rss_after_mb": 235.9,
+   "stage_peak_mb": 235.9,
+   "process_peak_mb": 235.9,
+   "private_after_mb": 598.2,
+   "stage_private_peak_mb": 598.2,
+   "process_private_peak_mb": 598.2,
+   "facts": {
+    "skeleton entities": 40495,
+    "skeleton source MB": 17.32,
+    "skeleton file MB": 17.92,
+    "compact POLYLINEs": 2,
+    "block definitions kept": "3 of 42"
+   }
+  }
+ ],
+ "index": {
+  "file_mb": 1669.7,
+  "file_bytes": 1750784624,
+  "entities": 53319,
+  "paper_space_entities_not_indexed": 2,
+  "sections_mb": {
+   "HEADER": 0.01,
+   "CLASSES": 0.0,
+   "TABLES": 0.29,
+   "BLOCKS": 1.0,
+   "ENTITIES": 1667.89,
+   "after ENTITIES (OBJECTS \u2026)": 0.48
+  },
+  "parse_failures": 0,
+  "unmeasured": {},
+  "measured_by": {
+   "streamed": 53319
+  },
+  "blocks": 42,
+  "largest_entity_mb": 32.08,
+  "largest_entities": [
+   {
+    "handle": "2F2D9A0",
+    "type": "POLYLINE",
+    "mb": 32.08,
+    "vertices": 155869
+   },
+   {
+    "handle": "24CD9E7",
+    "type": "POLYLINE",
+    "mb": 32.08,
+    "vertices": 155869
+   },
+   {
+    "handle": "1662F2A",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "15A2977",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "14E23C4",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "21594B7",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "1F1D5EB",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "1FDA40E",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "135F9D4",
+    "type": "POLYLINE",
+    "mb": 32.07,
+    "vertices": 155869
+   },
+   {
+    "handle": "ECA517",
+    "type": "POLYLINE",
+    "mb": 31.78,
+    "vertices": 155869
+   }
+  ],
+  "scan_s": 74.4,
+  "blocks_s": 0.02,
+  "scan_mb_per_s": 22.4,
+  "types": {
+   "TEXT": 30890,
+   "MTEXT": 6288,
+   "LWPOLYLINE": 6083,
+   "LINE": 4188,
+   "POLYLINE": 2487,
+   "CIRCLE": 1376,
+   "INSERT": 713,
+   "SPLINE": 675,
+   "HATCH": 605,
+   "POINT": 14
+  }
+ },
+ "global": {
+  "plates": {
+   "SURFACE_GEOLOGICAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "SURFACE GEOLOGICAL PLAN& SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "4A",
+    "kind": "geology"
+   },
+   "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "PROPOSED FIRST YEAR WORKING PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "5A",
+    "kind": "year"
+   },
+   "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "PROPOSED SECOND YEAR WORKING PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "5B",
+    "kind": "year"
+   },
+   "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "PROPOSED THIRD YEAR WORKING PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "5C",
+    "kind": "year"
+   },
+   "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "PROPOSED FOURTH YEAR WORKING PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "5D",
+    "kind": "year"
+   },
+   "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "PROPOSED FIFTH YEAR WORKING PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "5E",
+    "kind": "year"
+   },
+   "MINE_LAY_OUT_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "MINE LAY OUT PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "6",
+    "kind": "layout"
+   },
+   "PROGRESSIVE_CLOSURE_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "PROGRESSIVE CLOSURE PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "8",
+    "kind": "closure"
+   },
+   "FINANCIAL_ASSURANCE_AREA_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "FINANCIAL ASSURANCE AREA PLAN OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "10",
+    "kind": "fa"
+   },
+   "CONCEPTUAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "CONCEPTUAL PLAN & SECTION OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "9",
+    "kind": "conceptual"
+   },
+   "SURFACE_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "title": "SURFACE PLAN OF BHAREWA, BIHARAKALAN , TIKARKALA LIME STONE BLOCK",
+    "plate_no": "3",
+    "kind": "surface"
+   }
+  },
+  "skipped": {
+   "CERTIFIED_THAT_THIS_PLAN_IS_CORRECT_TO_THE_BEST_OF_MY_KNOWLEDGE": "CERTIFIED THAT THIS PLAN IS CORRECT TO THE BEST OF MY KNOWLEDGE: cannot be aligned to the reference plate \u2014 no closed ring with the reference lease area (620.2264 ha) and perimeter on this plate; closed rings here: 3725F53 12.8868 ha/4 corners, 3725F5A 3.3254 ha/4 "
+  },
+  "reference": "SURFACE_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK",
+  "lease_method": "coordinate correspondence",
+  "fit": {
+   "method": "rigid fit on 21 corresponding corners (correspondence: geometry (unique))",
+   "rms": 1.0205773764350077,
+   "rot_deg": 0.016526274577499805,
+   "scale": 0.9998671776994594
+  },
+  "skeleton_entities": 40495,
+  "skeleton_mb": 17.32,
+  "skeleton_file_mb": 17.92,
+  "skeleton_compact_polylines": 2,
+  "skeleton_compact_max_vertices": 642,
+  "skeleton_blocks_kept": 3,
+  "skeleton_meshes_left_out": 0,
+  "skeleton_reason": "texts (plate titles, mine details, coordinate labels, pillar letters) and closed or nearly closed 2D / 3D polylines (plate frames, lease candidates) \u2014 the only entities the global steps read; open polylines, other types and polygon / polyface meshes (no outline) are left to the batches"
+ },
+ "plan": {
+  "plate_source_mb": {
+   "SURFACE_GEOLOGICAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 157.12,
+   "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 150.76,
+   "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 149.45,
+   "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 149.04,
+   "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 148.29,
+   "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 153.79,
+   "MINE_LAY_OUT_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 153.61,
+   "PROGRESSIVE_CLOSURE_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 153.62,
+   "FINANCIAL_ASSURANCE_AREA_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 153.4,
+   "CONCEPTUAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 131.71,
+   "SURFACE_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 159.32
+  },
+  "plate_entities": {
+   "SURFACE_GEOLOGICAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2016,
+   "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2583,
+   "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2659,
+   "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2727,
+   "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2576,
+   "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2746,
+   "MINE_LAY_OUT_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2785,
+   "PROGRESSIVE_CLOSURE_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 2852,
+   "FINANCIAL_ASSURANCE_AREA_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 1942,
+   "CONCEPTUAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 1854,
+   "SURFACE_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": 1758
+  },
+  "plate_composition": {
+   "SURFACE_GEOLOGICAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 151.92,
+     "LWPOLYLINE": 3.99,
+     "HATCH": 0.41,
+     "MTEXT": 0.33,
+     "SPLINE": 0.28,
+     "INSERT": 0.13
+    },
+    "largest": {
+     "handle": "24CD9E7",
+     "type": "POLYLINE",
+     "mb": 32.08,
+     "vertices": 155869
+    }
+   },
+   "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 145.83,
+     "LWPOLYLINE": 3.92,
+     "SPLINE": 0.38,
+     "MTEXT": 0.34,
+     "INSERT": 0.13,
+     "LINE": 0.07
+    },
+    "largest": {
+     "handle": "135F9D4",
+     "type": "POLYLINE",
+     "mb": 32.07,
+     "vertices": 155869
+    }
+   },
+   "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 144.45,
+     "LWPOLYLINE": 3.97,
+     "SPLINE": 0.38,
+     "MTEXT": 0.34,
+     "INSERT": 0.13,
+     "LINE": 0.08
+    },
+    "largest": {
+     "handle": "14E23C4",
+     "type": "POLYLINE",
+     "mb": 32.07,
+     "vertices": 155869
+    }
+   },
+   "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 144.04,
+     "LWPOLYLINE": 3.95,
+     "SPLINE": 0.39,
+     "MTEXT": 0.35,
+     "INSERT": 0.13,
+     "LINE": 0.09
+    },
+    "largest": {
+     "handle": "15A2977",
+     "type": "POLYLINE",
+     "mb": 32.07,
+     "vertices": 155869
+    }
+   },
+   "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 143.41,
+     "LWPOLYLINE": 3.84,
+     "SPLINE": 0.38,
+     "MTEXT": 0.34,
+     "INSERT": 0.13,
+     "LINE": 0.08
+    },
+    "largest": {
+     "handle": "1662F2A",
+     "type": "POLYLINE",
+     "mb": 32.07,
+     "vertices": 155869
+    }
+   },
+   "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 148.88,
+     "LWPOLYLINE": 3.84,
+     "SPLINE": 0.39,
+     "MTEXT": 0.34,
+     "INSERT": 0.13,
+     "LINE": 0.11
+    },
+    "largest": {
+     "handle": "2F2D9A0",
+     "type": "POLYLINE",
+     "mb": 32.08,
+     "vertices": 155869
+    }
+   },
+   "MINE_LAY_OUT_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 148.67,
+     "LWPOLYLINE": 3.9,
+     "SPLINE": 0.39,
+     "MTEXT": 0.31,
+     "INSERT": 0.13,
+     "LINE": 0.13
+    },
+    "largest": {
+     "handle": "1F1D5EB",
+     "type": "POLYLINE",
+     "mb": 32.07,
+     "vertices": 155869
+    }
+   },
+   "PROGRESSIVE_CLOSURE_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 148.66,
+     "LWPOLYLINE": 3.9,
+     "SPLINE": 0.39,
+     "MTEXT": 0.32,
+     "LINE": 0.13,
+     "INSERT": 0.13
+    },
+    "largest": {
+     "handle": "1FDA40E",
+     "type": "POLYLINE",
+     "mb": 32.07,
+     "vertices": 155869
+    }
+   },
+   "FINANCIAL_ASSURANCE_AREA_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 148.69,
+     "LWPOLYLINE": 3.84,
+     "SPLINE": 0.38,
+     "MTEXT": 0.28,
+     "INSERT": 0.13,
+     "HATCH": 0.04
+    },
+    "largest": {
+     "handle": "21594B7",
+     "type": "POLYLINE",
+     "mb": 32.07,
+     "vertices": 155869
+    }
+   },
+   "CONCEPTUAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 127.88,
+     "LWPOLYLINE": 3.07,
+     "SPLINE": 0.29,
+     "MTEXT": 0.19,
+     "INSERT": 0.13,
+     "HATCH": 0.11
+    },
+    "largest": {
+     "handle": "3301C3C",
+     "type": "POLYLINE",
+     "mb": 18.0,
+     "vertices": 87487
+    }
+   },
+   "SURFACE_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK": {
+    "mb_by_type": {
+     "POLYLINE": 151.51,
+     "LWPOLYLINE": 5.34,
+     "HATCH": 1.81,
+     "SPLINE": 0.3,
+     "MTEXT": 0.2,
+     "INSERT": 0.13
+    },
+    "largest": {
+     "handle": "ECA517",
+     "type": "POLYLINE",
+     "mb": 31.78,
+     "vertices": 155869
+    }
+   }
+  },
+  "batches": [
+   {
+    "id": 1,
+    "plates": [
+     "SURFACE_GEOLOGICAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 157.12,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 2,
+    "plates": [
+     "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 150.76,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 3,
+    "plates": [
+     "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 149.45,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 4,
+    "plates": [
+     "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 149.04,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 5,
+    "plates": [
+     "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 148.29,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 6,
+    "plates": [
+     "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 153.79,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 7,
+    "plates": [
+     "MINE_LAY_OUT_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 153.61,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 8,
+    "plates": [
+     "PROGRESSIVE_CLOSURE_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 153.62,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 9,
+    "plates": [
+     "FINANCIAL_ASSURANCE_AREA_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 153.4,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 10,
+    "plates": [
+     "CONCEPTUAL_PLAN_SECTION_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 131.71,
+    "over_budget": true,
+    "combined": false,
+    "shp": null
+   },
+   {
+    "id": 11,
+    "plates": [
+     "SURFACE_PLAN_OF_BHAREWA_BIHARAKALAN_TIKARKALA_LIME_STONE_BLOCK"
+    ],
+    "source_mb": 159.32,
+    "over_budget": true,
+    "combined": false,
+    "shp": "lease_only"
+   }
+  ]
+ },
+ "rough_batch_memory": [
+  {
+   "batch": 1,
+   "source_mb": 157.12,
+   "rough_peak_gb": 5.1
+  },
+  {
+   "batch": 2,
+   "source_mb": 150.76,
+   "rough_peak_gb": 5.0
+  },
+  {
+   "batch": 3,
+   "source_mb": 149.45,
+   "rough_peak_gb": 4.9
+  },
+  {
+   "batch": 4,
+   "source_mb": 149.04,
+   "rough_peak_gb": 4.9
+  },
+  {
+   "batch": 5,
+   "source_mb": 148.29,
+   "rough_peak_gb": 4.9
+  },
+  {
+   "batch": 6,
+   "source_mb": 153.79,
+   "rough_peak_gb": 5.0
+  },
+  {
+   "batch": 7,
+   "source_mb": 153.61,
+   "rough_peak_gb": 5.0
+  },
+  {
+   "batch": 8,
+   "source_mb": 153.62,
+   "rough_peak_gb": 5.0
+  },
+  {
+   "batch": 9,
+   "source_mb": 153.4,
+   "rough_peak_gb": 5.0
+  },
+  {
+   "batch": 10,
+   "source_mb": 131.71,
+   "rough_peak_gb": 4.4
+  },
+  {
+   "batch": 11,
+   "source_mb": 159.32,
+   "rough_peak_gb": 5.2
+  }
+ ],
+ "rough_note": "ROUGH GUIDE ONLY, not a limit: about 31 MB of RAM per MB of batch source + 0.4 GB, the average of synthetic and real plans in pass B. It varies with the entity mix (a POLYLINE costs ~1 KB per VERTEX in ezdxf); measure with --until passA and a full run"
+}

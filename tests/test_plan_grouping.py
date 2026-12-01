@@ -14,7 +14,7 @@ def test_plan_crop_follows_lease_shape_and_removes_sheet_furniture():
         {"geometry": Point(2, 2), "cad_layer": "MINE", "entity_type": "POINT",
          "entity_handle": "mine"},
         # Inside the triangle's bounding box, but outside the lease polygon.
-        {"geometry": Pcloint(8, 8), "cad_layer": "LEGEND", "entity_type": "TEXT",
+        {"geometry": Point(8, 8), "cad_layer": "LEGEND", "entity_type": "TEXT",
          "entity_handle": "legend", "text_value": "INDEX"},
     ]
     result = plan_sheets.align_records(records, {"plans": plans}, ("surface",), margin=5)

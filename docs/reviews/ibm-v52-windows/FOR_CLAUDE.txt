@@ -1,0 +1,18 @@
+Independent Windows review of v5.2, 1 December 2026.
+
+Read REVIEW.md first. The actual 1.75 GB drawing completed index/global/strict plan in 79.8/83.4/85.3 seconds, with working-set peaks 161.8/235.2/236.0 MiB. All three native reports are included. All 11 usable plates exceed the 60 MiB target (131.71 to 159.32 MiB); rough conversion estimates are 4.4 to 5.2 GB per plate, not measured peaks. Pass A and full export were not attempted.
+
+Windows suite: 225 passed, 2 skipped. Preserve the successful stateful scanner and Windows fixes.
+
+New reproducible blockers:
+1. Tilted ELLIPSE bounds omit geometry from the 3D ellipse basis.
+2. Tilted 3D INSERT bounds omit Z geometry / Z scale. The actual batch_subset writes zero entities for a frame crossed by that geometry.
+3. An oversized/unmeasured block child does not propagate uncertainty to its parent. The parent is indexed as a measured point/partial box and can be excluded from a batch. The reproduction reduces BUFFER_CAP to 1024 bytes to exercise the production oversized-record branch using a small fixture.
+
+Run edge_geometry_probe.py with the same environment as the tests, adapting its isolated code/dependency paths if needed. Fixtures and observed geometry are in edge_geometry/. Do not assume missing bounds mean an empty block. Use safe 3D conservative bounds or explicitly unmeasured propagation to all candidate batches.
+
+Then implement bounded within-plate conversion, preserving frozen calibration/legends/context and source type/handle provenance. A compact internal representation should not need to change the source type in traceability or KMZ metadata: keep source metadata separate.
+
+Also inspect the spurious certification-text plate and the dense-ring barrier-test shortcut. Do not claim survey accuracy or IBM approval from probe completion or comparison equality.
+
+This handoff contains review artifacts only, not a patched engine. Main app unchanged.

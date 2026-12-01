@@ -1,0 +1,22 @@
+{
+  "id": "ibm-kmz-draft",
+  "version": "0.1",
+  "status": "DRAFT — written from the build guide, NOT verified against the IBM portal's published specification",
+  "applies_to": "per-plate KMZ files of an Indian mining plan",
+  "rules": {
+    "archive": "KMZ (zip) containing doc.kml",
+    "crs": "WGS 84 longitude, latitude (KML default)",
+    "min_decimals": 7,
+    "one_kmz_per_plate": true,
+    "lease_polygon_required": true,
+    "polygon_rings_closed": true,
+    "style_references_resolve": true,
+    "max_file_mb": null
+  },
+  "unknown": [
+    "maximum file size accepted by the portal",
+    "required folder / placemark naming",
+    "whether derived (computed) polygons are accepted",
+    "required attribute fields"
+  ]
+}

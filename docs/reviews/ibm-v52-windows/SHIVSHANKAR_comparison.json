@@ -1,0 +1,468 @@
+{
+  "single": {
+    "out": "C:\\Users\\Dhruv\\Documents\\Codex\\2026-10-13\\ju\\inspection\\claude_ibm_v52_20261201\\mode_exports\\SHIVSHANKAR\\single\\jobs\\20261201-142406-9b0dc028-cf5a47-4fc5\\output",
+    "hashes": {
+      "CONCEPTUAL_PLAN_SECTION/ML02-1995_CONCEPTUAL_PLAN_SECTION.kmz": "a50df3bf6cdbfd773522e83e755388cac898e59e4d1f73fe568484d3a1c21d4e",
+      "FINANCIAL_PLAN/ML02-1995_FINANCIAL_PLAN.kmz": "3a0bedfb99ce207c72f79f7b834e7340e91048e140e4ca4739a3ef9cf66a2cc6",
+      "MINE_LAYOUT_PLAN_SECTION/ML02-1995_MINE_LAYOUT_PLAN_SECTION.kmz": "7ac88c777e9afae33b192c55dabf08437803b7a793ac68d2517e4f9ac34a3816",
+      "PROGRESSIVE_WORKING_PLAN_SECTION/ML02-1995_PROGRESSIVE_WORKING_PLAN_SECTION.kmz": "4d65bf055b8e1398cbdb5dde25e505fd72c3e6551800a354a038fef6d77bec62",
+      "PROPOSED_ALL_YEAR_COMBINED/ML02-1995_PROPOSED_ALL_YEAR_COMBINED.kmz": "a4e1574d04f86bd19714307ef0f1a9c24ae415aa5ca3980d8de34f853393c288",
+      "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION/ML02-1995_PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION.kmz": "f960e192d96bed0d91ce9ccf647757c12c54a2fe577172f081640e6da6699bb4",
+      "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION/ML02-1995_PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION.kmz": "9cd75a525e24480e694b63470ce16f4790e00876fb4e90f65c80ec0bf8ee1f00",
+      "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION/ML02-1995_PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION.kmz": "3e7413edc6d4ab2e6f747a6e1c0e50ebacf41f82b368e5566aa31e215807d443",
+      "SHAPEFILES/Dump_Year4.zip": "07aa2b35459232fcdbb048e82648d3e0b4f97fcd4dfefd5c350d65c06d217004",
+      "SHAPEFILES/Lease_Boundary.zip": "a222c7cde47d67a8e5827c4cdfbccce465ce312e341b062135ca291e15bf5609",
+      "SHAPEFILES/Lease_Pillars.zip": "e69880953c483b904ed0c3f8ebf2e8695633dbdc892be9b2fca6c3ec65ad2295",
+      "SHAPEFILES/Working_Year3.zip": "e5bec1a8421066b6cfa193b00d9fa5fce2408f96f6ab87d5c690a1866f5a9160",
+      "SHAPEFILES/Working_Year4.zip": "b253ada859278eed9bc0da163b172457a17297de92879406a0d2b1a104e64d30",
+      "SHAPEFILES/Working_Year5.zip": "2ba725dd435b4b8406da3985dd5f8b2b1d9a2e5f85e43122e8b88aa672f52c0b",
+      "SURFACE_GEOLOGICAL_PLAN_SECTION/ML02-1995_SURFACE_GEOLOGICAL_PLAN_SECTION.kmz": "c21bb9917972c237673808362edde6cbc9440e6eac3a5a6474a41a7d847b7786",
+      "SURFACE_PLAN/ML02-1995_SURFACE_PLAN.kmz": "deb872f742d6bf358c479239cc4e222b2e4c953972e1491a2a4e9c3f8b12a5ad",
+      "traceability.csv": "5b0294638c495b59e829de4878de6a03823e5e0d1a3bce799cbca3abedca775a"
+    },
+    "verdict": "YELLOW",
+    "statuses": {
+      "files": {
+        "complete": true,
+        "plates_requested": 9,
+        "plates_exported": 9,
+        "not_exported": {}
+      },
+      "checks": {
+        "passed": true,
+        "failed": []
+      },
+      "review": {
+        "required": true,
+        "items": 1366,
+        "why": "Professional (QP) review is always required; the engine checks internal consistency only."
+      },
+      "submission": {
+        "assessed": false,
+        "profile": "ibm-kmz-draft v0.1",
+        "profile_checks_ok": true,
+        "note": "Suitability for submission is NOT assessed: the destination profile is a draft not verified against the portal."
+      }
+    },
+    "seconds": 20.35,
+    "runtime": {
+      "seconds_to_reports": 20.2,
+      "steps": [
+        [
+          "Step 1 — reading and auditing the DXF",
+          0.01
+        ],
+        [
+          "Step 2 — finding plates",
+          0.89
+        ],
+        [
+          "Step 2 — lease boundary: candidates, coordinate labels, evid",
+          1.11
+        ],
+        [
+          "Step 3 — cutting map regions",
+          1.36
+        ],
+        [
+          "Step 5 — pillar letters and coordinate labels",
+          1.36
+        ],
+        [
+          "Step 4 — reading the legends",
+          1.36
+        ],
+        [
+          "Step 3 — map regions and the source ledger",
+          2.31
+        ],
+        [
+          "Step 6 — georeferencing",
+          2.68
+        ],
+        [
+          "Steps 7–9 — SURFACE PLAN",
+          2.69
+        ],
+        [
+          "Steps 7–9 — SURFACE GEOLOGICAL PLAN & SECTION",
+          4.02
+        ],
+        [
+          "Steps 7–9 — PROPOSED THIRD YEAR WORKING PLAN & SECTION",
+          6.18
+        ],
+        [
+          "Steps 7–9 — PROPOSED FOURTH YEAR WORKING PLAN & SECTION",
+          8.02
+        ],
+        [
+          "Steps 7–9 — PROPOSED FIFTH YEAR WORKING PLAN & SECTION",
+          8.69
+        ],
+        [
+          "Steps 7–9 — MINE LAYOUT PLAN & SECTION",
+          9.29
+        ],
+        [
+          "Steps 7–9 — PROGRESSIVE WORKING PLAN & SECTION",
+          9.9
+        ],
+        [
+          "Steps 7–9 — CONCEPTUAL PLAN & SECTION",
+          10.54
+        ],
+        [
+          "Steps 7–9 — FINANCIAL PLAN",
+          11.15
+        ]
+      ],
+      "peak_rss_mb": 245.0,
+      "input_mb": 5.18,
+      "entities": 9179
+    }
+  },
+  "batched": {
+    "out": "C:\\Users\\Dhruv\\Documents\\Codex\\2026-10-13\\ju\\inspection\\claude_ibm_v52_20261201\\mode_exports\\SHIVSHANKAR\\batched\\jobs\\20261201-142426-9b0dc028-c9d63a-32f9\\output",
+    "hashes": {
+      "CONCEPTUAL_PLAN_SECTION/ML02-1995_CONCEPTUAL_PLAN_SECTION.kmz": "a50df3bf6cdbfd773522e83e755388cac898e59e4d1f73fe568484d3a1c21d4e",
+      "FINANCIAL_PLAN/ML02-1995_FINANCIAL_PLAN.kmz": "3a0bedfb99ce207c72f79f7b834e7340e91048e140e4ca4739a3ef9cf66a2cc6",
+      "MINE_LAYOUT_PLAN_SECTION/ML02-1995_MINE_LAYOUT_PLAN_SECTION.kmz": "7ac88c777e9afae33b192c55dabf08437803b7a793ac68d2517e4f9ac34a3816",
+      "PROGRESSIVE_WORKING_PLAN_SECTION/ML02-1995_PROGRESSIVE_WORKING_PLAN_SECTION.kmz": "4d65bf055b8e1398cbdb5dde25e505fd72c3e6551800a354a038fef6d77bec62",
+      "PROPOSED_ALL_YEAR_COMBINED/ML02-1995_PROPOSED_ALL_YEAR_COMBINED.kmz": "a4e1574d04f86bd19714307ef0f1a9c24ae415aa5ca3980d8de34f853393c288",
+      "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION/ML02-1995_PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION.kmz": "f960e192d96bed0d91ce9ccf647757c12c54a2fe577172f081640e6da6699bb4",
+      "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION/ML02-1995_PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION.kmz": "9cd75a525e24480e694b63470ce16f4790e00876fb4e90f65c80ec0bf8ee1f00",
+      "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION/ML02-1995_PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION.kmz": "3e7413edc6d4ab2e6f747a6e1c0e50ebacf41f82b368e5566aa31e215807d443",
+      "SHAPEFILES/Dump_Year4.zip": "07aa2b35459232fcdbb048e82648d3e0b4f97fcd4dfefd5c350d65c06d217004",
+      "SHAPEFILES/Lease_Boundary.zip": "a222c7cde47d67a8e5827c4cdfbccce465ce312e341b062135ca291e15bf5609",
+      "SHAPEFILES/Lease_Pillars.zip": "e69880953c483b904ed0c3f8ebf2e8695633dbdc892be9b2fca6c3ec65ad2295",
+      "SHAPEFILES/Working_Year3.zip": "e5bec1a8421066b6cfa193b00d9fa5fce2408f96f6ab87d5c690a1866f5a9160",
+      "SHAPEFILES/Working_Year4.zip": "b253ada859278eed9bc0da163b172457a17297de92879406a0d2b1a104e64d30",
+      "SHAPEFILES/Working_Year5.zip": "2ba725dd435b4b8406da3985dd5f8b2b1d9a2e5f85e43122e8b88aa672f52c0b",
+      "SURFACE_GEOLOGICAL_PLAN_SECTION/ML02-1995_SURFACE_GEOLOGICAL_PLAN_SECTION.kmz": "c21bb9917972c237673808362edde6cbc9440e6eac3a5a6474a41a7d847b7786",
+      "SURFACE_PLAN/ML02-1995_SURFACE_PLAN.kmz": "deb872f742d6bf358c479239cc4e222b2e4c953972e1491a2a4e9c3f8b12a5ad",
+      "traceability.csv": "5b0294638c495b59e829de4878de6a03823e5e0d1a3bce799cbca3abedca775a"
+    },
+    "verdict": "YELLOW",
+    "statuses": {
+      "files": {
+        "complete": true,
+        "plates_requested": 9,
+        "plates_exported": 9,
+        "not_exported": {}
+      },
+      "checks": {
+        "passed": true,
+        "failed": []
+      },
+      "review": {
+        "required": true,
+        "items": 1370,
+        "why": "Professional (QP) review is always required; the engine checks internal consistency only."
+      },
+      "submission": {
+        "assessed": false,
+        "note": "Suitability for submission is NOT assessed: the destination profile is a draft not verified against the portal."
+      }
+    },
+    "seconds": 25.09,
+    "runtime": {
+      "mode": "batched",
+      "stages": [
+        {
+          "stage": "1-2 stream index + block extents",
+          "seconds": 0.37,
+          "rss_before_mb": 231.9,
+          "rss_after_mb": 241.9,
+          "stage_peak_mb": 246.0,
+          "process_peak_mb": 273.7,
+          "private_after_mb": 589.9,
+          "stage_private_peak_mb": 597.6,
+          "process_private_peak_mb": 622.7,
+          "facts": {
+            "bytes read": 5427089,
+            "entities indexed": 9179,
+            "largest entity MB": 0.1
+          }
+        },
+        {
+          "stage": "3 global analysis on the skeleton",
+          "seconds": 0.71,
+          "rss_before_mb": 241.9,
+          "rss_after_mb": 241.9,
+          "stage_peak_mb": 242.0,
+          "process_peak_mb": 273.7,
+          "private_after_mb": 589.9,
+          "stage_private_peak_mb": 590.0,
+          "process_private_peak_mb": 622.7,
+          "facts": {
+            "skeleton entities": 2371,
+            "skeleton source MB": 1.21,
+            "skeleton file MB": 1.38,
+            "compact POLYLINEs": 0,
+            "block definitions kept": "3 of 9"
+          }
+        },
+        {
+          "stage": "4A batch 1/3: index and map regions (4 plates)",
+          "seconds": 1.04,
+          "rss_before_mb": 242.0,
+          "rss_after_mb": 242.1,
+          "stage_peak_mb": 242.3,
+          "process_peak_mb": 273.7,
+          "private_after_mb": 590.0,
+          "stage_private_peak_mb": 590.3,
+          "process_private_peak_mb": 622.7,
+          "facts": {
+            "subset entities": 4066,
+            "subset source MB": 2.09,
+            "block definitions kept": "7 of 9"
+          }
+        },
+        {
+          "stage": "4A batch 2/3: index and map regions (3 plates)",
+          "seconds": 0.9,
+          "rss_before_mb": 242.1,
+          "rss_after_mb": 244.8,
+          "stage_peak_mb": 244.8,
+          "process_peak_mb": 273.7,
+          "private_after_mb": 593.0,
+          "stage_private_peak_mb": 593.1,
+          "process_private_peak_mb": 622.7,
+          "facts": {
+            "subset entities": 3377,
+            "subset source MB": 1.93,
+            "block definitions kept": "8 of 9"
+          }
+        },
+        {
+          "stage": "4A batch 3/3: index and map regions (2 plates)",
+          "seconds": 0.64,
+          "rss_before_mb": 244.8,
+          "rss_after_mb": 245.0,
+          "stage_peak_mb": 245.0,
+          "process_peak_mb": 273.7,
+          "private_after_mb": 593.0,
+          "stage_private_peak_mb": 593.1,
+          "process_private_peak_mb": 622.7,
+          "facts": {
+            "subset entities": 1905,
+            "subset source MB": 0.96,
+            "block definitions kept": "6 of 9"
+          }
+        },
+        {
+          "stage": "4B batch 1/3: classify, build, write, check",
+          "seconds": 9.5,
+          "rss_before_mb": 245.0,
+          "rss_after_mb": 269.1,
+          "stage_peak_mb": 278.7,
+          "process_peak_mb": 279.8,
+          "private_after_mb": 617.8,
+          "stage_private_peak_mb": 626.4,
+          "process_private_peak_mb": 629.9,
+          "facts": {
+            "subset entities": 4066,
+            "subset source MB": 2.09
+          }
+        },
+        {
+          "stage": "4B batch 2/3: classify, build, write, check",
+          "seconds": 7.54,
+          "rss_before_mb": 269.1,
+          "rss_after_mb": 268.8,
+          "stage_peak_mb": 277.9,
+          "process_peak_mb": 279.8,
+          "private_after_mb": 616.5,
+          "stage_private_peak_mb": 625.6,
+          "process_private_peak_mb": 629.9,
+          "facts": {
+            "subset entities": 3377,
+            "subset source MB": 1.93
+          }
+        },
+        {
+          "stage": "4B batch 3/3: classify, build, write, check",
+          "seconds": 3.54,
+          "rss_before_mb": 268.8,
+          "rss_after_mb": 267.8,
+          "stage_peak_mb": 278.2,
+          "process_peak_mb": 280.4,
+          "private_after_mb": 615.7,
+          "stage_private_peak_mb": 625.8,
+          "process_private_peak_mb": 630.6,
+          "facts": {
+            "subset entities": 1905,
+            "subset source MB": 0.96
+          }
+        },
+        {
+          "stage": "5 merge",
+          "seconds": 0.36,
+          "rss_before_mb": 267.8,
+          "rss_after_mb": 271.6,
+          "stage_peak_mb": 271.6,
+          "process_peak_mb": 280.4,
+          "private_after_mb": 619.7,
+          "stage_private_peak_mb": 619.7,
+          "process_private_peak_mb": 630.6,
+          "facts": {}
+        }
+      ],
+      "peak_rss_mb": 280.4,
+      "input_mb": 5.18,
+      "entities": 9179,
+      "batches": [
+        {
+          "id": 1,
+          "plates": [
+            "SURFACE_PLAN",
+            "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION",
+            "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION",
+            "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION"
+          ],
+          "source_mb": 2.14,
+          "subset_mb": 2.09,
+          "entities": 4066,
+          "over_budget": true,
+          "combined": true,
+          "shp": "full"
+        },
+        {
+          "id": 2,
+          "plates": [
+            "SURFACE_GEOLOGICAL_PLAN_SECTION",
+            "MINE_LAYOUT_PLAN_SECTION",
+            "PROGRESSIVE_WORKING_PLAN_SECTION"
+          ],
+          "source_mb": 1.96,
+          "subset_mb": 1.93,
+          "entities": 3377,
+          "over_budget": false,
+          "combined": false,
+          "shp": null
+        },
+        {
+          "id": 3,
+          "plates": [
+            "CONCEPTUAL_PLAN_SECTION",
+            "FINANCIAL_PLAN"
+          ],
+          "source_mb": 0.97,
+          "subset_mb": 0.96,
+          "entities": 1905,
+          "over_budget": false,
+          "combined": false,
+          "shp": null
+        }
+      ],
+      "index": {
+        "file_mb": 5.2,
+        "file_bytes": 5427089,
+        "entities": 9179,
+        "paper_space_entities_not_indexed": 0,
+        "sections_mb": {
+          "HEADER": 0.01,
+          "CLASSES": 0.0,
+          "TABLES": 0.03,
+          "BLOCKS": 0.05,
+          "ENTITIES": 4.95,
+          "after ENTITIES (OBJECTS …)": 0.13
+        },
+        "parse_failures": 0,
+        "unmeasured": {},
+        "measured_by": {
+          "streamed": 9179
+        },
+        "blocks": 9,
+        "largest_entity_mb": 0.1,
+        "largest_entities": [
+          {
+            "handle": "3C0C",
+            "type": "HATCH",
+            "mb": 0.1,
+            "vertices": null
+          },
+          {
+            "handle": "2A83",
+            "type": "HATCH",
+            "mb": 0.08,
+            "vertices": null
+          },
+          {
+            "handle": "4B3A",
+            "type": "HATCH",
+            "mb": 0.06,
+            "vertices": null
+          },
+          {
+            "handle": "3BC6",
+            "type": "HATCH",
+            "mb": 0.05,
+            "vertices": null
+          },
+          {
+            "handle": "2A75",
+            "type": "HATCH",
+            "mb": 0.05,
+            "vertices": null
+          },
+          {
+            "handle": "3C0B",
+            "type": "HATCH",
+            "mb": 0.04,
+            "vertices": null
+          },
+          {
+            "handle": "2E71",
+            "type": "HATCH",
+            "mb": 0.02,
+            "vertices": null
+          },
+          {
+            "handle": "2CA6",
+            "type": "HATCH",
+            "mb": 0.02,
+            "vertices": null
+          },
+          {
+            "handle": "32E9",
+            "type": "HATCH",
+            "mb": 0.01,
+            "vertices": null
+          },
+          {
+            "handle": "4A86",
+            "type": "HATCH",
+            "mb": 0.01,
+            "vertices": null
+          }
+        ],
+        "scan_s": 0.28,
+        "blocks_s": 0.0,
+        "scan_mb_per_s": 18.5,
+        "types": {
+          "LWPOLYLINE": 4406,
+          "LINE": 2119,
+          "MTEXT": 1530,
+          "SPLINE": 555,
+          "HATCH": 387,
+          "INSERT": 111,
+          "TEXT": 35,
+          "CIRCLE": 23,
+          "ELLIPSE": 9,
+          "POINT": 4
+        }
+      }
+    }
+  },
+  "comparison": {
+    "identical": true,
+    "single_count": 17,
+    "batched_count": 17,
+    "missing": [],
+    "extra": [],
+    "different": []
+  },
+  "total_seconds": 45.43
+}
