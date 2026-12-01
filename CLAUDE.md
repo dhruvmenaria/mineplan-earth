@@ -1,9 +1,16 @@
-# MinePlan Earth integration context
+# MinePlan Earth project context
 
-Read `docs/PROJECT_HANDOFF.md` and `docs/reviews/ibm-v52-windows/REVIEW.md` before changing the IBM engine. The former recovers the project history and next steps; the latter records the independent Windows evidence.
+Read `docs/PROJECT_HANDOFF.md` and `docs/INTEGRATION_STATUS.md` before IBM-engine work. They recover the deleted Claude conversation, project history, verified results, known defects and next steps as of 1 December 2026. Check current Git state because later changes may supersede that snapshot.
 
-This worktree is on `integration/ibm-v52-20261201`, prepared from legacy main plus the reviewed v5.2 package (engine 1.4.0). Check current Git state; do not assume later fixes are already present. The old main worktree remains separate.
+The original working folder is:
+`C:/Users/Dhruv/Documents/Codex/2026-10-13/ju/work/mineplan-earth`
 
-Immediate work: reproduce and fix tilted-ellipse bounds, full 3D INSERT bounds, and propagation of unmeasured block-child bounds. Preserve streaming indexing and legacy behavior. Then implement bounded within-plate conversion with frozen calibration and complete classification context.
+The prepared IBM integration worktree is:
+`C:/Users/Dhruv/Documents/Codex/2026-10-13/ju/work/mineplan-earth-ibm-integration`
+Branch: `integration/ibm-v52-20261201`.
 
-See `docs/reviews/ibm-v52-windows/reproduce_bounds.py` and the recorded fixtures/results. No AI key is required for the deterministic engine. Preserve original survey drawings, source handles/types, honest omissions and review states. Coverage is not accuracy; internal checks are not IBM approval.
+If this checkout has no `ibm_engine/`, it is the old application: continue IBM work in the integration folder rather than replacing this folder from a ZIP. Do not check out a branch already held by another worktree. If the engine has since been merged, inspect its current fixes and continue from that state.
+
+In the integration folder, read `docs/reviews/ibm-v52-windows/REVIEW.md` and run `reproduce_bounds.py` there. Immediate baseline issues: tilted-ellipse bounds, full 3D INSERT bounds and propagation of unmeasured block-child bounds. Preserve the successful streaming indexer and legacy behavior; then implement bounded within-plate processing with frozen calibration and classification context.
+
+Keep original survey drawings unchanged. Preserve source handles/types, honest omissions and review status. Coverage is not accuracy, and internal checks are not IBM approval. No API key is required for the deterministic engine.
