@@ -7,20 +7,26 @@ small state machines that keep only what an index row needs. No entity is ever h
   and a running box. A POLYLINE of a million VERTEX records costs the same memory as a LINE.
 * LWPOLYLINE: the same, fed tag by tag across chunks (an LWPOLYLINE of 50 MB is one record).
 * Bulges: the exact box of each arc (end points plus the quadrant points the arc passes).
-* ARC / CIRCLE: exact box of the arc / circle. ELLIPSE: centre ± major axis (conservative).
+* ARC / CIRCLE: exact box of the arc / circle. ELLIPSE: the exact box of the whole ellipse from its full 3D basis
+  (major axis, extrusion and ratio): a tilted ellipse can reach farther in XY through its minor axis than through
+  the XY part of its major axis. A basis that cannot be formed leaves the ellipse unmeasured (never undersized).
   SPLINE: control points and fit points (the curve lies inside the control polygon's hull).
 * HATCH: boundary paths are parsed (polyline paths with bulges, line / arc / ellipse / spline edges); the
   elevation point and pattern data are not coordinates and are skipped.
 * Object coordinate systems (non-default extrusion): the box is built in the OCS and its corners are carried
   to world coordinates (LWPOLYLINE, 2D POLYLINE, ARC, CIRCLE, SOLID, TRACE, HATCH, INSERT point).
-* INSERT + ATTRIB … + SEQEND, DIMENSION: the parameters of the box (block name, insertion point, scale, MINSERT
-  grid, attribute positions) — resolved against block extents after the scan.
+* INSERT + ATTRIB … + SEQEND, DIMENSION: the parameters of the box (block name, 3D insertion point, X / Y / Z
+  scale, extrusion, MINSERT grid, attribute positions) — resolved against block extents after the scan.
+* Z: every entity also gets a Z range (world, or block coordinates inside a block). Only a tilted INSERT (extrusion
+  with an X or Y component) turns Z into XY, so the box of a block is 3D and a tilted insert is bounded by a sphere.
 * Any other type (LEADER, MLINE, IMAGE, ACAD_TABLE, MULTILEADER, proxies …): the record is kept up to
   `buffer_cap` bytes and measured by ezdxf. A larger record is not kept: it is reported as unmeasured and, having
   no box, goes to every batch (never dropped).
 
-The BLOCKS section is read by the same machines: each block's extents (its own entities plus nested inserts),
-its byte range (so a subset can carry only the block definitions it needs) and the blocks it refers to. The
+The BLOCKS section is read by the same machines: each block's 3D extents (its own entities plus nested inserts),
+its byte range (so a subset can carry only the block definitions it needs) and the blocks it refers to. A block
+child that cannot be measured (oversized or unreadable record) is not unioned away: the block records it, and
+every INSERT / DIMENSION that reaches it (through any nesting) is left unmeasured and goes to every batch. The
 layer table is read from TABLES. Paper-space entities (group 67 = 1) are counted, not indexed.
 
 Cancellation is checked between chunks, so it is as responsive inside one huge entity as anywhere else.
@@ -139,6 +145,52 @@ def ocs_point(e, x, y, z=0.0):
     return x * ax[0] + y * ay[0] + z * az[0], x * ax[1] + y * ay[1] + z * az[1]
 
 
+def is_tilted(e):
+    """An extrusion with an X or Y component: the OCS Z axis then has an XY part, so Z geometry shows in XY."""
+    return e is not None and (abs(e[0]) > 1e-12 or abs(e[1]) > 1e-12)
+
+
+def ocs_point3(e, x, y, z=0.0):
+    """OCS point to world (x, y, z)."""
+    if is_default_extrusion(e):
+        return x, y, z
+    ax, ay, az = ocs_axes(e)
+    return (x * ax[0] + y * ay[0] + z * az[0], x * ax[1] + y * ay[1] + z * az[1], x * ax[2] + y * ay[2] + z * az[2])
+
+
+def ocs_box3(b, e, z=0.0):
+    """World XY box and Z range of a box drawn in the OCS of extrusion e at elevation z."""
+    if b is None:
+        return None, None
+    if is_default_extrusion(e):
+        return b, (z, z)
+    pts = [ocs_point3(e, x, y, z) for x in (b[0], b[2]) for y in (b[1], b[3])]
+    return ((min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)),
+            (min(p[2] for p in pts), max(p[2] for p in pts)))
+
+
+def ellipse_box3(c, major, ext, ratio):
+    """Exact XY box and Z range of the whole ellipse (a partial one lies inside it), widened like arcs. Centre and
+    major axis are WCS; the minor axis is ratio·|major| along extrusion × major. None when the basis is degenerate."""
+    n = ext if ext is not None else (0.0, 0.0, 1.0)
+    lm = math.sqrt(major[0] ** 2 + major[1] ** 2 + major[2] ** 2)
+    w = _cross(n, major)
+    lw = math.sqrt(w[0] ** 2 + w[1] ** 2 + w[2] ** 2)
+    if not (lm > 0.0 and lw > 0.0 and math.isfinite(lm) and math.isfinite(lw)):
+        return None
+    k = abs(ratio) * lm / lw
+    h = [math.sqrt(major[i] ** 2 + (w[i] * k) ** 2) + ARC_PAD * lm for i in range(3)]
+    return (c[0] - h[0], c[1] - h[1], c[0] + h[0], c[1] + h[1]), (c[2] - h[2], c[2] + h[2])
+
+
+def zunion(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a[0], b[0]), max(a[1], b[1])
+
+
 def ocs_box(b, e, z=0.0):
     """World box of a box drawn in the OCS of extrusion e at elevation z (its four corners carried over)."""
     if b is None or is_default_extrusion(e):
@@ -173,20 +225,22 @@ KIND = {
 MAIN = {
     "lw": HDR | {10, 20, 42, 70, 38, 43, 40, 41, 210, 220, 230},
     "pl": HDR | {70, 30, 40, 41, 210, 220, 230},
-    "pts": HDR | {10, 20, 11, 21, 12, 22, 13, 23},
-    "txt": HDR | {10, 20},
+    "pts": HDR | {10, 20, 11, 21, 12, 22, 13, 23, 30, 31, 32, 33},
+    "txt": HDR | {10, 20, 30},
     "circ": HDR | {10, 20, 30, 40, 210, 220, 230},
     "arc": HDR | {10, 20, 30, 40, 50, 51, 210, 220, 230},
-    "ell": HDR | {10, 20, 11, 21},
-    "spl": HDR | {10, 20, 11, 21, 70},
+    "ell": HDR | {10, 20, 30, 11, 21, 31, 40, 210, 220, 230},
+    "spl": HDR | {10, 20, 11, 21, 30, 31, 70},
     "solid": HDR | {10, 20, 11, 21, 12, 22, 13, 23, 30, 210, 220, 230},
-    "ins": HDR | {2, 10, 20, 30, 41, 42, 44, 45, 70, 71, 210, 220, 230},
+    "ins": HDR | {2, 10, 20, 30, 41, 42, 43, 44, 45, 70, 71, 210, 220, 230},
     "dim": HDR | {2, 10, 20, 11, 21, 13, 23, 14, 24},
     "hatch": HDR | {10, 20, 30, 11, 21, 40, 42, 72, 73, 75, 91, 92, 210, 220, 230},
     "gen": HDR,
     "bad": HDR,
 }
-LINKED_CODES = {"pl": {0, 10, 20, 42, 70, 40, 41}, "ins": {0, 10, 20}}
+LINKED_CODES = {"pl": {0, 10, 20, 42, 70, 40, 41}, "pl3": {0, 10, 20, 30, 42, 70, 40, 41},
+                "ins": {0, 10, 20, 30, 210, 220, 230}}
+PL_3D = 8 | 16 | 64                                         # 3D polyline, polygon mesh, polyface mesh: vertices in WCS
 # types that never refer to a block definition (others may, through a dimension style, a table, a leader arrow …)
 BLOCK_FREE = {"LINE", "POINT", "TEXT", "MTEXT", "ATTDEF", "ATTRIB", "CIRCLE", "ARC", "ELLIPSE", "SPLINE", "LWPOLYLINE",
               "POLYLINE", "HATCH", "SOLID", "TRACE", "3DFACE", "RAY", "XLINE", "IMAGE", "WIPEOUT", "MLINE", "REGION",
@@ -199,7 +253,7 @@ class Ent:
     __slots__ = ("typ", "start", "kind", "handle", "layer", "ps", "tcol", "aci", "ltype", "x0", "y0", "x1", "y1",
                  "n", "fx", "fy", "lx", "ly", "pb", "px", "flags", "elev", "ex", "ey", "ez", "bulge", "blk",
                  "vopen", "vx", "vy", "vf", "vb", "vpx", "extra", "buf", "bufsize", "over", "cap", "box", "defer",
-                 "closedish", "parsed", "end", "allblk", "failed", "w", "spl_ctrl")
+                 "closedish", "parsed", "end", "allblk", "failed", "w", "spl_ctrl", "z0", "z1", "nz", "vz", "zr")
 
     def __init__(self, typ, start, cap):
         self.typ, self.start, self.cap = typ, start, cap
@@ -232,6 +286,10 @@ class Ent:
         self.failed = None
         self.w = 0.0                                        # largest polyline width (the box is widened by half of it)
         self.spl_ctrl = False
+        self.z0, self.z1 = math.inf, -math.inf              # Z values met (points, vertices); nz = how many
+        self.nz = 0
+        self.vz = 0.0
+        self.zr = None                                      # final Z range (world, or block coordinates in a block)
         if self.kind == "spl":
             self.buf = []                                   # a fit-point-only spline is measured by ezdxf (bounded)
 
@@ -264,6 +322,13 @@ class Ent:
             self.y0 = y
         if y > self.y1:
             self.y1 = y
+
+    def _addz(self, z):
+        if z < self.z0:
+            self.z0 = z
+        if z > self.z1:
+            self.z1 = z
+        self.nz += 1
 
     def _addbox(self, b):
         self._add(b[0], b[1])
@@ -314,7 +379,7 @@ class Ent:
         if k == "gen":
             self._buffer(cb[a:b], vs[a:b], nbytes, linked=True)
             return
-        S = LINKED_CODES.get(k)
+        S = LINKED_CODES.get("pl3" if k == "pl" and self.flags & PL_3D else k)
         if S is None:
             return                                          # SEQEND after a simple entity: nothing to measure
         ev = [(c, v) for c, v in zip(ci[a:b], vs[a:b]) if c in S]
@@ -393,6 +458,8 @@ class Ent:
         if x is None or y is None:
             self.failed = "VERTEX without a position"
             return
+        if self.flags & PL_3D:
+            self._addz(self.vz)
         if self.n == 0:
             self.fx, self.fy = x, y
         elif self.pb:
@@ -405,9 +472,9 @@ class Ent:
         self.n += 1
 
     def _l_pl(self, ev):
-        vopen, vx, vy, vf, vb, vpx = self.vopen, self.vx, self.vy, self.vf, self.vb, self.vpx
+        vopen, vx, vy, vf, vb, vpx, vz = self.vopen, self.vx, self.vy, self.vf, self.vb, self.vpx, self.vz
         n, fx, fy, lx, ly, pb = self.n, self.fx, self.fy, self.lx, self.ly, self.pb
-        xs, ys = [], []
+        xs, ys, zs = [], [], []
         for c, v in ev:
             if c == 0:
                 if vopen:                                     # close the open vertex record
@@ -421,13 +488,14 @@ class Ent:
                                 self._addbox(bulge_box(lx, ly, vx, vy, pb))
                             xs.append(vx)
                             ys.append(vy)
+                            zs.append(vz)
                             lx, ly, pb = vx, vy, vb
                             if vb:
                                 self.bulge = 1
                             n += 1
                 vopen = v.strip() == b"VERTEX"
                 vx = vy = vpx = None
-                vf, vb = 0, 0.0
+                vf, vb, vz = 0, 0.0, 0.0
             elif not vopen:
                 continue
             elif c == 10:
@@ -438,13 +506,18 @@ class Ent:
                 vf = int(v)
             elif c == 42:
                 vb = float(v)
+            elif c == 30:
+                vz = float(v)
             elif c == 40 or c == 41:
                 w = abs(float(v))
                 if w > self.w:
                     self.w = w
         if xs:
             self._addbox((min(xs), min(ys), max(xs), max(ys)))
-        self.vopen, self.vx, self.vy, self.vf, self.vb, self.vpx = vopen, vx, vy, vf, vb, vpx
+            if self.flags & PL_3D:
+                self._addz(min(zs))
+                self._addz(max(zs))
+        self.vopen, self.vx, self.vy, self.vf, self.vb, self.vpx, self.vz = vopen, vx, vy, vf, vb, vpx, vz
         self.n, self.fx, self.fy, self.lx, self.ly, self.pb = n, fx, fy, lx, ly, pb
 
     # simple point-based types ------------------------------------------
@@ -463,6 +536,9 @@ class Ent:
                     else:
                         self._add(x, float(v))
                         self.n += 1
+            elif 30 <= c <= 33:
+                if not first_only or self.nz == 0:
+                    self._addz(float(v))
             else:
                 self._hdr(c, v, enc)
 
@@ -512,8 +588,10 @@ class Ent:
     def _m_ell(self, ev, enc):
         e = self.extra
         for c, v in ev:
-            if c in (10, 20, 11, 21):
+            if c in (10, 20, 30, 11, 21, 31, 40):
                 e[c] = float(v)
+            elif c in (210, 220, 230):
+                self._extr(c, v)
             else:
                 self._hdr(c, v, enc)
 
@@ -524,7 +602,7 @@ class Ent:
             if c == 2:
                 if self.blk is None:
                     self.blk = v.rstrip(b"\r").decode(enc, "surrogateescape")
-            elif c in (10, 20, 30, 41, 42, 44, 45):
+            elif c in (10, 20, 30, 41, 42, 43, 44, 45):
                 e[c] = float(v)
             elif c in (70, 71):
                 e[c] = int(v)
@@ -534,20 +612,34 @@ class Ent:
                 self._hdr(c, v, enc)
 
     def _l_ins(self, ev):
+        """ATTRIB positions: the first 10 / 20 / 30 and 210 / 220 / 230 of each ATTRIB (an embedded MTEXT repeats
+        them later). Both the raw OCS position and its world position are kept (a superset of the v5.2 box)."""
         e = self.extra
         for c, v in ev:
             if c == 0:
-                e["att_first"] = v.strip() == b"ATTRIB"
-                e["apx"] = None
-            elif not e.get("att_first"):
+                self._att_commit()
+                e["att_on"] = v.strip() == b"ATTRIB"
+                e["ad"] = {}
+            elif not e.get("att_on"):
                 continue
-            elif c == 10:
-                e["apx"] = float(v)
-            elif c == 20 and e.get("apx") is not None:
-                x, y = e["apx"], float(v)
-                b = e.get("att")
-                e["att"] = (x, y, x, y) if b is None else (min(b[0], x), min(b[1], y), max(b[2], x), max(b[3], y))
-                e["att_first"] = False
+            elif c not in e["ad"]:
+                e["ad"][c] = float(v)
+
+    def _att_commit(self):
+        e = self.extra
+        ad = e.get("ad")
+        e["ad"] = None
+        if not e.get("att_on") or not ad or 10 not in ad or 20 not in ad:
+            return
+        e["att_on"] = False
+        ext = (ad.get(210, 0.0), ad.get(220, 0.0), ad.get(230, 1.0)) if any(c in ad for c in (210, 220, 230)) else None
+        x, y, z = ad[10], ad[20], ad.get(30, 0.0)
+        X, Y, Z = ocs_point3(ext, x, y, z)
+        b = e.get("att")
+        for px, py in ((x, y), (X, Y)):
+            b = (px, py, px, py) if b is None else (min(b[0], px), min(b[1], py), max(b[2], px), max(b[3], py))
+        e["att"] = b
+        e["attz"] = zunion(e.get("attz"), (min(z, Z), max(z, Z)))
 
     # DIMENSION ---------------------------------------------------------
     def _m_dim(self, ev, enc):
@@ -611,6 +703,7 @@ class Ent:
                 h["qx"] = float(v)
             elif c == 21:
                 qx, y = h["qx"], float(v)
+                h["qy"] = y
                 if qx is None or poly:
                     continue
                 if edge in (1, 4):
@@ -622,6 +715,11 @@ class Ent:
                 if not poly and edge == 2 and h["cx"] is not None:
                     r = abs(float(v))
                     self._addbox((h["cx"] - r, h["cy"] - r, h["cx"] + r, h["cy"] + r))
+                elif not poly and edge == 3 and h["cx"] is not None and h["qx"] is not None:
+                    k = abs(float(v))                       # minor / major ratio: > 1 (invalid) reaches farther
+                    if k > 1.0:
+                        m = math.hypot(h["qx"], h.get("qy") or 0.0) * k
+                        self._addbox((h["cx"] - m, h["cy"] - m, h["cx"] + m, h["cy"] + m))
             elif c == 42:
                 if poly and h["last"] is not None:
                     h["pb"] = float(v)
@@ -645,18 +743,25 @@ class Ent:
                 self._commit_vertex()
             box = None if self.x0 == math.inf else (self.x0, self.y0, self.x1, self.y1)
             ext = self.extrusion()
+            zr = None
+            if k in ("pts", "txt", "spl") and box is not None:
+                zr = (self.z0, self.z1) if self.nz else (0.0, 0.0)
+                if self.nz and self.nz < self.n and k != "txt":   # a point without 30 / 31 … is at Z = 0
+                    zr = zunion(zr, (0.0, 0.0))
             if k == "lw":
                 if self.flags & 1 and self.pb and self.n >= 2:
                     box = union(box, bulge_box(self.lx, self.ly, self.fx, self.fy, self.pb))
                 box = _widen(box, self.w)
-                box = ocs_box(box, ext, self.elev)
+                box, zr = ocs_box3(box, ext, self.elev)
                 self._closedish()
             elif k == "pl":
                 if self.flags & 1 and self.pb and self.n >= 2:
                     box = union(box, bulge_box(self.lx, self.ly, self.fx, self.fy, self.pb))
                 box = _widen(box, self.w)
-                if not self.flags & (8 | 16 | 64):           # 2D polyline: vertices in the OCS
-                    box = ocs_box(box, ext, self.elev)
+                if not self.flags & PL_3D:                   # 2D polyline: vertices in the OCS
+                    box, zr = ocs_box3(box, ext, self.elev)
+                else:
+                    zr = (self.z0, self.z1) if self.nz else None
                 self._closedish()
             elif k in ("circ", "arc"):
                 e = self.extra
@@ -666,30 +771,38 @@ class Ent:
                         box = (e[10] - r, e[20] - r, e[10] + r, e[20] + r)
                     else:
                         box = arc_box(e[10], e[20], r, e.get(50, 0.0), e.get(51, 360.0))
-                    box = ocs_box(box, ext, e.get(30, 0.0))
+                    box, zr = ocs_box3(box, ext, e.get(30, 0.0))
             elif k == "spl" and (not self.spl_ctrl or self.flags & 4):  # fit points only / rational: through ezdxf
                 box = self._generic(enc, loader)
+                zr = self.zr
             elif k == "ell":
                 e = self.extra
                 if 10 in e and 20 in e:
-                    m = math.hypot(e.get(11, 0.0), e.get(21, 0.0))
-                    box = (e[10] - m, e[20] - m, e[10] + m, e[20] + m)
+                    r = ellipse_box3((e[10], e[20], e.get(30, 0.0)), (e.get(11, 0.0), e.get(21, 0.0), e.get(31, 0.0)),
+                                     ext, e.get(40, 1.0))
+                    if r is None:
+                        self.failed = "ELLIPSE without a valid axis basis (major axis zero or along the extrusion)"
+                    else:
+                        box, zr = r
             elif k == "solid":
-                box = ocs_box(box, ext, self.elev)
+                box, zr = ocs_box3(box, ext, self.elev)
             elif k == "hatch":
                 if self.extra:
                     self._close_hatch_path(self.extra)
                     box = None if self.x0 == math.inf else (self.x0, self.y0, self.x1, self.y1)
-                box = ocs_box(box, ext, self.elev)
+                box, zr = ocs_box3(box, ext, self.elev)
             elif k == "ins":
                 e = self.extra
-                x, y = ocs_point(ext, e.get(10, 0.0), e.get(20, 0.0), e.get(30, 0.0))
+                self._att_commit()
+                x, y, z = ocs_point3(ext, e.get(10, 0.0), e.get(20, 0.0), e.get(30, 0.0))
                 att = e.get("att")
-                self.defer = {"kind": "insert", "block": self.blk, "ins": [x, y],
+                self.defer = {"kind": "insert", "block": self.blk, "ins": [x, y], "z": z,
                               "s": max(abs(e.get(41, 1.0)), abs(e.get(42, 1.0)), 1e-12),
+                              "sz": abs(e.get(43, 1.0)), "tilt": is_tilted(ext),
                               "g": math.hypot((max(1, e.get(70, 1)) - 1) * abs(e.get(44, 0.0)),
                                               (max(1, e.get(71, 1)) - 1) * abs(e.get(45, 0.0))),
-                              "att": [[att[0], att[1]], [att[2], att[3]]] if att else []}
+                              "att": [[att[0], att[1]], [att[2], att[3]]] if att else [],
+                              "attz": list(e["attz"]) if e.get("attz") else None}
                 box = None
             elif k == "dim":
                 e = self.extra
@@ -698,9 +811,11 @@ class Ent:
                 box = None
             elif k == "gen":
                 box = self._generic(enc, loader)
+                zr = self.zr
             elif k == "bad":
                 box = None
             self.box = box
+            self.zr = zr if box is not None else None
             if self.failed and self.parsed == 2:
                 self.parsed = 0
         except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
@@ -733,7 +848,8 @@ class Ent:
             self.failed = "not measurable by ezdxf"
             return None
         self.parsed = 1
-        layer, box, tcol = res
+        layer, box, tcol = res[:3]
+        self.zr = res[3] if len(res) > 3 else None
         if self.layer is None:
             self.layer = layer
         if tcol:
@@ -885,7 +1001,7 @@ class Scanner:
         elif r == "block":
             B = self.block
             for c, v in zip(ci[a:b], vs[a:b]):
-                if c in (2, 10, 20, 70) and c not in B["tags"]:
+                if c in (2, 10, 20, 30, 70) and c not in B["tags"]:
                     B["tags"][c] = v.rstrip(b"\r")
 
     def _section_tags(self, ci, vs, a, b):
@@ -939,7 +1055,8 @@ class Scanner:
         if sec == "ENTITIES" or sec == "BLOCKS":
             self._finish_entity(off)
             if sec == "BLOCKS" and typ == b"BLOCK":
-                self.block = {"start": off, "end": None, "tags": {}, "box": None, "refs": set(), "allblk": False, "inserts": 0}
+                self.block = {"start": off, "end": None, "tags": {}, "box": None, "z": None, "refs": set(), "allblk": False,
+                              "inserts": 0, "unk": [], "unk_n": 0}
                 self.rec = "block"
                 return
             if sec == "BLOCKS" and typ == b"ENDBLK":
@@ -980,13 +1097,22 @@ class Scanner:
             self.on_entity(E)
         elif self.sec == "BLOCKS" and self.block is not None:
             B = self.block
-            if E.kind in ("ins", "dim"):
+            if E.kind in ("ins", "dim") and E.defer is not None:
                 if E.blk:
                     B["refs"].add(E.blk.upper())
                 B["inserts"] += E.kind == "ins"
                 self.on_nested(B, E.defer)
+            elif E.parsed in (0, 3) or E.kind in ("ins", "dim") or (E.box is not None and E.zr is None):
+                # not measurable: the block becomes unknown, never a partial box (see large.DXFIndex._block)
+                if E.kind in ("ins", "dim") and E.blk:
+                    B["refs"].add(E.blk.upper())
+                B["unk_n"] += 1
+                if len(B["unk"]) < 3:
+                    B["unk"].append(f"{E.typ} {E.handle or '?'}: {E.failed or 'not measured'}")
             else:
                 B["box"] = union(B["box"], E.box)
+                if E.box is not None:
+                    B["z"] = zunion(B["z"], E.zr)
             if E.allblk:
                 B["allblk"] = True
 
@@ -995,9 +1121,9 @@ class Scanner:
         t = B.pop("tags")
         name = t.get(2, b"").decode(self.enc, "surrogateescape")
         try:
-            base = (float(t.get(10, 0.0)), float(t.get(20, 0.0)))
+            base = (float(t.get(10, 0.0)), float(t.get(20, 0.0)), float(t.get(30, 0.0)))
         except ValueError:
-            base = (0.0, 0.0)
+            base = (0.0, 0.0, 0.0)
         B.update(name=name, base=base, flags=int(t.get(70, b"0") or 0))
         self.blocks[name.upper()] = B
         self.endblk = B

@@ -211,56 +211,105 @@ class DXFIndex:
         self._check()
         self.log(f'   block definitions: {self.sections.get("BLOCKS", 0) / 2 ** 20:.1f} MB, {len(self.blocks)} blocks')
         self._bmemo, self._visiting = {}, set()
-        upd = []
+        upd, unk = [], []
         cur = self.db.execute("SELECT ord, defer FROM ents WHERE defer IS NOT NULL")
         while True:
             chunk = cur.fetchmany(5000)
             if not chunk:
                 break
             for ord_, defer in chunk:
-                box_ = self.deferred_box(json.loads(defer))
-                upd.append((*(box_ or (None, None, None, None)), ord_))
+                st, val = self._deferred(json.loads(defer))
+                if st == "unk":
+                    unk.append((f"unmeasured block content: {val} — not measured, sent to every batch", ord_))
+                else:
+                    upd.append((*(val[:4] if val else (None, None, None, None)), ord_))
             self.db.executemany("UPDATE ents SET x0=?, y0=?, x1=?, y1=? WHERE ord=?", upd)
+            # parsed = 4: an INSERT / DIMENSION whose block (at any nesting depth) holds an unmeasured child. No box,
+            # never a partial one: it goes to every batch until its bounds are known.
+            self.db.executemany("UPDATE ents SET x0=NULL, y0=NULL, x1=NULL, y1=NULL, parsed=4, why=? WHERE ord=?", unk)
             upd.clear()
+            unk.clear()
             self._check()
         self.db.commit()
+        self.parse_failures = self.db.execute("SELECT COUNT(*) FROM ents WHERE parsed IN (0, 3, 4)").fetchone()[0]
         self.timing["blocks_s"] = round(time.monotonic() - t0, 2)
 
     def deferred_box(self, d):
-        """INSERT: a circle around the insertion point holding the scaled block extents (any rotation), widened by
-        the MINSERT grid, plus attribute positions. DIMENSION: its geometry block (drawn in world coordinates)."""
+        """XY box of an INSERT / DIMENSION, or None when it has none (no geometry, or unmeasured block content)."""
+        st, val = self._deferred(d)
+        return val[:4] if st == "ok" and val else None
+
+    def _deferred(self, d):
+        """("ok", (x0, y0, x1, y1, z0, z1) or None) | ("unk", reason).
+
+        INSERT: a circle around the insertion point holding the scaled block extents (any rotation), widened by the
+        MINSERT grid, plus attribute positions. For an extrusion along ±Z the block's Z cannot reach XY and the
+        circle uses the XY extents and max(|xscale|, |yscale|) as in v5.2. A tilted extrusion turns block Z into XY:
+        the bound is then a sphere of the 3D block extents times the largest of the three scales. DIMENSION: its
+        geometry block (drawn in world coordinates). A block with unmeasured content makes its parents unknown."""
+        if d is None:
+            return "unk", "INSERT / DIMENSION record without parameters"
+        b = self._block(d["block"]) if d.get("block") else ("none", None)
+        if b[0] == "unk":
+            return b
         if d["kind"] == "dim":
-            b = self._block(d["block"]) if d.get("block") else None
-            if b:
-                return b[:4]
+            if b[0] == "ok":
+                return "ok", b[1]
             pts = d["pts"]
-            return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) if pts else None
+            return "ok", ((min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts), 0.0, 0.0)
+                          if pts else None)
         x, y = d["ins"]
+        z = d.get("z", 0.0)
         pts = [(x, y)] + [tuple(a) for a in d["att"]]
-        b = self._block(d["block"]) if d.get("block") else None
-        if b:
-            x0, y0, x1, y1, (bx, by) = b
-            R = max(math.hypot(px - bx, py - by) for px in (x0, x1) for py in (y0, y1)) * d["s"] + d["g"]
-            pts += [(x - R, y - R), (x + R, y + R)]
-        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+        zs = [z] + list(d.get("attz") or [])
+        if b[0] == "ok":
+            (x0, y0, x1, y1, z0, z1), (bx, by, bz) = b[1], b[2]
+            rxy = max(math.hypot(px - bx, py - by) for px in (x0, x1) for py in (y0, y1))
+            dz = max(abs(z0 - bz), abs(z1 - bz))
+            sz = d.get("sz", 1.0)
+            if d.get("tilt"):
+                R = math.hypot(rxy, dz) * max(d["s"], sz) + d["g"]
+                pts += [(x - R, y - R), (x + R, y + R)]
+                zs += [z - R, z + R]
+            else:
+                R = rxy * d["s"] + d["g"]
+                pts += [(x - R, y - R), (x + R, y + R)]
+                zs += [z - dz * sz, z + dz * sz]
+        return "ok", (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts), min(zs), max(zs))
 
     def _block(self, name):
-        from .dxfscan import union
+        """("ok", (x0, y0, x1, y1, z0, z1), base) | ("unk", reason) | ("none", None) for a missing or empty block."""
+        from .dxfscan import union, zunion
         key = (name or "").upper()
         if key in self._bmemo:
             return self._bmemo[key]
         B = self.blocks.get(key)
         if B is None:
-            self._bmemo[key] = None
-            return None
+            self._bmemo[key] = ("none", None)
+            return self._bmemo[key]
+        label = f'block "{B.get("name", key)}"'
+        base = tuple(B["base"]) + (0.0,) * (3 - len(B["base"]))
+        if B.get("unk"):
+            more = f' (+{B["unk_n"] - len(B["unk"])} more)' if B["unk_n"] > len(B["unk"]) else ""
+            res = ("unk", f'{label} > {"; ".join(B["unk"])}{more}')
+            self._bmemo[key] = res
+            return res
         if key in self._visiting:                          # a block that contains itself: its own entities only
-            return (*B["box"], B["base"]) if B["box"] else None
+            return ("ok", (*B["box"], *(B.get("z") or (0.0, 0.0))), base) if B["box"] else ("none", None)
         self._visiting.add(key)
-        box_ = B["box"]
+        box_, zr = B["box"], B.get("z")
+        res = None
         for (defer,) in self.db.execute("SELECT defer FROM bins WHERE blk = ?", (key,)).fetchall():
-            box_ = union(box_, self.deferred_box(json.loads(defer)))
+            st, val = self._deferred(json.loads(defer))
+            if st == "unk":
+                res = ("unk", f"{label} > {val}")
+                break
+            if val:
+                box_ = union(box_, val[:4])
+                zr = zunion(zr, val[4:6])
         self._visiting.discard(key)
-        res = (box_[0], box_[1], box_[2], box_[3], B["base"]) if box_ else None
+        if res is None:
+            res = ("ok", (*box_, *(zr or (0.0, 0.0))), base) if box_ else ("none", None)
         self._bmemo[key] = res
         return res
 
@@ -359,8 +408,8 @@ def _ezdxf_box(typ, groups, enc):
         tcol = main.dxf.get("true_color") is not None
         if typ in TEXT_TYPES:
             p = main.dxf.insert
-            return layer, (p.x, p.y, p.x, p.y), tcol
-        out = None
+            return layer, (p.x, p.y, p.x, p.y), tcol, (p.z, p.z)
+        out = zr = None
         for fast in (True, False):                          # control-point hull and the flattened curve: both inside
             try:
                 b = bbox.extents([main], fast=fast)
@@ -369,7 +418,8 @@ def _ezdxf_box(typ, groups, enc):
             if b.has_data:
                 bb = (b.extmin.x, b.extmin.y, b.extmax.x, b.extmax.y)
                 out = bb if out is None else (min(out[0], bb[0]), min(out[1], bb[1]), max(out[2], bb[2]), max(out[3], bb[3]))
-        return layer, out, tcol
+                zr = (b.extmin.z, b.extmax.z) if zr is None else (min(zr[0], b.extmin.z), max(zr[1], b.extmax.z))
+        return layer, out, tcol, zr
     except Exception:
         return None
 
@@ -1094,8 +1144,9 @@ def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=No
 
 
 def _index_facts(ix):
-    unmeasured = dict(ix.db.execute("SELECT CASE parsed WHEN 3 THEN 'too large for the bounded fallback' ELSE 'unreadable' END, COUNT(*) "
-                                    "FROM ents WHERE parsed IN (0, 3) GROUP BY parsed").fetchall())
+    unmeasured = dict(ix.db.execute("SELECT CASE parsed WHEN 3 THEN 'too large for the bounded fallback' "
+                                    "WHEN 4 THEN 'block with unmeasured content' ELSE 'unreadable' END, COUNT(*) "
+                                    "FROM ents WHERE parsed IN (0, 3, 4) GROUP BY parsed").fetchall())
     by_parse = dict(ix.db.execute("SELECT CASE parsed WHEN 2 THEN 'streamed' WHEN 1 THEN 'ezdxf (record <= cap)' ELSE 'unmeasured' END, "
                                   "COUNT(*) FROM ents GROUP BY parsed").fetchall())
     return {"file_mb": round(ix.size / 2 ** 20, 1), "file_bytes": ix.size, "entities": ix.count,
