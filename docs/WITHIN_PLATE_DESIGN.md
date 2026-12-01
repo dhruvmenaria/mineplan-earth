@@ -4,6 +4,11 @@ Status, 1 December 2026: design only. The three bounds defects from `docs/review
 fixed on `integration/ibm-v52-20261201` (see `tests/test_ibm_bounds.py`). A batch still converts at least one whole
 plate. On the 1.75 GB drawing every plate meets 131–159 MiB of source, with an *estimated* 4.4–5.2 GB peak each.
 
+> **Revised by `WITHIN_PLATE_INVENTORY.md`:** classification is order-dependent and transitive, so it is *not*
+> tiled. Only extraction is tiled. The cascade runs unchanged over compact records, with geometry on disk behind
+> `ibm_engine/plate_store.py`. Sections B–C below describe the earlier tiled-classification idea and are superseded
+> where they conflict.
+
 ## Where the memory goes today
 
 A batch (`large.pass_b`) does, for its plates:
