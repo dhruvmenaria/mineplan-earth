@@ -56,3 +56,13 @@ Validation:
 * Peak working set, batched untiled → tiled: Mitra 248 → 247 MB, SHIVSHANKAR 207 → 217 MB, 03-2020 227 → 232 MB, updated 615 → 516 MB. Only the drawing with substantial geometry improves; the small ones are dominated by fixed costs.
 
 Still whole-plate in memory: texts and legend-window entities of the batch (base drawing), the compact item records, plate-level zone/working-polygon unions, the placemark tree and the KML string of each plate. Streaming output is the next step.
+
+### 1.75 GB drawing: pass A with tiled extraction
+
+`large.probe(..., until="passA")` with `batched_combined=False, plate_store=True, tile_extraction=True` ran on `BHAREWA, BIHARAKALA, TIKARKALA FINAL.dxf` under a 3 GB working-set and 20-minute guard. The guard did not fire.
+
+* **Completed:** all 11 batches, 170.6 s in total. Index 84.1 s, global analysis 10.8 s, pass A 4.7–8.2 s per plate.
+* **Process peak working set: 425 MB**, sampled private peak 784 MB. Untiled, the engine estimated 4.4–5.2 GB per plate, so pass A had never been attempted.
+* Per plate, the base drawing was 9.9–25.9 MB of source (1,465–1,669 entities, 13–16 of 42 block definitions). Bulk of 127–138 MB per plate goes to 8–11 tiles of 16 MB.
+
+Pass B and a full export of this drawing have **not** been run. Pass B still builds each plate's placemark tree and KML string in memory, and one tile document holds the largest 32 MB POLYLINE whole. No output of this drawing has been validated.
