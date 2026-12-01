@@ -674,20 +674,173 @@ def plate_composition(ix, plates):
     return out
 
 
-def batch_subset(ix, plates, keys, path, facts=None):
+def _batch_cond(plates, keys):
+    """SQL condition (and its parameters) for the entities of a batch: box meets a plate frame (+1 %)."""
     boxes = []
     for k in keys:
         x0, y0, x1, y1 = plates[k]["box"].bounds
         m = 0.01 * math.hypot(x1 - x0, y1 - y0)
         boxes.append((x0 - m, x1 + m, y0 - m, y1 + m))
     cond = " OR ".join("(x1 >= ? AND x0 <= ? AND y1 >= ? AND y0 <= ?)" for _ in boxes)
-    params = [v for (a, b_, c, d) in boxes for v in (a, b_, c, d)]
-    n, size = ix.write_subset(path, where=f"x0 IS NULL OR {cond}", params=params)
+    return cond, [v for (a, b_, c, d) in boxes for v in (a, b_, c, d)]
+
+
+def batch_subset(ix, plates, keys, path, facts=None, bulk_batch=None):
+    """The batch's DXF. bulk_batch: tiled extraction — leave out that batch's bulk entities (read in tiles)."""
+    cond, params = _batch_cond(plates, keys)
+    where = f"(x0 IS NULL OR {cond})"
+    if bulk_batch is not None:
+        where += " AND ord NOT IN (SELECT ord FROM bulk WHERE batch = ?)"
+        params = params + [bulk_batch]
+    n, size = ix.write_subset(path, where=where, params=params)
     if facts is not None:
         sub = ix.last_subset
         facts.update({"subset entities": n, "subset source MB": round(size / 2 ** 20, 2),
                       "block definitions kept": f'{sub["blocks_kept"]} of {sub["blocks_total"]}'})
     return n, size
+
+
+# ------------------------------------------------------------------ 4'. tiled extraction (within a batch)
+TILE_KEEP_TYPES = ("TEXT", "MTEXT", "ACAD_PROXY_ENTITY")
+
+
+def tiled(params):
+    return bool(getattr(params, "tile_extraction", False))
+
+
+def select_bulk(ix, plates, batch):
+    """Bulk entities of a batch: measured non-text entities (texts, proxies and unmeasured entities stay in the
+    base drawing). Legend-window entities are taken out again by prune_bulk once the headings are known."""
+    db = ix.db
+    db.execute("CREATE TABLE IF NOT EXISTS bulk (batch INTEGER, ord INTEGER, tile INTEGER, PRIMARY KEY (batch, ord))")
+    db.execute("DELETE FROM bulk WHERE batch = ?", (batch["id"],))
+    cond, prm = _batch_cond(plates, batch["plates"])
+    q = ",".join("?" * len(TILE_KEEP_TYPES))
+    db.execute(f"INSERT INTO bulk SELECT ?, ord, NULL FROM ents WHERE ({cond}) AND x0 IS NOT NULL AND parsed IN (1, 2) "
+               f"AND type NOT IN ({q})", [batch["id"]] + prm + list(TILE_KEEP_TYPES))
+    db.commit()
+
+
+def prune_bulk(ix, batch, windows):
+    """Keep in the base drawing every entity whose box meets a legend window (Drawing.swatch_windows). Returns
+    how many were moved back to the base."""
+    n = 0
+    for x0, y0, x1, y1 in windows:
+        m = 1e-6 * max(1.0, abs(x0), abs(x1), abs(y0), abs(y1))
+        cur = ix.db.execute("DELETE FROM bulk WHERE batch = ? AND ord IN (SELECT ord FROM ents WHERE x1 >= ? AND x0 <= ? "
+                            "AND y1 >= ? AND y0 <= ?)", (batch["id"], x0 - m, x1 + m, y0 - m, y1 + m))
+        n += cur.rowcount
+    ix.db.commit()
+    return n
+
+
+def assign_tiles(ix, batch, tile_mb):
+    """Split the bulk of a batch into tiles of about tile_mb source MB, in file order (one entity larger than
+    that is a tile of its own). Tiles are an extraction detail, not a semantic boundary."""
+    limit = max(1, int(tile_mb * 2 ** 20))
+    rows = ix.db.execute("SELECT b.ord, e.end - e.start FROM bulk b JOIN ents e ON e.ord = b.ord WHERE b.batch = ? ORDER BY b.ord",
+                         (batch["id"],)).fetchall()
+    upd, tile, acc = [], 0, 0
+    for ord_, nb in rows:
+        if acc and acc + nb > limit:
+            tile += 1
+            acc = 0
+        upd.append((tile, batch["id"], ord_))
+        acc += nb
+    ix.db.executemany("UPDATE bulk SET tile = ? WHERE batch = ? AND ord = ?", upd)
+    ix.db.commit()
+    return (tile + 1) if rows else 0, sum(nb for _, nb in rows)
+
+
+class _Stub:
+    """What later whole-drawing checks read from an entity that was read in a tile and released: handle and type
+    (conservation count) and, for an INSERT, its block name and attribute tags (preflight.run_checks)."""
+    __slots__ = ("dxf", "_t", "attribs")
+
+    def __init__(self, e):
+        typ = e.dxftype()
+        self._t = typ
+        self.dxf = _StubDxf(e.dxf.handle, e.dxf.name if typ == "INSERT" else None)
+        self.attribs = [_StubAttrib(a.dxf.tag) for a in e.attribs] if typ == "INSERT" else []
+
+    def dxftype(self):
+        return self._t
+
+
+class _StubDxf:
+    __slots__ = ("handle", "name")
+
+    def __init__(self, handle, name=None):
+        self.handle, self.name = handle, name
+
+
+class _StubAttrib:
+    __slots__ = ("dxf",)
+
+    def __init__(self, tag):
+        self.dxf = _StubTag(tag)
+
+
+class _StubTag:
+    __slots__ = ("tag",)
+
+    def __init__(self, tag):
+        self.tag = tag
+
+
+def extract_tiles(ix, work, D, C, batch, params, log, cancel, facts=None):
+    """Read the batch's bulk tile by tile: each tile is a small DXF (its entities + the blocks they need), loaded,
+    disposed exactly as cut_regions would (Drawing._dispose), map content built straight into the plate store
+    (Classifier.add_prebuilt), then released. Only one tile document is in memory at a time."""
+    import ezdxf
+    from .checks import _fine_extractor
+    from .source import _BB_CACHE, EngineError, _bb
+    from .util import hkey
+    ntiles = batch.get("tiles", 0)
+    windows = batch.get("windows", [])
+    saved = (D.doc, D.extractor)
+    stubs, n_map, n_all = [], 0, 0
+    D.collect_raw = False
+    try:
+        for t in range(ntiles):
+            if cancel:
+                cancel()
+            path = Path(work) / f"batch{batch['id']}_tile{t}.dxf"
+            ix.write_subset(path, where="ord IN (SELECT ord FROM bulk WHERE batch = ? AND tile = ?)", params=(batch["id"], t))
+            doc = ezdxf.readfile(str(path))
+            D.doc, D.extractor = doc, None
+            fine = _fine_extractor(D, params)
+            for e in sorted(doc.modelspace(), key=lambda e: hkey(e.dxf.handle)):
+                h, typ = e.dxf.handle, e.dxftype()
+                b = _bb(e)
+                if b is not None:
+                    c = b.center
+                    if any(x0 <= c.x <= x1 and y0 <= c.y <= y1 for x0, y0, x1, y1 in windows):
+                        raise EngineError(f"Tiled extraction: {typ} {h} is inside a legend window but was read in a tile "
+                                          "(its streamed box and ezdxf box disagree). Run again with tile_extraction = False.")
+                hit = D._dispose(e)
+                if hit is not None:
+                    C.add_prebuilt(hit["key"], e, doc, fine)
+                    n_map += 1
+                D.geom_cache.pop(h, None)
+                stubs.append(_Stub(e))
+                n_all += 1
+            del doc, fine, e
+            D.doc, D.extractor = saved
+            _BB_CACHE.clear()
+            gc.collect()
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    finally:
+        D.doc, D.extractor = saved
+        D.collect_raw = True
+        _BB_CACHE.clear()
+    D.finish_cut(stubs)
+    if facts is not None:
+        facts.update({"tiles": ntiles, "tile entities": n_all, "tile map entities": n_map})
+    log(f"   batch {batch['id']}: {n_all} entities read in {ntiles} tile(s), {n_map} of them map content")
 
 
 def batch_drawing(subset, rules, mapping, params, log, cancel, glob, plates, keys, context_extra, ix):
@@ -729,9 +882,30 @@ def batch_drawing(subset, rules, mapping, params, log, cancel, glob, plates, key
 
 def pass_a(ix, work, glob, plates, batch, rules, mapping, params, log, cancel, facts=None):
     sub = Path(work) / f"batch{batch['id']}.dxf"
-    n, size = batch_subset(ix, plates, batch["plates"], sub, facts)
+    if tiled(params):
+        # base drawing = the batch without its bulk; entities near a legend heading go back to the base (the legend
+        # reader scans them). Headings are texts, always in the base, so one re-read at most.
+        select_bulk(ix, plates, batch)
+        for attempt in range(2):
+            n, size = batch_subset(ix, plates, batch["plates"], sub, facts, bulk_batch=batch["id"])
+            D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], {}, ix)
+            batch["windows"] = D.swatch_windows()
+            if not prune_bulk(ix, batch, batch["windows"]):
+                break
+            del D
+            gc.collect()
+            D = None
+        if D is None:
+            n, size = batch_subset(ix, plates, batch["plates"], sub, facts, bulk_batch=batch["id"])
+            D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], {}, ix)
+        batch["tiles"], bulk_bytes = assign_tiles(ix, batch, params.tile_mb)
+        batch["bulk_mb"] = round(bulk_bytes / 2 ** 20, 2)
+        if facts is not None:
+            facts.update({"bulk MB (read in tiles)": batch["bulk_mb"], "tiles": batch["tiles"]})
+    else:
+        n, size = batch_subset(ix, plates, batch["plates"], sub, facts)
+        D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], {}, ix)
     batch["entities"], batch["subset_mb"] = n, round(size / 2 ** 20, 2)
-    D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], {}, ix)
     out = {}
     for k, p in D.plates.items():
         reg, _ = D.map_extent(p)
@@ -751,9 +925,14 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
         facts.update({"subset entities": batch.get("entities"), "subset source MB": batch.get("subset_mb")})
     D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], context, ix)
     D.cut_regions()
+    C = Classifier(D, params)
+    C.store_dir = str(Path(work) / f"batch{batch['id']}_stores")
+    os.makedirs(C.store_dir, exist_ok=True)
+    if tiled(params):
+        extract_tiles(ix, work, D, C, batch, params, log, cancel, facts)
     D.copy_test()
     D.check_cancel()
-    C = Classifier(D, params).run(log)
+    C.run(log)
     bdir = Path(work) / f"batch{batch['id']}_out"
     bdir.mkdir(exist_ok=True)
     step = {"name": f"batch {batch['id']}"}

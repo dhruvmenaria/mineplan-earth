@@ -450,6 +450,30 @@ class Drawing:
         else:
             own = None
 
+        self._cut = {"frames": frames, "ctx_frames": ctx_frames, "border": border, "excl_map": excl_map, "block_rx": block_rx,
+                     "regs": regs, "furn": furn, "own": own}
+        self.collect_raw = True
+        for e in self.entities:
+            self._dispose(e)
+        self.outside = collections.Counter((v["disposition"], v["type"]) for v in led.values() if v["disposition"] != "map")
+
+    def finish_cut(self, stubs):
+        """Tiled extraction (large.py): entities disposed tile by tile are merged back so the ledger and the
+        exclusion list are in handle order exactly as one cut_regions over every entity would have left them.
+        stubs: lightweight (handle, type) objects for the conservation count of entities not held in memory."""
+        self.ledger = dict(sorted(self.ledger.items(), key=lambda kv: hkey(kv[0])))
+        self.excluded = sorted(self.excluded, key=lambda x: hkey(x[0]))
+        self.entities = sorted(list(self.entities) + list(stubs), key=lambda e: hkey(e.dxf.handle))
+        self.outside = collections.Counter((v["disposition"], v["type"]) for v in self.ledger.values() if v["disposition"] != "map")
+
+    def _dispose(self, e):
+        """Disposition of one model-space entity (cut_regions). Returns the plate dict when it is map content of a
+        plate converted here, else None. With collect_raw the entity is also appended to that plate's raw list."""
+        X = self._cut
+        frames, ctx_frames, border, excl_map, block_rx = X["frames"], X["ctx_frames"], X["border"], X["excl_map"], X["block_rx"]
+        regs, furn, own = X["regs"], X["furn"], X["own"]
+        led = self.ledger
+
         def foreign(p):
             return own is not None and id(p) not in own
 
@@ -467,7 +491,7 @@ class Drawing:
                 if sp.get("box") is not None and sp["box"].contains(pt):
                     return k
             return None
-        for e in self.entities:
+        for e in (e,):
             t, h = e.dxftype(), e.dxf.handle
             if h in border:
                 put(e, None, "excluded", border[h])
@@ -498,6 +522,7 @@ class Drawing:
                 elif hit is not None:
                     hit["raw_text"].append(e)
                     put(e, hit["key"], "map", "")
+                    return hit
                 else:
                     f = frame_of(pt)
                     if f in self.context_plates:
@@ -552,9 +577,10 @@ class Drawing:
                     put(e, hit["key"], "excluded", why)
                     self.excluded.append((h, t, why))
                     continue
-                hit["raw"].append(e)
+                if self.collect_raw:
+                    hit["raw"].append(e)
                 put(e, hit["key"], "map", "")
-                continue
+                return hit
             f = frame_of(c)
             if f and f in self.context_plates:
                 put(e, f, "foreign", "owned by a plate processed in another batch")
@@ -565,7 +591,32 @@ class Drawing:
                 continue
             put(e, f, "sheet" if f else "outside", "outside the map region (section, scale bar, north arrow, notes …) — not georeferenced"
                 if f else "outside every plate frame")
-        self.outside = collections.Counter((v["disposition"], v["type"]) for v in led.values() if v["disposition"] != "map")
+        return None
+
+    def swatch_windows(self):
+        """Boxes (x0, y0, x1, y1) that contain every point where _legend_rows can look for a swatch or a
+        table-style code of this batch's plates: for each index heading, the label window widened by the swatch
+        column (14 h left) and the table column (40 h right), and 5 h below / 2 h above. Tiled extraction keeps
+        every entity whose box meets one of these in the base drawing, so the legend is read from the same
+        entities as when the whole plate is loaded."""
+        S = self.rules["structural"]
+        head_rx = re.compile(S.get("legend_heading_re"), re.I)
+        out = []
+        for p in self.plates.values():
+            for hd in p["texts"]:
+                if not head_rx.match(self.tstr(hd)):
+                    continue
+                hx, hy = self.tpos(hd)
+                h = max(self.theight(hd), 1e-6)
+                try:
+                    hb = bbox.extents([hd])
+                    hx_vis = hb.extmin.x if hb.has_data else hx
+                except Exception:
+                    hx_vis = hx
+                X0, X1 = min(hx, hx_vis) - 12 * h, hx_vis + 45 * h
+                Y0 = hy - 60 * h
+                out.append((X0 - 16 * h, Y0 - 5 * h, X1 + 41 * h, hy + 2 * h))
+        return out
 
     # ================================================================== STEP 4 — LEGEND
     def read_legends(self):

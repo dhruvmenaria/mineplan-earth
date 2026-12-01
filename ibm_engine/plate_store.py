@@ -243,7 +243,7 @@ class PlateStore:
         return out
 
 
-GEO_KEYS = frozenset(("shape", "geoms", "children", "hpoly"))
+GEO_KEYS = frozenset(("shape", "geoms", "children", "hpoly", "fine"))
 
 
 class LazyItem(dict):
@@ -258,7 +258,11 @@ class LazyItem(dict):
         self._store = None
 
     def _has(self, k):
-        return k != "hpoly" or dict.get(self, "_hp", False)
+        if k == "hpoly":
+            return dict.get(self, "_hp", False)
+        if k == "fine":
+            return dict.get(self, "_fine", False)
+        return True
 
     def _geo(self, k):
         S, seq = self._store, dict.__getitem__(self, "_seq")

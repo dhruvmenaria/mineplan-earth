@@ -39,3 +39,20 @@ Validation:
 * `tests/test_plate_store_mode.py`: the synthetic plan and a large synthetic plan give byte-identical deliverables with the store on and off. This holds in single mode with a 10 KB cache and in batched mode. The temporary store files are removed.
 * Real drawings, each run in its own process, with overlays off: Mitra, SHIVSHANKAR, 03-2020 and updated are byte-identical to the archived v5.2 single-pass hashes with the store on, in single and batched mode. In batched mode the only extra files are per-batch internal `traceability.csv` copies, which the review's comparison also excluded. Verdicts are unchanged.
 * Peak working set, store off → on (single mode): Mitra 318 → 330 MB, SHIVSHANKAR 244 → 258 MB, 03-2020 263 → 278 MB, updated 840 → 862 MB. **The store alone does not lower the peak.** The peak is still set by the whole-drawing ezdxf document, the entity references kept on records and texts, and the whole-plate placemark tree / KML string. The memory saving needs the next two steps: tiled extraction, so no whole-plate ezdxf document is loaded, and streamed output. Leave the default off until those steps lower the peak.
+
+## Update — tiled extraction in batched mode (2 December 2026, Claude Code)
+
+`params.tile_extraction` (default **False**; batched mode; uses the plate store) stops loading a batch's bulk geometry as one ezdxf document:
+
+* **Base drawing:** texts, proxies, unmeasured entities and every entity whose box meets a legend window. `Drawing.swatch_windows` gives a superset of every area `_legend_rows` scans for swatches and table codes. Pass A and pass B load only this base. Legends, map regions, pillars and furniture therefore come from the same entities as before.
+* **Bulk:** everything else, assigned to tiles of `tile_mb` source MB in file order. In pass B each tile is written as a small DXF (its entities plus the blocks they need) and loaded. Each entity is disposed through the same per-entity code as `cut_regions` (`Drawing._dispose`) and its map item is built (`Classifier.build_item`) directly into the plate store, together with its fine geometry for the round-trip check. The tile document is then released. Ledger and exclusions are re-sorted to handle order, and item decisions are replayed in handle order. Released entities stay in the conservation count as stubs (handle, type, INSERT block name and attribute tags).
+* **Guard:** if a tile entity's ezdxf box centre lies in a legend window (a streamed box disagreeing with ezdxf), the run fails with an explicit error instead of silently differing.
+
+Validation:
+
+* `tests/test_plate_store_mode.py`: synthetic plan, large synthetic plan, and a plan with attributed block INSERTs in the map area. Tiled batched runs at 16 MB tiles and at one entity per tile are byte-identical to the whole-batch runs. The INSERTs were confirmed to pass through tiles.
+* Full suite: 254 passed, 2 skipped.
+* Real drawings, batched (2 MiB batches, 16 MB tiles, overlays off): Mitra, SHIVSHANKAR, 03-2020 and updated are byte-identical to the archived v5.2 hashes, and verdicts are unchanged. 50–970 entities per batch were read in tiles.
+* Peak working set, batched untiled → tiled: Mitra 248 → 247 MB, SHIVSHANKAR 207 → 217 MB, 03-2020 227 → 232 MB, updated 615 → 516 MB. Only the drawing with substantial geometry improves; the small ones are dominated by fixed costs.
+
+Still whole-plate in memory: texts and legend-window entities of the batch (base drawing), the compact item records, plate-level zone/working-polygon unions, the placemark tree and the KML string of each plate. Streaming output is the next step.

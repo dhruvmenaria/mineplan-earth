@@ -120,7 +120,8 @@ def roundtrip(D, C, kmz_path, pk, params):
             continue
         it = items[m.group(1)]
         if it["h"] not in cache:
-            gi = fine.geometry(it["e"])
+            # tiled extraction keeps no source entity: its fine geometry was read in the tile and stored
+            gi = fine.geometry(it["e"]) if it.get("e") is not None else it["fine"]
             g = gi["geoms"]
             lines = [LineString(x) for k, x in g if k in ("line", "ring") and len(x) >= 2]
             polys = [Polygon(x) for k, x in g if k == "ring" and len(x) >= 4]

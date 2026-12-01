@@ -33,6 +33,14 @@ LINEAR = ("LINE", "LWPOLYLINE", "POLYLINE", "SPLINE", "ARC", "ELLIPSE")
 SKIP_SWATCH_KEYS = {"LEASE", "GRID", "GEOCOORD"}
 
 
+def _setf(it, feat, step, conf, note="", year=None, sub=None):
+    it["feat"], it["step"], it["conf"], it["note"] = feat, step, conf, note
+    if year is not None:
+        it["year"] = year
+    if sub is not None:
+        it["sub"] = sub
+
+
 class Classifier:
     def __init__(self, drawing, params=DEFAULT):
         self.D = drawing
@@ -51,6 +59,7 @@ class Classifier:
         self.new_sig_handles = collections.defaultdict(list)
         # plate_store mode: item geometry on disk, one store per plate (docs/WITHIN_PLATE_INVENTORY.md)
         self.stores = {}
+        self.pre_decisions = {}
         self.store_dir = None
         self._own_dir = None
 
@@ -244,6 +253,104 @@ class Classifier:
             return key, "1t", conf, note
         return None
 
+    def build_item(self, pk, e, doc, decide, Item=dict):
+        """One item of plate pk: identity, colours, signature, extracted geometry, shape and extraction status.
+        Per entity only (no other entity is read), so it runs on the whole drawing or inside one extraction tile
+        (large.py) with that tile's document. decide: where the item's decisions go (D.decide, or a collector
+        replayed later in handle order)."""
+        D = self.D
+        it = Item({"h": e.dxf.handle, "t": e.dxftype(), "e": e, "layer": e.dxf.layer, "aci": resolve_aci(e, doc),
+              "aci_raw": e.dxf.get("color", 256), "tc": e.dxf.get("true_color"), "lt": linetype_of(e, doc),
+              "feat": None, "year": None, "step": None, "conf": None, "note": "", "sub": None, "cands": []})
+        it["rgb"], it["col_src"] = rgb_of(e, doc)
+        it["sig"] = D.signature(e)
+        gi = D.geometry(e)                      # extract.py: native reader or the app's DXFExtractor
+        it["geoms"], it["children"] = gi["geoms"], gi["children"]
+        it["gstatus"], it["greason"] = gi["status"], gi["reason"]
+        if e.dxftype() == "INSERT":
+            it["block"] = e.dxf.name
+            paths = [c.get("block_path") or "" for c in gi["children"]]
+            it["nested"] = max((p.count("/") for p in paths), default=0)
+            pts = [q for c in gi["children"] for q in c["pts"]]
+            ins = e.dxf.insert
+            it["center"] = (((min(x for x, _ in pts) + max(x for x, _ in pts)) / 2, (min(y for _, y in pts) + max(y for _, y in pts)) / 2)
+                            if pts else (ins.x, ins.y))
+        gs = []
+        for k, g in it["geoms"]:
+            if k in ("line", "ring") and len(g) >= 2:
+                gs.append(LineString(g))
+            elif k == "point":
+                gs.append(Point(g[0]))
+            elif k == "hatch":
+                hp = hatch_polygon(g["rings"])
+                if hp is not None:
+                    # boundary pieces that enclose (almost) nothing — degenerate islands, slivers left by the
+                    # island subtraction — are not written as polygons; disclosed on the item, never silent
+                    minor = 0.01 * D.unit_to_m_inv ** 2
+                    parts = polygons_of(hp)
+                    keep = [q for q in parts if q.area >= minor]
+                    if len(keep) < len(parts):
+                        it["degenerate_parts"] = len(parts) - len(keep)
+                        decide(26, pk, f'{it["h"]} HATCH: {len(parts) - len(keep)} boundary piece(s) enclose less than 0.01 m² '
+                                         f'(degenerate) — not written as polygons; the hatched area keeps its real regions', "🟡", it["h"])
+                        hp = safe_union(keep) if keep else None
+                it["hpoly"] = hp
+                if hp is not None:
+                    gs.append(hp)
+        for ch in it.get("children", []):
+            if ch["kind"] == "text":
+                gs.append(Point(ch["pts"][0]))
+        if not gs and it["t"] == "INSERT":
+            gs.append(Point(it["center"]))
+        it["shape"] = safe_union(gs)
+        st = it["gstatus"]
+        if st == "zero":
+            _setf(it, "EXCLUDED", "-", "HIGH", f'no extent: {it["greason"]} — nothing to draw (delete it in the DWG)')
+            decide(16, pk, f'{it["h"]} {it["t"]} on layer "{it["layer"]}": {it["greason"]} — nothing to output', handle=it["h"])
+        elif st == "unsupported":
+            _setf(it, "UNSUPPORTED", "-", "LOW", f'{it["greason"]} — tool limitation: not drawn, listed for review')
+            decide(17, pk, f'{it["h"]} {it["t"]} on layer "{it["layer"]}" is not supported by the converter — listed, not drawn', "🟡", it["h"])
+        elif st == "policy":
+            _setf(it, "EXCLUDED", "-", "HIGH", it["greason"])
+        elif st == "error" or (not st.startswith("partial") and st != "ok" and not gs):
+            _setf(it, "EXTRACTION_ERROR", "-", "LOW", f'geometry could not be read: {it["greason"]} — tool problem, output incomplete')
+            decide(17, pk, f'{it["h"]} {it["t"]}: geometry could not be read ({it["greason"]})', "🔴", it["h"])
+        elif st.startswith("partial"):
+            # some block parts converted, others not: the converted parts are kept, the rest is disclosed
+            it["partial"] = it["greason"]
+            it["partial_kind"] = {"partial": "failed", "partial_unsupported": "unsupported", "partial_policy": "policy"}[st]
+            decide(17, pk, f'{it["h"]} {it["t"]}: only part of the block was converted — {it["greason"]}',
+                     "🔴" if it["partial_kind"] == "failed" else "🟡", it["h"])
+        it["closed"] = any(k == "ring" or (k == "line" and len(g) > 3 and math.dist(g[0], g[-1]) < 1e-3) for k, g in it["geoms"])
+
+        return it
+
+    def _to_store(self, S, it):
+        """plate_store mode: geometry to disk now, only the compact record stays in memory."""
+        shape = dict.pop(it, "shape")
+        heavy = {"geoms": dict.pop(it, "geoms"), "children": dict.pop(it, "children")}
+        if dict.__contains__(it, "fine"):
+            it["_fine"] = True
+            heavy["fine"] = dict.pop(it, "fine")
+        hp = None
+        if dict.__contains__(it, "hpoly"):
+            it["_hp"] = True
+            hp = dict.pop(it, "hpoly")
+        S.add_item(it, shape, heavy, hp)
+        self.D.geom_cache.pop(it["h"], None)
+
+    def add_prebuilt(self, pk, e, doc, fine_extractor):
+        """Tiled extraction: build the item of a map entity read from an extraction tile straight into the plate's
+        store. The source entity is not kept (its tile document is released); the fine geometry for the round-trip
+        check is computed now and stored. Decisions are kept and replayed in handle order by classify()."""
+        S = self.stores.get(pk) or self._new_store(pk)
+        col = []
+        it = self.build_item(pk, e, doc, lambda *a, **k: col.append((a, k)), LazyItem)
+        it["fine"] = fine_extractor.geometry(e)
+        it["e"] = None
+        self._to_store(S, it)
+        self.pre_decisions.setdefault(pk, []).append((hkey(it["h"]), col))
+
     # ------------------------------------------------------------------ classify one plate
     def classify(self, pk):
         D, P = self.D, self.P
@@ -261,8 +368,7 @@ class Classifier:
             texts.append({"e": t, "h": t.dxf.handle, "s": D.tstr(t), "pos": D.tpos(t), "aci": resolve_aci(t, doc),
                           "aci_raw": t.dxf.get("color", 256), "height": D.theight(t), "rot": t.dxf.get("rotation", 0),
                           "layer": t.dxf.layer})
-        S = self._new_store(pk) if P.plate_store else None
-        Item = LazyItem if S is not None else dict
+        S = self.stores.get(pk) or (self._new_store(pk) if P.plate_store else None)
         if S is not None:
             for i, tx in enumerate(texts):
                 S.add_text({"h": tx["h"], "pos": tx["pos"], "i": i})
@@ -277,83 +383,20 @@ class Classifier:
             return [LineString(g) for k, g in it["geoms"] if k in ("line", "ring") and len(g) >= 2]
 
         items = []
+        dec = []
         for e in sorted(p["raw"], key=lambda e: hkey(e.dxf.handle)):
-            it = Item({"h": e.dxf.handle, "t": e.dxftype(), "e": e, "layer": e.dxf.layer, "aci": resolve_aci(e, doc),
-                  "aci_raw": e.dxf.get("color", 256), "tc": e.dxf.get("true_color"), "lt": linetype_of(e, doc),
-                  "feat": None, "year": None, "step": None, "conf": None, "note": "", "sub": None, "cands": []})
-            it["rgb"], it["col_src"] = rgb_of(e, doc)
-            it["sig"] = D.signature(e)
-            gi = D.geometry(e)                      # extract.py: native reader or the app's DXFExtractor
-            it["geoms"], it["children"] = gi["geoms"], gi["children"]
-            it["gstatus"], it["greason"] = gi["status"], gi["reason"]
-            if e.dxftype() == "INSERT":
-                it["block"] = e.dxf.name
-                paths = [c.get("block_path") or "" for c in gi["children"]]
-                it["nested"] = max((p.count("/") for p in paths), default=0)
-                pts = [q for c in gi["children"] for q in c["pts"]]
-                ins = e.dxf.insert
-                it["center"] = (((min(x for x, _ in pts) + max(x for x, _ in pts)) / 2, (min(y for _, y in pts) + max(y for _, y in pts)) / 2)
-                                if pts else (ins.x, ins.y))
-            gs = []
-            for k, g in it["geoms"]:
-                if k in ("line", "ring") and len(g) >= 2:
-                    gs.append(LineString(g))
-                elif k == "point":
-                    gs.append(Point(g[0]))
-                elif k == "hatch":
-                    hp = hatch_polygon(g["rings"])
-                    if hp is not None:
-                        # boundary pieces that enclose (almost) nothing — degenerate islands, slivers left by the
-                        # island subtraction — are not written as polygons; disclosed on the item, never silent
-                        minor = 0.01 * D.unit_to_m_inv ** 2
-                        parts = polygons_of(hp)
-                        keep = [q for q in parts if q.area >= minor]
-                        if len(keep) < len(parts):
-                            it["degenerate_parts"] = len(parts) - len(keep)
-                            D.decide(26, pk, f'{it["h"]} HATCH: {len(parts) - len(keep)} boundary piece(s) enclose less than 0.01 m² '
-                                             f'(degenerate) — not written as polygons; the hatched area keeps its real regions', "🟡", it["h"])
-                            hp = safe_union(keep) if keep else None
-                    it["hpoly"] = hp
-                    if hp is not None:
-                        gs.append(hp)
-            for ch in it.get("children", []):
-                if ch["kind"] == "text":
-                    gs.append(Point(ch["pts"][0]))
-            if not gs and it["t"] == "INSERT":
-                gs.append(Point(it["center"]))
-            it["shape"] = safe_union(gs)
-            st = it["gstatus"]
-            if st == "zero":
-                setf(it, "EXCLUDED", "-", "HIGH", f'no extent: {it["greason"]} — nothing to draw (delete it in the DWG)')
-                D.decide(16, pk, f'{it["h"]} {it["t"]} on layer "{it["layer"]}": {it["greason"]} — nothing to output', handle=it["h"])
-            elif st == "unsupported":
-                setf(it, "UNSUPPORTED", "-", "LOW", f'{it["greason"]} — tool limitation: not drawn, listed for review')
-                D.decide(17, pk, f'{it["h"]} {it["t"]} on layer "{it["layer"]}" is not supported by the converter — listed, not drawn', "🟡", it["h"])
-            elif st == "policy":
-                setf(it, "EXCLUDED", "-", "HIGH", it["greason"])
-            elif st == "error" or (not st.startswith("partial") and st != "ok" and not gs):
-                setf(it, "EXTRACTION_ERROR", "-", "LOW", f'geometry could not be read: {it["greason"]} — tool problem, output incomplete')
-                D.decide(17, pk, f'{it["h"]} {it["t"]}: geometry could not be read ({it["greason"]})', "🔴", it["h"])
-            elif st.startswith("partial"):
-                # some block parts converted, others not: the converted parts are kept, the rest is disclosed
-                it["partial"] = it["greason"]
-                it["partial_kind"] = {"partial": "failed", "partial_unsupported": "unsupported", "partial_policy": "policy"}[st]
-                D.decide(17, pk, f'{it["h"]} {it["t"]}: only part of the block was converted — {it["greason"]}',
-                         "🔴" if it["partial_kind"] == "failed" else "🟡", it["h"])
-            it["closed"] = any(k == "ring" or (k == "line" and len(g) > 3 and math.dist(g[0], g[-1]) < 1e-3) for k, g in it["geoms"])
-
             if S is None:
-                items.append(it)
+                items.append(self.build_item(pk, e, doc, D.decide))
                 continue
-            # plate_store mode: geometry to disk now, only the compact record stays in memory
-            shape = dict.pop(it, "shape")
-            heavy = {"geoms": dict.pop(it, "geoms"), "children": dict.pop(it, "children")}
-            hp = None
-            if dict.__contains__(it, "hpoly"):
-                it["_hp"] = True
-                hp = dict.pop(it, "hpoly")
-            S.add_item(it, shape, heavy, hp)
-            D.geom_cache.pop(it["h"], None)
+            col = []
+            it = self.build_item(pk, e, doc, lambda *a, _c=col, **k: _c.append((a, k)), LazyItem)
+            self._to_store(S, it)
+            dec.append((hkey(it["h"]), col))
+        if S is not None:
+            # decisions in handle order, as the in-memory build loop makes them (tiles add theirs out of order)
+            for _, col in sorted(dec + self.pre_decisions.pop(pk, []), key=lambda x: x[0]):
+                for a_, k_ in col:
+                    D.decide(*a_, **k_)
         if S is not None:
             S.freeze()
             items = S.items

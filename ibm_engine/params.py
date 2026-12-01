@@ -49,6 +49,8 @@ class Params:
     batched_combined: bool = True          # keep reference + year plates in one batch for the combined KMZ / year shapefiles
     plate_store: bool = False              # classification keeps item geometry on disk (plate_store.py), not in memory
     plate_store_cache_mb: float = 64.0     # geometry cache of the plate store (bounded)
+    tile_extraction: bool = False          # batched mode: bulk geometry read tile by tile into the plate store (needs plate_store)
+    tile_mb: float = 16.0                  # source MB per extraction tile
     skeleton_compact_vertices: int = 100    # global analysis: POLYLINEs with >= this many vertices read in compact form
     label_to_vertex_m: float = 40.0        # a coordinate label within this distance of a corner names that corner
     lease_search_evals: int = 200000       # bounded work: coordinate correspondence over all candidate rings
