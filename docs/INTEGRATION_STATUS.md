@@ -129,3 +129,43 @@ Next memory work, from this profile:
 4. Draw overlays from decimated geometry.
 
 Until this is done, a non-strict run of this drawing needs about 4 GB of working set. `--strict-batches` completes at 1.9 GB but omits the combined KMZ and the year shapefiles, and says so.
+
+## Update — bounded output memory for batches of several plates (`181c736`, 2 December 2026)
+
+Changes (deliverables byte-identical):
+
+* A written plate keeps only its placemark index (handle, folder path; `features.placemark_index`), not its placemark tree. The tree holds the plate's whole geometry, and a batch of several plates used to keep every tree until its checks.
+* All plate stores of a batch share one geometry cache. It is charged at an estimate of in-memory size (WKB ×2, pickled coordinate lists ×6), not per-store budgets of serialised bytes.
+* The combined KMZ keeps every item's reference length and rebuilds shapes on demand in a bounded cache. The round-trip check bounds its reference geometry the same way. Rebuilding is deterministic, so the results are identical.
+
+Measured:
+
+* updated.dxf, non-strict batches with overlays: peak 643 → 488 MB. Default batched 516 → 409 MB. Single pass 840 → 712 MB.
+* **1.75 GB drawing, default configuration** (non-strict grouping, overlays on, tiles), 4 GB guard: **completed** in 2,108 s (slowed by a concurrent test run), peak **2,559 MB**. Before these changes: stopped at 4.0 GB, or 3.86 GB with the wrong 4A frame.
+
+Grouped batch 1 (reference and five year plates, 911 MB of source):
+
+| Step | Before | After |
+|---|---|---|
+| Classifying 6 plates | +900 MB | +36 MB |
+| Writing KMZs with overlays (peak) | 3.94 GB | 2.56 GB |
+| Combined KMZ | 70 s, 3.49 GB | 14 s, no new peak |
+| Two-way checks | 993 s, above 4 GB | 461 s, no new peak |
+
+Result of that run:
+
+* Complete: 11 of 11 plates, the combined all-year KMZ, year Working shapefiles for years I, III, IV and V, Lease/Pillar shapefiles and 13 overlays. All checks passed.
+* Year II has no newly enclosed working area on plate 5B ("—" in the derived-area table), so no Year 2 file; it is reported as such.
+* 4B is listed as a sheet without a plan title. The only RED items are the drawing's self-intersecting outlines.
+* **All 11 plate KMZs are byte-identical to the independently preserved strict run.** Every KMZ passes its zip / `doc.kml` check.
+
+Mitra, SHIVSHANKAR, 03-2020 and updated remain byte-identical to the v5.2 hashes in single and default batched runs. The suite passes (293 passed, 2 skipped).
+
+Still whole-plate:
+
+* Each plate's placemark tree, KML text and parsed read-back exist while that plate is written and checked. The peak is now set by writing the largest plates with overlays.
+* A single entity is read whole inside its tile.
+
+Not established:
+
+* Survey positions have not been checked independently, and the outputs have not been inspected in Google Earth.
