@@ -102,6 +102,7 @@ or its feature is a point feature).
 .\.venv\Scripts\python.exe cli.py ibm-determinism plan.dxf
 .\.venv\Scripts\python.exe cli.py ibm-export     huge.dxf out --mode batched --batch-mb 60      # bounded memory (auto above 150 MB)
 .\.venv\Scripts\python.exe cli.py ibm-export     huge.dxf out --mode batched --strict-batches   # never exceed the batch size
+.\.venv\Scripts\python.exe cli.py ibm-export     huge.dxf out --mode batched --no-tiles         # read each batch whole (more memory)
 .\.venv\Scripts\python.exe cli.py ibm-large-probe huge.dxf probe --until plan                  # stage by stage: time, memory, plates, batches
 ```
 

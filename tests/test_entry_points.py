@@ -1,0 +1,180 @@
+"""The low-memory path through the real entry points: cli.py (ibm-export, ibm-large-probe) as a subprocess and the
+app's IBM window (App + IBMDialog, withdrawn), including cancellation from the app. Tiled extraction is the default
+in batched mode and switches the plate store on; --no-tiles / the app checkbox opt out; the effective settings are
+logged and recorded; strict batches stay explicit about what they leave out."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).parent))
+import ibm_synth as SYN  # noqa: E402
+from ibm_engine.checks import output_hashes  # noqa: E402
+from ibm_engine.params import DEFAULT  # noqa: E402
+from ibm_engine.pipeline import run  # noqa: E402
+
+
+def _cli(*args, timeout=600):
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    p = subprocess.run([sys.executable, str(ROOT / "cli.py"), *map(str, args)], cwd=ROOT, env=env, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    return p
+
+
+def _export(dxf, out, *flags):
+    p = _cli("ibm-export", dxf, out, "--mode", "batched", "--batch-mb", "0.05", "--no-overlays", *flags)
+    assert p.returncode in (0, 3), p.stdout[-2000:] + p.stderr[-4000:]
+    res = json.loads(p.stdout[p.stdout.index("{"):])
+    outp = Path(res["output"])
+    return outp, json.loads((outp / "run_manifest.json").read_text(encoding="utf-8")), (outp / "QA_REPORT.md").read_text(encoding="utf-8")
+
+
+def _deliverables(out):
+    return {k: v for k, v in output_hashes(out).items() if not k.startswith("batches/")}
+
+
+@pytest.fixture(scope="module")
+def plan(tmp_path_factory):
+    return SYN.make_plan(str(tmp_path_factory.mktemp("ep") / "plan.dxf"))
+
+
+def test_cli_default_batched_uses_tiles_and_records_it(plan, tmp_path):
+    out, man, qa = _export(plan, tmp_path / "default")
+    assert man["params"]["tile_extraction"] is True and man["params"]["plate_store"] is True
+    assert "Memory settings: batched" in qa and "tiled extraction ON" in qa and "plate store ON" in qa
+    off, man2, qa2 = _export(plan, tmp_path / "notiles", "--no-tiles")
+    assert man2["params"]["tile_extraction"] is False and man2["params"]["plate_store"] is False
+    assert "tiled extraction OFF" in qa2
+    assert _deliverables(out) == _deliverables(off)            # opting out changes memory use, not the deliverables
+
+
+def test_cli_strict_batches_is_explicit(plan, tmp_path):
+    out, man, qa = _export(plan, tmp_path / "strict", "--strict-batches")
+    assert man["params"]["batched_combined"] is False
+    files = man["statuses"]["files"]
+    assert files["complete"] is False and files["omitted"] and "strict batches" in files["omitted"][0]
+    assert "NO — job incomplete" in qa and "not produced (strict batches" in qa
+    assert "strict batches ON" in qa
+    assert not (out / "PROPOSED_ALL_YEAR_COMBINED").exists()
+
+
+def test_cli_probe_pass_a(plan, tmp_path):
+    for flags, tiled in (((), True), (("--no-tiles",), False)):
+        d = tmp_path / ("t" if tiled else "n")
+        p = _cli("ibm-large-probe", plan, d, "--until", "passA", "--batch-mb", "0.05", *flags)
+        assert p.returncode == 0, p.stdout[-2000:] + p.stderr[-3000:]
+        rep = (d / "PROBE_REPORT.md").read_text(encoding="utf-8")
+        assert "completed" in rep
+        assert ("bulk MB (read in tiles)" in rep) == tiled
+
+
+def test_combined_grouping_and_overlays(plan, tmp_path):
+    """Default (non-strict) grouping of reference + year plates, overlays on: tiled and whole-batch runs give the
+    same deliverables and both write the overlay pictures."""
+    kw = dict(batched_mode="batched", batch_mb=0.05, batched_combined=True)
+    a = run(plan, tmp_path / "tiled", params=dataclasses.replace(DEFAULT, **kw), log=lambda s: None, overlays=True)
+    b = run(plan, tmp_path / "whole", params=dataclasses.replace(DEFAULT, tile_extraction=False, **kw), log=lambda s: None, overlays=True)
+    assert a.get("combined") and b.get("combined")
+    assert _deliverables(a["out"]) == _deliverables(b["out"])
+    pa = sorted(p.name for p in Path(a["out"]).rglob("*.png") if "batches" not in p.parts)
+    pb = sorted(p.name for p in Path(b["out"]).rglob("*.png") if "batches" not in p.parts)
+    assert pa and pa == pb
+
+
+# ------------------------------------------------------------------ the app's IBM window
+@pytest.fixture
+def app(monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    try:
+        import app as appmod
+        a = appmod.App()
+    except tk.TclError as exc:                                     # no display (CI)
+        pytest.skip(f"Tk not available: {exc}")
+    a.withdraw()
+    errors = []
+    import ibm_dialog
+    monkeypatch.setattr(appmod.messagebox, "showerror", lambda *x, **k: errors.append(x))
+    monkeypatch.setattr(ibm_dialog.messagebox, "showerror", lambda *x, **k: errors.append(x))
+    a._test_errors = errors
+    yield a
+    try:
+        a.destroy()
+    except Exception:
+        pass
+
+
+def _dialog(app, dxf, out):
+    from ibm_dialog import MODES, IBMDialog
+    app.file.set(str(dxf))
+    d = IBMDialog(app)
+    d.withdraw()
+    d.output.set(str(out))
+    d.mode.set(next(m for m, v in MODES if v == "batched"))
+    d.overlays.set(False)
+    return d
+
+
+def _pump(app, timeout=600):
+    t0 = time.monotonic()
+    app.update()
+    while app.busy and time.monotonic() - t0 < timeout:
+        app.update()
+        time.sleep(0.05)
+    app.update()
+    assert not app.busy, "the app did not finish"
+
+
+def test_app_converts_with_tiles(app, plan, tmp_path):
+    d = _dialog(app, plan, tmp_path / "app_out")
+    assert d.params().tile_extraction is True
+    d._convert()
+    _pump(app)
+    assert not app._test_errors, app._test_errors
+    man = json.loads((Path(d.last_out) / "run_manifest.json").read_text(encoding="utf-8"))
+    assert man["params"]["tile_extraction"] is True and man["params"]["plate_store"] is True
+    assert "tiled extraction ON" in (Path(d.last_out) / "QA_REPORT.md").read_text(encoding="utf-8")
+
+
+def test_app_opt_out_and_strict(app, plan):
+    from ibm_dialog import IBMDialog
+    app.file.set(str(plan))
+    d = IBMDialog(app)
+    d.withdraw()
+    d.tiles.set(False)
+    d.strict.set(True)
+    p = d.params()
+    assert p.tile_extraction is False and p.batched_combined is False
+
+
+def test_app_cancel_during_tiles_releases_everything(app, plan, tmp_path, monkeypatch):
+    from ibm_engine import plate_store as PS
+    from ibm_engine.classify import Classifier
+    stores = []
+    real_init = PS.PlateStore.__init__
+
+    def init(self, *a, **k):
+        real_init(self, *a, **k)
+        stores.append(self)
+    monkeypatch.setattr(PS.PlateStore, "__init__", init)
+    real = Classifier.add_prebuilt
+
+    def add_prebuilt(self, *a, **k):
+        real(self, *a, **k)
+        app.token.cancel()          # what the Cancel button does (on the main thread; the status text is set there too)
+    monkeypatch.setattr(Classifier, "add_prebuilt", add_prebuilt)
+    d = _dialog(app, plan, tmp_path / "cancel_out")
+    d._convert()
+    _pump(app)
+    assert app.status.get() == "Cancelled."
+    assert stores and all(S.db is None and not Path(S.path).exists() for S in stores)
+    jobs = list((tmp_path / "cancel_out" / "jobs").iterdir())
+    meta = json.loads((jobs[0] / "job.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "cancelled" and not (jobs[0] / "batch_work").exists()

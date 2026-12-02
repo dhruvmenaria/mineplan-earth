@@ -36,12 +36,17 @@ def main():
     ibm.add_argument("--batch-mb", type=float, default=None, help="Source MB per batch in batched mode (default 60)")
     ibm.add_argument("--strict-batches", action="store_true",
                      help="Batched mode: never group plates beyond --batch-mb (no combined KMZ, no year shapefiles)")
+    ibm.add_argument("--no-tiles", action="store_true",
+                     help="Batched mode: load each batch whole instead of reading its geometry in tiles (more memory)")
+    ibm.add_argument("--tile-mb", type=float, default=None, help="Batched mode: source MB per extraction tile (default 16)")
     prb = commands.add_parser("ibm-large-probe", help="Batched mode stage by stage on a large DXF: time, memory, plates, batch plan")
     prb.add_argument("input")
     prb.add_argument("output", help="Folder for PROBE_REPORT.md and probe.json")
     prb.add_argument("--until", choices=("index", "global", "plan", "passA"), default="plan")
     prb.add_argument("--batch-mb", type=float, default=None)
     prb.add_argument("--strict-batches", action="store_true")
+    prb.add_argument("--no-tiles", action="store_true")
+    prb.add_argument("--tile-mb", type=float, default=None)
     prb.add_argument("--mapping", default=None)
     pre = commands.add_parser("ibm-preflight", help="Check the drawing against the drafting standard; lists DWG fixes by handle (no KMZ written)")
     pre.add_argument("input")
@@ -157,6 +162,18 @@ def main():
         parser.exit(1, f"{args.command.capitalize()} failed: {exc}\n")
 
 
+def ibm_params(args, **extra):
+    """Engine parameters from the ibm-export / ibm-large-probe options (unset options keep the defaults)."""
+    import dataclasses
+    from ibm_engine.params import DEFAULT
+    kw = dict(batched_combined=not args.strict_batches, tile_extraction=not getattr(args, "no_tiles", False), **extra)
+    if getattr(args, "batch_mb", None):
+        kw["batch_mb"] = args.batch_mb
+    if getattr(args, "tile_mb", None):
+        kw["tile_mb"] = args.tile_mb
+    return dataclasses.replace(DEFAULT, **kw)
+
+
 def ibm_command(args, parser):
     import sys
     import tempfile
@@ -173,8 +190,7 @@ def ibm_command(args, parser):
             with as_dxf(args.input, args.dwg_converter) as dxf:
                 import dataclasses
                 from ibm_engine.params import DEFAULT
-                prm = dataclasses.replace(DEFAULT, batched_mode=args.mode, batched_combined=not args.strict_batches,
-                                          **({"batch_mb": args.batch_mb} if args.batch_mb else {}))
+                prm = ibm_params(args, batched_mode=args.mode)
                 R = pipeline.run(dxf, out, mapping=pipeline.load_mapping(args.mapping), rules=args.rules, overlays=not args.no_overlays,
                                  params=prm)
         except Exception as exc:
@@ -192,7 +208,7 @@ def ibm_command(args, parser):
         import dataclasses
         from ibm_engine import large
         from ibm_engine.params import DEFAULT
-        prm = dataclasses.replace(DEFAULT, batched_combined=not args.strict_batches, **({"batch_mb": args.batch_mb} if args.batch_mb else {}))
+        prm = ibm_params(args)
         t0 = [__import__("time").monotonic()]
 
         def lg(m):

@@ -42,6 +42,12 @@ class Cancelled(EngineError):
 _BB_CACHE = {}
 
 
+# Title-block / certificate wording that may contain "PLAN" without being a plan title ("CERTIFIED THAT THIS PLAN IS
+# CORRECT TO THE BEST OF MY KNOWLEDGE"). Such a text never names a plate; rules may override with plate_title_exclude_re.
+TITLE_FURNITURE_RE = (r"\bCERTIFI|\bBEST\s+OF\s+(?:MY|OUR)\s+KNOWLEDGE|\bQUALIFIED\s+PERSON|\bSIGNATURE|"
+                      r"\b(?:PREPARED|DRAWN|CHECKED|APPROVED|SUBMITTED|VERIFIED)\s+BY\b|\bDECLAR|\bHEREBY\b|\bUNDERTAK")
+
+
 def _bb(e):
     """Bounding box of one entity (memoised per entity object — legends call this many times)."""
     k = id(e)
@@ -101,6 +107,8 @@ class Drawing:
         # lease, alignment and identity are present (no entities). Empty in the normal single-pass mode.
         self.context_plates = collections.OrderedDict()
         self.plate_order = None
+        # framed sheets whose only text mentioning PLAN is title-block wording (sections, notes): listed, not plates
+        self.non_plan_sheets = []
 
     def ref_plate(self):
         """The reference plate's dict, also when it is processed in another batch."""
@@ -248,8 +256,15 @@ class Drawing:
         # frames is the sheet border (excluded); a titled rectangle inside another frame (title block,
         # inner double border) is not a plate of its own. No absolute size is used (units unknown here).
         title_rx0 = re.compile(S.get("plate_title_re", "PLAN"), re.I)
-        tpts = [Point(self.tpos(t)) for t in self.texts if title_rx0.search(self.tstr(t)) and len(self.tstr(t)) < 160
-                and not re.search(r"\bINDEX\b|LEGEND", self.tstr(t), re.I)]
+        furn_rx = re.compile(S.get("plate_title_exclude_re", TITLE_FURNITURE_RE), re.I)
+
+        def plan_text(t):
+            s = self.tstr(t)
+            return bool(title_rx0.search(s)) and len(s) < 160 and not re.search(r"\bINDEX\b|LEGEND", s, re.I)
+        tpts, furn_pts = [], []
+        for t in self.texts:
+            if plan_text(t):
+                (furn_pts if furn_rx.search(self.tstr(t)) else tpts).append(Point(self.tpos(t)))
         titled = [r for r in rects if any(r["box"].contains(q) for q in tpts)]
         frames = []
         for r in titled:
@@ -260,6 +275,7 @@ class Drawing:
                 continue
             frames.append(r)
         frames = [r for r in frames if not any(q is not r and q["box"].contains(r["box"]) and q["box"].area > r["box"].area * 1.0001 for q in frames)]
+        self._find_non_plan_sheets(rects, titled, frames, furn_pts, furn_rx)
         self._guess_units(frames)
         title_rx = re.compile(S.get("plate_title_re", "PLAN"), re.I)
         plates = []
@@ -270,7 +286,7 @@ class Drawing:
         for fr in frames:
             inside = [t for t in self.texts if fr["box"].contains(Point(self.tpos(t)))]
             cands = [t for t in inside if title_rx.search(self.tstr(t)) and len(self.tstr(t)) < 160
-                     and not re.search(r"\bINDEX\b|LEGEND", self.tstr(t), re.I)]
+                     and not re.search(r"\bINDEX\b|LEGEND", self.tstr(t), re.I) and not furn_rx.search(self.tstr(t))]
             if not cands:
                 continue
             tt = max(cands, key=lambda t: (self.theight(t), -hkey(t.dxf.handle)))
@@ -303,6 +319,45 @@ class Drawing:
         if not self.plates:
             raise EngineError("Every plate was skipped by the mapping file.")
         return self.plates
+
+    def _find_non_plan_sheets(self, rects, titled, frames, furn_pts, furn_rx):
+        """Frame-sized rectangles that held a 'PLAN' text only in title-block wording (e.g. a sections sheet whose
+        certificate says "THIS PLAN IS CORRECT"). They are not plan plates (no plan title, nothing to georeference)
+        and are listed by their own title and plate number, never counted as a requested plate that failed."""
+        cand = [r for r in rects if r not in titled and any(r["box"].contains(q) for q in furn_pts)
+                and not any(f["box"].contains(r["box"].centroid) or r["box"].contains(f["box"].centroid) for f in frames)]
+        cand = [r for r in cand if not any(q is not r and q["box"].contains(r["box"]) and q["box"].area > r["box"].area * 1.0001 for q in cand)]
+        out = []
+        for r in cand:
+            inside = [t for t in self.texts if r["box"].contains(Point(self.tpos(t)))]
+            furn = [t for t in inside if furn_rx.search(self.tstr(t))]
+            names = [t for t in inside if not furn_rx.search(self.tstr(t)) and len(self.tstr(t)) < 160
+                     and not re.match(r"\s*PLATE\s*NO", self.tstr(t), re.I)
+                     and not re.match(self.rules["structural"].get("legend_heading_re"), self.tstr(t), re.I)]
+            tt = max(names, key=lambda t: (self.theight(t), -hkey(t.dxf.handle))) if names else None
+            title = re.sub(r"\s*/\s*", " ", self.tstr(tt)).strip(" -/,.") if tt is not None else "(untitled sheet)"
+            title = re.split(r"\s+(?:OF\s+)?(?:M\.?\s*L\.?|MINING\s+LEASE)\s*(?:NO|NUMBER)?\b", title, flags=re.I)[0].strip(" -/,.")
+            pno = ""
+            for t in inside:
+                m = re.search(r"PLATE\s*NO\.?\s*[-:.]?\s*([0-9]+\s*[A-Z]?|[IVX]+)", self.tstr(t), re.I)
+                if m:
+                    pno = m.group(1).replace(" ", "")
+                    break
+            furn_t = min(furn, key=lambda t: hkey(t.dxf.handle))
+            out.append({"frame": r["handle"], "box": r["box"], "title": title, "plate_no": pno,
+                        "title_handle": tt.dxf.handle if tt is not None else "", "furniture_text": self.tstr(furn_t),
+                        "furniture_handle": furn_t.dxf.handle})
+            self.decide(23, "ALL", f'Sheet "{title}" (plate {pno or "—"}) is not a plan plate: the only text in its frame that '
+                                   f'mentions PLAN is title-block wording ("{self.tstr(furn_t)[:80]}"). Listed, not converted '
+                                   "(nothing to georeference); its entities are recorded as sheet content.", "🟡", r["handle"])
+        out.sort(key=lambda s: (round(-s["box"].bounds[3] / 1000), s["box"].bounds[0]))
+        self.non_plan_sheets = out
+
+    def _non_plan_sheet_at(self, pt):
+        for s in self.non_plan_sheets:
+            if s["box"].contains(pt):
+                return s
+        return None
 
     def _skip_plate(self, key, reason, fix="", status="not_converted"):
         """A plate that cannot be converted safely is taken out of the run with a plate-specific reason
@@ -514,6 +569,10 @@ class Drawing:
             if any(h == sp.get("frame") for sp in self.skipped.values()):
                 put(e, None, "not_converted", "frame of a plate that was not converted")
                 continue
+            ns = next((s for s in self.non_plan_sheets if s["frame"] == h), None)
+            if ns is not None:
+                put(e, None, "sheet", f'frame of sheet "{ns["title"]}" (plate {ns["plate_no"] or "—"}), which has no plan view')
+                continue
             if t in ("MTEXT", "TEXT"):
                 pt = Point(self.tpos(e))
                 hit = next((p for p in regs if p["region"].contains(pt)), None)
@@ -529,8 +588,11 @@ class Drawing:
                         put(e, f, "foreign", "owned by a plate processed in another batch")
                         continue
                     sk = None if f else skipped_of(pt)
+                    ns = None if (f or sk) else self._non_plan_sheet_at(pt)
                     if sk:
                         put(e, None, "not_converted", f'inside plate "{self.skipped[sk]["title"]}", which was not converted: {self.skipped[sk]["reason"]}')
+                    elif ns is not None:
+                        put(e, None, "sheet", f'on sheet "{ns["title"]}" (plate {ns["plate_no"] or "—"}), which has no plan view — not georeferenced')
                     else:
                         put(e, f, "sheet" if f else "outside", "text outside the map region (notes, section, title block) — not georeferenced"
                             if f else "outside every plate frame")
@@ -588,6 +650,10 @@ class Drawing:
             sk = None if f else skipped_of(c)
             if sk:
                 put(e, None, "not_converted", f'inside plate "{self.skipped[sk]["title"]}", which was not converted: {self.skipped[sk]["reason"]}')
+                continue
+            ns = None if f else self._non_plan_sheet_at(c)
+            if ns is not None:
+                put(e, None, "sheet", f'on sheet "{ns["title"]}" (plate {ns["plate_no"] or "—"}), which has no plan view — not georeferenced')
                 continue
             put(e, f, "sheet" if f else "outside", "outside the map region (section, scale bar, north arrow, notes …) — not georeferenced"
                 if f else "outside every plate frame")

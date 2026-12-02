@@ -144,15 +144,34 @@ read those POLYLINEs in the compact form in pass A / B too cut the 27 MB case to
 (pass B), but it changes the entity type written in KMZ descriptions and `traceability.csv` (LWPOLYLINE instead of
 POLYLINE), so it is **not enabled**; it is a candidate for the within-plate work.
 
+## Tiled reading (default in batched mode, December 2026)
+
+Batched mode reads each batch as a small **base drawing** (texts, proxies, unmeasured entities and every entity
+near a legend heading) plus **tiles** of its remaining geometry (`tile_mb`, default 16 MB). Each tile is loaded,
+its entities are disposed and built into an on-disk plate store, and it is released before the next one. The
+resolution cascade then runs unchanged, in handle order, over compact records with geometry read back on demand
+(`plate_store.py`; see `docs/WITHIN_PLATE_INVENTORY.md`). Deliverables are byte-identical to whole-batch reading.
+
+* On by default for batched mode; it switches the plate store on. Opt out: `ibm-export … --no-tiles` (or the
+  app's "Low-memory tiled reading" box). `--tile-mb` sets the tile size. The log, the QA report ("Memory
+  settings") and `run_manifest.json` (`params`) record the effective settings.
+* 1.75 GB drawing, strict batches, overlays off: pass A peak 425 MB; full export 24 minutes, peak 1.9 GB (set by
+  the two-way checks of the largest plate).
+
 ## Limits that remain
 
-* **A plate is converted whole.** `batch_mb` bounds how many plates share a batch, not one plate. Splitting a
-  plate into pieces (frozen context; bulk geometry in bounded pieces; cross-entity relations through the index;
-  assembly into one self-contained KMZ per plate; whole-plate checks) is designed, not implemented. The probe
-  shows, before a conversion, every plate's source size and largest entity.
+* **A plate's output is built whole.** Reading is bounded by tiles, but each plate's placemark tree, KML text,
+  two-way checks and overlay picture are still built for the whole plate in memory. A single entity is read whole
+  inside its tile (the 32 MB POLYLINE of the 1.75 GB drawing). The probe shows every plate's source size and
+  largest entity before a conversion.
 * Global analysis grows with the number of texts (~2 KB each) and with the vertices of closed rings (compact).
 * Strict batching (`--strict-batches`) does not produce the combined KMZ and the year (Working / Dump)
-  shapefiles; the report says so (🟡) and the job does not claim them.
+  shapefiles; the report says so (🟡), and with year plates present the file set is reported **incomplete** with
+  that reason (`statuses.files.omitted`) — a strict package is never presented as the full deliverable set.
+* A framed sheet whose only text mentioning PLAN is title-block wording (certificate, QP line) is a sheet
+  without a plan title (sections, notes): listed in the report and the manifest (`non_plan_sheets`), its
+  entities recorded as sheet content, not counted as a failed plate. A real plan plate that cannot be matched
+  still fails 🔴.
 * Relational features built from huge entities cost CPU: pit outlines are unioned and snapped together (a
   synthetic case with thousands of dense lines classified as pits took minutes); the round-trip check reprojects
   every output vertex in Python (~45 µs a vertex).

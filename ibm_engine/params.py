@@ -49,7 +49,7 @@ class Params:
     batched_combined: bool = True          # keep reference + year plates in one batch for the combined KMZ / year shapefiles
     plate_store: bool = False              # classification keeps item geometry on disk (plate_store.py), not in memory
     plate_store_cache_mb: float = 64.0     # geometry cache of the plate store (bounded)
-    tile_extraction: bool = False          # batched mode: bulk geometry read tile by tile into the plate store (needs plate_store)
+    tile_extraction: bool = True           # batched mode: bulk geometry read tile by tile into the plate store (switches it on)
     tile_mb: float = 16.0                  # source MB per extraction tile
     skeleton_compact_vertices: int = 100    # global analysis: POLYLINEs with >= this many vertices read in compact form
     label_to_vertex_m: float = 40.0        # a coordinate label within this distance of a corner names that corner
@@ -64,3 +64,24 @@ class Params:
 
 
 DEFAULT = Params()
+
+
+def effective(params, batched):
+    """The settings a run really uses. Tiled extraction applies to batched mode only and writes into the plate
+    store, so it switches the store on; single-pass mode is left exactly as given."""
+    from dataclasses import replace
+    if batched and params.tile_extraction and not params.plate_store:
+        return replace(params, plate_store=True)
+    return params
+
+
+def describe_large(params, batched):
+    """One line for the log and the report: how a run handles memory."""
+    if not batched:
+        return ("single-pass: the whole drawing is loaded" + ("; plate store on" if params.plate_store else "")
+                + " (batched mode starts above " f"{params.batched_above_mb:g} MB or with --mode batched)")
+    tiles = (f"tiled extraction ON ({params.tile_mb:g} MB tiles), plate store ON ({params.plate_store_cache_mb:g} MB cache)"
+             if params.tile_extraction else "tiled extraction OFF (each batch loaded whole; --no-tiles)")
+    strict = ("strict batches ON: no combined KMZ and no year shapefiles (--strict-batches)" if not params.batched_combined
+              else "strict batches OFF: reference and year plates grouped for the combined KMZ and year shapefiles")
+    return f"batched ({params.batch_mb:g} MB batches); {tiles}; {strict}"

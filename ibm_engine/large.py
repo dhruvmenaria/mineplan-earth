@@ -545,7 +545,7 @@ def build_index(path, work, cancel=None, log=print, facts=None):
 GLOBAL_ATTRS = ["unit_to_m", "unit_to_m_inv", "units_name", "title_area_ha", "title_area_raw", "mine", "reference", "lease_report",
                 "labels", "controls", "control_conflicts", "ctrl_epsg", "ctrl_utm", "correspondence", "calibration", "R", "t", "zone",
                 "utm_epsg", "fit", "printed_fit", "corr", "supplied", "pillar_mismatch", "zone_test", "already_utm", "coord_log",
-                "skipped", "excluded"]
+                "skipped", "excluded", "non_plan_sheets"]
 DROP_PLATE_KEYS = ("texts", "cands", "raw", "raw_text", "region")
 
 
@@ -926,17 +926,25 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
     D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], context, ix)
     D.cut_regions()
     C = Classifier(D, params)
-    C.store_dir = str(Path(work) / f"batch{batch['id']}_stores")
+    C.store_dir = C._own_dir = str(Path(work) / f"batch{batch['id']}_stores")
     os.makedirs(C.store_dir, exist_ok=True)
-    if tiled(params):
-        extract_tiles(ix, work, D, C, batch, params, log, cancel, facts)
-    D.copy_test()
-    D.check_cancel()
-    C.run(log)
-    bdir = Path(work) / f"batch{batch['id']}_out"
-    bdir.mkdir(exist_ok=True)
-    step = {"name": f"batch {batch['id']}"}
-    R = _run_into(str(sub), bdir, mapping, rules, params, log, overlays, step, cancel=cancel, prepared=(D, C), batch=batch)
+    try:
+        # the classifier and its plate stores are owned here for their whole life: tile extraction, classification,
+        # writing and checks; a failure or cancellation anywhere in between still closes every connection and
+        # removes the files (Windows cannot delete batch_work while a SQLite file is open)
+        if tiled(params):
+            extract_tiles(ix, work, D, C, batch, params, log, cancel, facts)
+        D.copy_test()
+        D.check_cancel()
+        C.run(log)
+        bdir = Path(work) / f"batch{batch['id']}_out"
+        bdir.mkdir(exist_ok=True)
+        step = {"name": f"batch {batch['id']}"}
+        R = _run_into(str(sub), bdir, mapping, rules, params, log, overlays, step, cancel=cancel, prepared=(D, C), batch=batch)
+    finally:
+        left = C.close()
+        if left:
+            log(f"   batch {batch['id']}: temporary plate-store files still in use, not removed: {left}")
     summary = {
         "out": str(bdir), "verdict": R["verdict"], "issues": R["issues"], "kmz": {k: {kk: v[kk] for kk in ("path", "stats", "checks", "issues", "source_invalid") if kk in v}
                                                                                  for k, v in R["kmz"].items()},
@@ -974,6 +982,7 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     from .report import (STATUS_NOTE, TRACE_HEADER, coordinate_section, lease_section, ledger_rows, md_table, verdict,
                          verdict_text, write_trace_csv)
     from .checks import output_hashes
+    from .params import describe_large
     out = Path(out)
     # files: plate folders, combined, shapefiles, per-batch reports
     for b, s in zip(batches, summaries):
@@ -1001,6 +1010,7 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     conflicts = [r[0] for r in db.execute("SELECT handle FROM ledger GROUP BY handle "
                                           "HAVING COUNT(DISTINCT disposition || '|' || COALESCE(plate, '')) > 1 LIMIT 50")]
     skipped = glob.get("skipped", {})
+    nonplan = glob.get("non_plan_sheets", [])
     excl_map = dict(skeleton_D.mapping.get("exclude_handles", {}))
     from .util import hkey
     rows = []
@@ -1010,11 +1020,17 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
             disp, why = "excluded", excl_map[handle] or "excluded by the mapping file"
         elif any(handle == sp.get("frame") for sp in skipped.values()):
             disp, why = "not_converted", "frame of a plate that was not converted"
+        elif any(handle == ns["frame"] for ns in nonplan):
+            ns = next(ns for ns in nonplan if ns["frame"] == handle)
+            disp, why = "sheet", f'frame of sheet "{ns["title"]}" (plate {ns["plate_no"] or "—"}), which has no plan view'
         else:
             c = Point((x0 + x1) / 2, (y0 + y1) / 2) if x0 is not None else None
             sk = next((k for k, sp in skipped.items() if c is not None and sp.get("box") is not None and sp["box"].contains(c)), None)
+            ns = next((ns for ns in nonplan if c is not None and ns["box"].contains(c)), None) if not sk else None
             if sk:
                 disp, why = "not_converted", f'inside plate "{skipped[sk]["title"]}", which was not converted: {skipped[sk]["reason"]}'
+            elif ns is not None:
+                disp, why = "sheet", f'on sheet "{ns["title"]}" (plate {ns["plate_no"] or "—"}), which has no plan view — not georeferenced'
             else:
                 disp, why = "outside", "outside every plate frame"
         rows.append((handle, hkey(handle), typ, layer, None, disp, why, 0))
@@ -1048,12 +1064,17 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     if over:
         def why(b):
             if len(b["plates"]) == 1:
-                return f'{b["source_mb"]} MB > {params.batch_mb} MB: this one plate is larger than the batch size (a plate is converted whole)'
+                return (f'{b["source_mb"]} MB > {params.batch_mb} MB: this one plate is larger than the batch size ('
+                        + (f"its geometry is read in tiles of {params.tile_mb:g} MB; its KMZ and checks are built for the whole plate)"
+                           if params.tile_extraction else "a plate is converted whole: tiled reading is off)"))
             return (f'{b["source_mb"]} MB > {params.batch_mb} MB ({len(b["plates"])} plates: reference and year plates are kept together '
                     f'for the combined KMZ and the year shapefiles)')
         issues.append({"flag": "🟡", "kind": "review", "what": "A batch is larger than the batch size limit", "where": ", ".join(f'batch {b["id"]}' for b in over),
                        "detail": "; ".join(why(b) for b in over),
-                       "fix": ("Splitting one plate into pieces is not implemented: such a batch needs memory for the whole plate. "
+                       "fix": (("Reading is bounded by tiles; writing the plate KMZ and its two-way checks still holds that plate's "
+                                "whole output (not streamed yet). " if params.tile_extraction else
+                                "Tiled reading is switched off (--no-tiles), and splitting one plate is otherwise not implemented: "
+                                "such a batch needs memory for the whole plate. ")
                                if any(len(b["plates"]) == 1 for b in over) else "")
                        + ("For strictly bounded batches set batched_combined = False (combined KMZ and Working/Dump shapefiles are then not produced)."
                           if any(len(b["plates"]) > 1 for b in over) else "")})
@@ -1128,12 +1149,15 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
         failed.append("lease boundary not established")
     failed = sorted(set(failed))
     requested = list(plates) + list(skipped)
-    files_complete = not (skipped or plate_failures or combined_failure or (params.batched_combined and combined is None and
-                                                                             any(p["kind"] == "year" for p in plates.values())))
+    has_years = any(p["kind"] == "year" for p in plates.values())
+    # strict batches leave out deliverables of the full set on purpose: said so, never counted as a complete package
+    omitted = (["combined all-year KMZ and Working/Dump year shapefiles — not produced (strict batches, --strict-batches)"]
+               if has_years and not params.batched_combined and combined is None else [])
+    files_complete = not (skipped or plate_failures or combined_failure or omitted or (params.batched_combined and combined is None and has_years))
     review = [i for i in issues if i["flag"] in ("🔴", "🟡")]
     statuses = {
         "files": {"complete": files_complete, "plates_requested": len(requested), "plates_exported": len(kmz),
-                  "not_exported": {k: v_["reason"][:200] for k, v_ in skipped.items()} | plate_failures},
+                  "not_exported": {k: v_["reason"][:200] for k, v_ in skipped.items()} | plate_failures, "omitted": omitted},
         "checks": {"passed": not failed, "failed": failed},
         "review": {"required": True, "items": len(review), "why": "Professional (QP) review is always required; the engine checks internal consistency only."},
         "submission": {"assessed": False, "note": "Suitability for submission is NOT assessed: the destination profile is a draft not verified against the portal."},
@@ -1154,7 +1178,8 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
           "\n## Job status (four separate answers)\n",
           md_table(["Question", "Answer", "Detail"], [
               ("1. Were all requested files produced?", "yes" if files_complete else "NO — job incomplete",
-               f'{len(kmz)} of {len(requested)} plates exported' + ("; combined KMZ: " + ("yes" if combined else "no"))),
+               f'{len(kmz)} of {len(requested)} plates exported' + ("; combined KMZ: " + ("yes" if combined else "no"))
+               + "".join(f"; {o}" for o in omitted)),
               ("2. Did the geometry and coordinate checks pass?", "yes" if not failed else "NO", ", ".join(failed) or "all passed"),
               ("3. Is professional review required?", "yes", f'{len(review)} flagged item(s).'),
               ("4. Is it suitable for submission?", "not assessed", statuses["submission"]["note"])]),
@@ -1163,6 +1188,7 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
                    [(b["id"], ", ".join(plates[k]["plate_no"] or k for k in b["plates"]), b["source_mb"], b.get("subset_mb"), b.get("entities"),
                      f'{"yes" if b["combined"] else "no"} / {b["shp"] or "no"}', "yes" if b["over_budget"] else "no") for b in batches]),
           "\nEach batch report (index mapping, per-plate results, two-way checks, decision log) is in `batches/batchN/QA_REPORT.md`.\n",
+          f"\nMemory settings: {describe_large(params, True)}.\n",
           f'\n## Source ledger (whole drawing)\n\n{"PASS" if ledger_ok else "FAIL"} — {n_index} indexed entities, {n_led} with one disposition: '
           + ", ".join(f"{k} {n}" for k, n in sorted(disp_counts.items())) + "\n"]
     L += lease_section(skeleton_D)
@@ -1212,7 +1238,9 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     manifest = {"engine": ENGINE_VERSION, "mode": "batched", "input": os.path.basename(ix.path), "input_sha256": ix.sha256, "verdict": v,
                 "statuses": statuses, "complete": files_complete, "plates_not_converted": {k: v_["reason"] for k, v_ in skipped.items()},
                 "plate_export_failures": plate_failures, "params": params.as_dict(), "config_sha256": provenance.get("config_sha256"),
-                "batches": runtime["batches"], "outputs_sha256": hashes}
+                "batches": runtime["batches"], "outputs_sha256": hashes,
+                "plates": {k: {"title": p["title"], "plate_no": p["plate_no"], "kind": p["kind"], "year": p.get("year")} for k, p in plates.items()},
+                "non_plan_sheets": [{"title": s["title"], "plate_no": s["plate_no"], "frame": s["frame"]} for s in glob.get("non_plan_sheets", [])]}
     (out / "run_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return {"verdict": v, "issues": issues, "statuses": statuses, "kmz": kmz, "combined": combined, "combined_failure": combined_failure,
             "plate_failures": plate_failures, "shp": shp, "written": written, "runtime": runtime, "hashes": hashes, "out": str(out),
@@ -1250,6 +1278,9 @@ def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=No
     """Everything between job creation and publication, for one large drawing.
     until = "index" | "global" | "plan" | "passA" stops after that stage (probe); None runs to the end.
     The index connection and every temporary file are released on success, failure and cancellation."""
+    from .params import describe_large, effective
+    params = effective(params, True)
+    log(f"   settings: {describe_large(params, True)}")
     out = Path(out)
     work = Path(work or (out.parent / "batch_work"))
     work.mkdir(parents=True, exist_ok=True)
@@ -1366,7 +1397,8 @@ def probe(dxf, out_dir, until="plan", params=None, mapping=None, rules=None, log
     from .memory import fmt, peak_mb
     from .params import DEFAULT
     from .pipeline import load_mapping, load_rules
-    params = params or DEFAULT
+    from .params import effective
+    params = effective(params or DEFAULT, True)
     rules = rules if isinstance(rules, dict) else load_rules(rules)
     mapping = mapping if isinstance(mapping, (dict, type(None))) else load_mapping(mapping)
     out = Path(out_dir)

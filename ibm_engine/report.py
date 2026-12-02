@@ -196,6 +196,13 @@ def collect_issues(D, C, R=None, B=None):
         out.append({"flag": "🔴", "kind": "source", "what": "Plate not converted (no KMZ written for it)",
                     "where": f'plate {sp["plate_no"] or "—"} "{sp["title"]}"', "detail": sp["reason"],
                     "fix": sp.get("fix") or "Detail padh kar DWG theek karein."})
+    for s in getattr(D, "non_plan_sheets", []):
+        out.append({"flag": "🟡", "kind": "review", "what": "Framed sheet without a plan title — listed, not converted (no plan view)",
+                    "where": f'sheet {s["plate_no"] or "—"} "{s["title"]}"',
+                    "detail": f'the only text in its frame mentioning PLAN is title-block wording ("{s["furniture_text"][:90]}"); '
+                              "its entities are recorded as sheet content, not georeferenced",
+                    "fix": "Nothing to change for a sections / notes sheet. If it is a plan view, report it to the developer "
+                           "(the certificate text is correct and stays)."})
     for d in D.decisions:
         if d["flag"] == "🔴" and d["case"] not in (3, 17, 24):
             out.append({"flag": "🔴", "what": "Critical decision", "where": f'plate {plate_no(D, d["plate"])}', "detail": d["text"],
@@ -682,6 +689,8 @@ def status_sections(D, C, R):
                      p.get("lease", ""), (D.lease_report.get("plates", {}).get(k, {}) or {}).get("method", "reference") if hasattr(D, "lease_report") else ""))
     for k, v in D.skipped.items():
         rows.append((v["plate_no"] or "—", v["title"], v.get("kind", ""), f'NOT converted ({v.get("status", "")}): ' + v["reason"][:220], "—", ""))
+    for s in getattr(D, "non_plan_sheets", []):
+        rows.append((s["plate_no"] or "—", s["title"], "sheet (no plan title)", "not a plan plate — listed, not converted", "—", ""))
     L.append(md_table(["Plate", "Title", "Kind", "Result", "Lease handle", "Alignment"], rows))
     L += lease_section(D)
     L += coordinate_section(D)

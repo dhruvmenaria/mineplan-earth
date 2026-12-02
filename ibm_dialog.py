@@ -44,6 +44,9 @@ def _progress_of(line, last, state=None):
     return last
 
 
+MODES = [("Auto (batched above 150 MB)", "auto"), ("Batched (bounded memory)", "batched"), ("Single pass (whole drawing)", "single")]
+
+
 class IBMDialog(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app)
@@ -58,6 +61,9 @@ class IBMDialog(tk.Toplevel):
         self.mapping = tk.StringVar()
         self.rules = tk.StringVar(value=str(RULES_DIR / "default_template.json"))
         self.overlays = tk.BooleanVar(value=True)
+        self.mode = tk.StringVar(value=MODES[0][0])
+        self.tiles = tk.BooleanVar(value=True)
+        self.strict = tk.BooleanVar(value=False)
         self.last_out = None
         body = ttk.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
@@ -70,7 +76,13 @@ class IBMDialog(tk.Toplevel):
             ttk.Label(body, text=lab).grid(row=i, column=0, sticky="w", pady=3)
             ttk.Entry(body, textvariable=var).grid(row=i, column=1, sticky="ew", padx=6)
             ttk.Button(body, text="Choose…", command=cmd).grid(row=i, column=2, sticky="e")
-        ttk.Checkbutton(body, text="Write overlay pictures (PNG) for the eye-check", variable=self.overlays).grid(row=5, column=1, sticky="w", pady=4)
+        opts = ttk.Frame(body)
+        opts.grid(row=5, column=0, columnspan=3, sticky="w", pady=4)
+        ttk.Checkbutton(opts, text="Overlay pictures (PNG)", variable=self.overlays).pack(side="left")
+        ttk.Label(opts, text="   Mode").pack(side="left")
+        ttk.Combobox(opts, textvariable=self.mode, values=[m for m, _ in MODES], state="readonly", width=34).pack(side="left", padx=4)
+        ttk.Checkbutton(opts, text="Low-memory tiled reading (large drawings)", variable=self.tiles).pack(side="left", padx=6)
+        ttk.Checkbutton(opts, text="Strict batches (no combined KMZ / year shapefiles)", variable=self.strict).pack(side="left")
         bar = ttk.Frame(body)
         bar.grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 8))
         self.pre_btn = ttk.Button(bar, text="1. Pre-flight check", command=self._preflight)
@@ -92,6 +104,15 @@ class IBMDialog(tk.Toplevel):
         self._show("Ready. Choose the drawing and press 1. Pre-flight check.")
 
     # ------------------------------------------------------------------ helpers
+    def params(self):
+        """Engine parameters from the window's options (the same switches as ibm-export --mode / --no-tiles /
+        --strict-batches)."""
+        import dataclasses
+        from ibm_engine.params import DEFAULT
+        mode = dict(MODES).get(self.mode.get(), "auto")
+        return dataclasses.replace(DEFAULT, batched_mode=mode, tile_extraction=bool(self.tiles.get()),
+                                   batched_combined=not self.strict.get())
+
     @staticmethod
     def _default_out(src):
         if not src:
@@ -194,6 +215,7 @@ class IBMDialog(tk.Toplevel):
             messagebox.showerror("Convert", str(exc), parent=self)
             return
         mapping, rules, dwg, overlays = self.mapping.get().strip() or None, self.rules.get().strip(), self.app.dwg.get(), self.overlays.get()
+        prm = self.params()
         self.last_out = str(out)                 # so RUN_FAILED.md / GEOREFERENCE_HELP.md can be opened after a failure
         self.open_btn.configure(state="normal")
 
@@ -204,7 +226,7 @@ class IBMDialog(tk.Toplevel):
             try:
                 with as_dxf(src, dwg, lg, token) as dxf:
                     R = pipeline.run(dxf, out, mapping=pipeline.load_mapping(mapping), rules=rules, log=lg, overlays=overlays,
-                                     cancel=token.check if token is not None else None)
+                                     cancel=token.check if token is not None else None, params=prm)
             except Exception as exc:
                 if type(exc).__name__ == "CancelledError":
                     raise

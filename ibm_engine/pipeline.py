@@ -67,7 +67,12 @@ def analyse(dxf, mapping=None, rules=None, params=DEFAULT, log=print, cancel=Non
     D.cancel_cb = cancel
     D.t_start, D.step_times = t0, steps
     D.prepare()
-    C = Classifier(D, params).run(timed)
+    C = Classifier(D, params)
+    try:
+        C.run(timed)
+    except BaseException:
+        C.close()                                    # plate stores opened before the failure / cancellation
+        raise
     return D, C
 
 
@@ -147,12 +152,16 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
             R = run_batched(dxf, stage, mapping, rules, params, log, overlays, step, cancel=cancel,
                             provenance={"source_sha256": src_sha, "config_sha256": cfg}, work=job / "batch_work")
         else:
+            from .params import describe_large
+            log(f"Memory settings: {describe_large(params, False)}")
             R = _run_into(dxf, stage, mapping, rules, params, log, overlays, step, cancel=cancel,
                           provenance={"source_sha256": src_sha, "config_sha256": cfg})
     except BaseException as exc:
         cancelled = type(exc).__name__ in ("CancelledError", "Cancelled", "KeyboardInterrupt")
         status = "cancelled" if cancelled else "failed"
         shutil.rmtree(job / "batch_work", ignore_errors=True)   # batched mode: our own temporary index and subsets
+        if (job / "batch_work").exists():                       # still locked (Windows): reported, never hidden
+            meta["cleanup_left"] = str(job / "batch_work")
         partial = job / "partial_output_DO_NOT_USE"
         try:
             stage.rename(partial)
@@ -174,6 +183,8 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
             + ("" if cancelled else
                "Ye drawing ki problem hai — message padh kar theek karein ya mapping file dein.\n" if isinstance(exc, EngineError) else
                "Ye tool ki galti hai (bug). Ye file aur drawing developer ko bhejein.\n\n```\n" + traceback.format_exc()[-4000:] + "```\n")
+            + (f"\nTemporary folder could not be removed (a file is still in use): `{meta['cleanup_left']}` — delete it after closing "
+               "the app.\n" if meta.get("cleanup_left") else "")
             + "\nThe last successful result (if any) is unchanged: see ../../CURRENT.json.\n", encoding="utf-8")
         meta.update(status=status, finished=_now(), message=msg, stopped_while=step["name"])
         _atomic_json(job / "job.json", meta)
@@ -418,6 +429,7 @@ def finalize(D, C, B, R, out, params, overlays=True):
                 "rules_sha256": hashlib.sha256(json.dumps(D.rules, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
                 "rules_decisions": len(D.rules.get("decisions", [])),
                 "plates": {pk: {"title": p["title"], "plate_no": p["plate_no"], "kind": p["kind"], "year": p.get("year")} for pk, p in D.plates.items()},
+                "non_plan_sheets": [{"title": s["title"], "plate_no": s["plate_no"], "frame": s["frame"]} for s in getattr(D, "non_plan_sheets", [])],
                 "statuses": R["statuses"], "config_sha256": getattr(D, "provenance", {}).get("config_sha256"),
                 "destination_profile": R["profile"]["profile"],
                 "outputs_sha256": R["hashes"]}

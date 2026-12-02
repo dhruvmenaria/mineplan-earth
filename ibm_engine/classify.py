@@ -71,16 +71,30 @@ class Classifier:
         return S
 
     def close(self):
-        """Release the plate stores (their files are temporary). Compact item fields stay readable."""
+        """Release the plate stores: close every connection, then delete the temporary files and the store folder
+        this classifier owns. Idempotent (success, failure and cancellation paths may each call it). Compact item
+        fields stay readable. Returns the paths that could not be removed (a file still locked on Windows), which
+        callers report instead of hiding."""
+        left = []
         for S in self.stores.values():
             try:
                 S.close()
-                os.remove(S.path)
-            except OSError:
+            except Exception:
                 pass
+        for S in self.stores.values():
+            if os.path.exists(S.path):
+                try:
+                    os.remove(S.path)
+                except OSError:
+                    left.append(S.path)
         if self._own_dir:
             shutil.rmtree(self._own_dir, ignore_errors=True)
-            self._own_dir = None
+            if os.path.exists(self._own_dir):
+                left.append(self._own_dir)
+            else:
+                self._own_dir = None
+        self.cleanup_left = left
+        return left
 
     # ------------------------------------------------------------------ names
     def fname(self, plate, key):

@@ -314,29 +314,42 @@ def test_huge_closed_rings_global_analysis_matches_the_single_pass(tmp_path):
     assert "not tested for an inner barrier" in qa
 
 
-def test_huge_entities_end_to_end_single_and_batched_identical(mixed_small, tmp_path):
+@pytest.mark.parametrize("tiles", [True, False])
+def test_huge_entities_end_to_end_single_and_batched_identical(mixed_small, tmp_path, tiles):
     """The mixed fixture (huge POLYLINE / LWPOLYLINE / HATCH / SPLINE, polyface, nested blocks with attributes, a
     line crossing from plate 1 into plate 2): strict batches of one plate each give the same plate KMZs and
     traceability as the single pass; the crossing line is owned once; a batch carries only the block definitions
     its entities can use."""
     rs = run(mixed_small, tmp_path / "s", params=dataclasses.replace(DEFAULT, batched_mode="single"), **Q)
-    rb = run(mixed_small, tmp_path / "b", params=dataclasses.replace(DEFAULT, batched_mode="batched", batch_mb=0.5, batched_combined=False), **Q)
+    rb = run(mixed_small, tmp_path / "b", params=dataclasses.replace(DEFAULT, batched_mode="batched", batch_mb=0.5, batched_combined=False,
+                                                                       tile_extraction=tiles), **Q)
     hs, hb = output_hashes(rs["out"]), output_hashes(rb["out"])
     assert all(hb.get(k) == v for k, v in hs.items() if k.endswith(".kmz") and "COMBINED" not in k)
     assert rb["ledger_ok"] and rb["statuses"]["checks"] == rs["statuses"]["checks"]
     passb = [r for r in rb["runtime"]["stages"] if r["stage"].startswith("4A")]
     kept = [r["facts"]["block definitions kept"] for r in passb]
-    # the batch with the LEADER keeps every definition (a leader can use arrow blocks through its style);
-    # the other carries only what its entities use
-    assert len(kept) == 2 and kept[0].split(" of ")[0] == kept[0].split(" of ")[1] and int(kept[1].split(" of ")[0]) < 10
+    assert len(kept) == 2
+    if tiles:
+        # tiled: the base drawing holds texts and legend-window entities only; INSERTs / the LEADER travel in tiles,
+        # each tile with the block definitions its own entities can use
+        assert all(int(k.split(" of ")[0]) < 10 for k in kept)
+    else:
+        # whole batch: the batch with the LEADER keeps every definition (a leader can use arrow blocks through its
+        # style); the other carries only what its entities use
+        assert kept[0].split(" of ")[0] == kept[0].split(" of ")[1] and int(kept[1].split(" of ")[0]) < 10
     assert hb["traceability.csv"] == hs["traceability.csv"]  # every entity: same disposition, owned once
 
 
-def test_a_plate_larger_than_the_batch_size_is_reported_not_hidden(tmp_path):
-    """Splitting one plate is not implemented: a plate over the batch size is converted whole and says so."""
+@pytest.mark.parametrize("tiles", [True, False])
+def test_a_plate_larger_than_the_batch_size_is_reported_not_hidden(tmp_path, tiles):
+    """A plate over the batch size says so: with tiles its reading is bounded but its outputs are built whole; without
+    tiles the whole plate is loaded. Strict batches state what they leave out (never a 'complete' package)."""
     p = G.make_fixture(tmp_path / "big.dxf", entities=[lambda w, ox: G.polyline(w, G.zigzag(8000, ox))])
-    rb = run(p, tmp_path / "b", params=dataclasses.replace(DEFAULT, batched_mode="batched", batch_mb=0.3, batched_combined=False), **Q)
+    rb = run(p, tmp_path / "b", params=dataclasses.replace(DEFAULT, batched_mode="batched", batch_mb=0.3, batched_combined=False,
+                                                           tile_extraction=tiles), **Q)
     over = [i for i in rb["issues"] if i["what"].startswith("A batch is larger")]
     assert over and "this one plate is larger than the batch size" in over[0]["detail"]
-    assert "not implemented" in over[0]["fix"]
-    assert rb["statuses"]["files"]["complete"] is True
+    assert ("read in tiles" in over[0]["detail"] and "not streamed yet" in over[0]["fix"]) if tiles else "not implemented" in over[0]["fix"]
+    files = rb["statuses"]["files"]
+    assert not files["not_exported"]                                   # every plate was exported ...
+    assert files["complete"] is False and "strict batches" in files["omitted"][0]   # ... but strict mode omits the combined set
