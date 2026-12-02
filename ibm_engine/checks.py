@@ -24,7 +24,7 @@ from pyproj import Proj
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
-from .kml import kml_geoms, parse_coords, read_kmz
+from .kml import KmzGeoms, parse_coords
 from .util import BoundedCache, entity_geoms, hatch_polygon, polygons_of, ring_area_ha
 
 
@@ -106,8 +106,7 @@ def roundtrip(D, C, kmz_path, pk, params):
     """KMZ -> lon/lat -> UTM -> drawing coordinates, compared with the true DXF geometry."""
     u = D.unit_to_m_inv
     tol = params.roundtrip_hausdorff_m * u
-    _, txt = read_kmz(kmz_path)
-    _, geoms = kml_geoms(txt)
+    geoms = KmzGeoms(kmz_path)              # the saved KMZ, streamed (never the whole text or tree)
     items = {it["h"]: it for it in C.items[pk]}
     fine = _fine_extractor(D, params)
     # reference geometry per source entity, rebuilt on a miss (deterministic): bounded instead of the whole plate
@@ -321,19 +320,26 @@ def written_output(D, kmz_path, pk):
     vertex by vertex (stable identity: DXF handle) with the source lease transformed once — no snapping,
     repair or simplification allowed. A numerical round trip is not geographic accuracy (see report)."""
     import math as _m
-    import xml.etree.ElementTree as ET
-    from .kml import NS, kml_geoms, parse_coords, read_kmz
-    names, txt = read_kmz(kmz_path)
-    root, geoms = kml_geoms(txt)
-    ids = {e.get("id") for e in root.iter() if e.get("id")}
+    from .kml import iter_kmz, parse_coords
+    ids = set()
+
+    def note_id(el):
+        i = el.get("id")
+        if i:
+            ids.add(i)
     p = D.plates[pk]
     c = p["lease_poly"].centroid
     lon0, lat0 = D.to_lonlat(pk, [(c.x, c.y)])[0]
-    out = {"placemarks": len(geoms), "nonfinite": 0, "out_of_region": 0, "open_rings": 0, "short_rings": 0, "holes_outside": 0,
+    out = {"placemarks": 0, "nonfinite": 0, "out_of_region": 0, "open_rings": 0, "short_rings": 0, "holes_outside": 0,
            "bad_style_refs": 0, "lease": None}
-    for name, tag, rings, _, desc, st in geoms:
-        if st and st.lstrip("#") not in ids:
-            out["bad_style_refs"] += 1
+    refs = collections.Counter()            # styleUrl -> geometries using it; resolved against every id after the pass
+    lease_rings = None
+    for name, tag, rings, _, desc, st in iter_kmz(kmz_path, note_id):
+        out["placemarks"] += 1
+        if st:
+            refs[st.lstrip("#")] += 1
+        if lease_rings is None and tag == "Polygon" and name == "LEASE BOUNDARY":
+            lease_rings = rings
         for r in rings:
             pts = [tuple(float(v) for v in t.split(",")[:2]) for t in r.split()]
             if any(not (_m.isfinite(x) and _m.isfinite(y)) for x, y in pts):
@@ -351,9 +357,9 @@ def written_output(D, kmz_path, pk):
             for h in rings[1:]:
                 if not outer.buffer(1e-9).contains(Polygon(parse_coords(h))):
                     out["holes_outside"] += 1
-    lease = [g for g in geoms if g[1] == "Polygon" and g[0] == "LEASE BOUNDARY"]
-    if lease:
-        kp = parse_coords(lease[0][2][0])[:-1]
+    out["bad_style_refs"] = sum(n for s, n in refs.items() if s not in ids)
+    if lease_rings is not None:
+        kp = parse_coords(lease_rings[0])[:-1]
         src = D.to_lonlat(pk, p["lease_ring"])
         same_n = len(kp) == len(src)
         to = D.to_utm

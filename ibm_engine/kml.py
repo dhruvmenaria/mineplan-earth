@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import collections
+import hashlib
+import os
 import re
+import shutil
 import zipfile
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xesc
@@ -39,6 +42,8 @@ def desc_html(rows):
 
 
 class KMLWriter:
+    CHECK_EVERY = 2000                              # streamed writer: cancellation check every N written pieces
+
     def __init__(self, drawing, params=DEFAULT):
         self.D = drawing
         self.P = params
@@ -195,6 +200,75 @@ class KMLWriter:
             return ""
         return f"<Folder><name>{xesc(f['name'])}</name><open>{f['open']}</open>{d}{body}</Folder>"
 
+    # ------------------------------------------------------------------ streamed output
+    def _has_body(self, f, memo):
+        """folder_xml writes a folder only when something inside it produces a placemark."""
+        k = id(f)
+        if k not in memo:
+            memo[k] = bool(f["pms"]) or any(self._has_body(c, memo) for c in f["children"])
+        return memo[k]
+
+    def iter_folder(self, f, memo):
+        """folder_xml as a stream of pieces: same order, same emptiness rule, same pm_xml calls (styles, stats)."""
+        if not self._has_body(f, memo):
+            return
+        d = f"<description><![CDATA[{desc_html(f['desc'])}]]></description>" if f["desc"] else ""
+        yield f"<Folder><name>{xesc(f['name'])}</name><open>{f['open']}</open>{d}"
+        for pm in f["pms"]:
+            yield self.pm_xml(pm)
+        for c in f["children"]:
+            yield from self.iter_folder(c, memo)
+        yield "</Folder>"
+
+    def write_kmz_stream(self, root, lookat, path, check=None):
+        """document() + write_kmz() without holding the KML text: the body is written piece by piece to a temporary
+        file beside the KMZ (styles are only known after the body), then header, styles and body are streamed into
+        the archive member, which is compressed and framed exactly as write_kmz does it. The temporary file is
+        always removed; a partial KMZ is removed when writing fails or is cancelled. check() (cancellation) is called
+        every CHECK_EVERY written pieces."""
+        path = str(path)
+        tmp = path + ".body.tmp"
+        memo = {}
+        created = False                              # only an archive this call created is removed on failure
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+                n = 0
+                parts = [self.pm_xml(pm) for pm in root["pms"]]
+                fh.write("".join(parts))
+                for c in root["children"]:
+                    for piece in self.iter_folder(c, memo):
+                        fh.write(piece)
+                        n += 1
+                        if check is not None and n % self.CHECK_EVERY == 0:
+                            check()
+            styles = "".join(x for _, x in self.styles.values())
+            lon, lat = lookat
+            la = (f"<LookAt><longitude>{lon:.8f}</longitude><latitude>{lat:.8f}</latitude><altitude>0</altitude><range>650</range>"
+                  f"<tilt>0</tilt><heading>0</heading><altitudeMode>relativeToGround</altitudeMode></LookAt>")
+            d = f"<description><![CDATA[{desc_html(root['desc'])}]]></description>" if root["desc"] else ""
+            head = ('<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">'
+                    f"<Document><name>{xesc(root['name'])}</name><open>1</open>{d}{la}{styles}")
+            zi = zipfile.ZipInfo("doc.kml", date_time=(2000, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                created = True
+                with z.open(zi, "w") as w, open(tmp, "rb") as body:
+                    w.write(head.encode("utf-8"))
+                    shutil.copyfileobj(body, w, 1 << 20)
+                    w.write(b"</Document></kml>")
+        except BaseException:
+            if created:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            raise
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
     def document(self, root, lookat):
         body = "".join(self.pm_xml(pm) for pm in root["pms"]) + "".join(self.folder_xml(c) for c in root["children"])
         styles = "".join(x for _, x in self.styles.values())
@@ -219,6 +293,71 @@ def read_kmz(path):
         names = z.namelist()
         txt = z.read("doc.kml").decode("utf-8")
     return names, txt
+
+
+def _placemark_geoms(pm):
+    name = pm.findtext(NS + "name", default="")
+    desc = pm.findtext(NS + "description", default="")
+    style = pm.findtext(NS + "styleUrl", default="")
+    for tag in ("Point", "LineString", "Polygon"):
+        for g in pm.iter(NS + tag):
+            if tag == "Polygon":
+                rings = [r.text.strip() for r in g.iter(NS + "coordinates")]
+            else:
+                rings = [g.findtext(NS + "coordinates").strip()]
+            yield (name, tag, rings, g.findtext(NS + "tessellate"), desc, style)
+
+
+def iter_kmz(path, on_element=None):
+    """Read the doc.kml of a saved KMZ as a stream: the same (name, tag, rings, tessellate, description, style) tuples
+    as kml_geoms, in document order, without holding the text or the whole tree (a finished placemark is released).
+    The archive on disk is what is read — never the records given to the writer. on_element(el) sees every element
+    when it ends (styles, ids) before a placemark is released."""
+    with zipfile.ZipFile(path) as z, z.open("doc.kml") as fh:
+        stack = []
+        for ev, el in ET.iterparse(fh, events=("start", "end")):
+            if ev == "start":
+                stack.append(el)
+                continue
+            stack.pop()
+            if on_element is not None:
+                on_element(el)
+            if el.tag == NS + "Placemark":
+                yield from _placemark_geoms(el)
+                if stack:
+                    stack[-1].remove(el)
+                el.clear()
+
+
+class KmzGeoms:
+    """The geometry tuples of a saved KMZ, re-read from the archive on every iteration (for the overlay picture and
+    the round-trip check, which used to receive the whole parsed list)."""
+
+    def __init__(self, path):
+        self.path = str(path)
+
+    def __iter__(self):
+        return iter_kmz(self.path)
+
+
+def kmz_contains(path, needles):
+    """{needle: found} for substrings of the saved doc.kml, searched as UTF-8 bytes in a stream with an overlap
+    (the same answer as `needle in text`)."""
+    enc = {n: n.encode("utf-8") for n in needles}
+    found = {n: False for n in needles}
+    keep = max(len(b) for b in enc.values()) - 1
+    tail = b""
+    with zipfile.ZipFile(path) as z, z.open("doc.kml") as fh:
+        while not all(found.values()):
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            buf = tail + chunk
+            for n, b in enc.items():
+                if not found[n] and b in buf:
+                    found[n] = True
+            tail = buf[-keep:] if keep > 0 else b""
+    return found
 
 
 def kml_geoms(txt):
@@ -246,59 +385,87 @@ FMT_CODES = re.compile(r"(\\P|\\f|%%[dcp]|\{\\|\\H\d|\\C\d)")
 
 
 def validate_kmz(path, tree_count_src, lease_name="LEASE BOUNDARY"):
-    """Read the KMZ back from disk and run the structural checks. Returns (checks, issues, geoms)."""
+    """Read the saved KMZ back from disk and run the structural checks, in one streamed pass over its doc.kml (plus a
+    second pass only to name the sources of duplicated polygons, and a byte search for two texts). Checks that need a
+    style are evaluated after the pass, so they do not rely on the writer putting styles first. Returns
+    (checks, issues, geoms); geoms re-reads the archive when iterated (overlay picture)."""
     chk = collections.OrderedDict()
     issues = []
-    names, txt = read_kmz(path)
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
     chk["19 KMZ valid"] = "doc.kml" in names
-    root, geoms = kml_geoms(txt)
-    styles = {s.get("id"): s for s in root.iter(NS + "Style")}
-    poly_ok = True
-    for name, tag, rings, tess, desc, st in geoms:
-        if tag == "Polygon":
-            s = styles.get(st.lstrip("#"))
-            ls = s.find(NS + "LineStyle") if s is not None else None
-            ps = s.find(NS + "PolyStyle") if s is not None else None
-            if ls is None or ps is None or float(ls.findtext(NS + "width")) < 2 or ps.findtext(NS + "outline") != "1" \
-                    or not ls.findtext(NS + "color").startswith("ff"):
-                poly_ok = False
-    chk["18 polygon outline visible"] = poly_ok
-    dec_ok = all(len(c.split(",")[0].split(".")[-1]) >= 7 for _, _, rings, _, _, _ in geoms for r in rings for c in r.split()[:2])
-    tess_ok = all(t == "1" for _, tag, _, t, _, _ in geoms if tag in ("LineString", "Polygon"))
-    chk["19 ≥7 decimals"] = dec_ok
-    chk["19 tessellate=1"] = tess_ok
+    styles = {}
+
+    def keep_style(el):
+        if el.tag == NS + "Style":
+            styles[el.get("id")] = el
+    poly_styles = collections.Counter()          # styleUrl of every polygon
+    dec_ok, tess_ok = True, True
     bad = npoly = 0
-    for name, tag, rings, _, _, _ in geoms:
+    seen = collections.Counter()                 # (name, tag, sha256 of the outer ring) of every polygon
+    untr = []
+    nlabs, badl = 0, []
+    trees = 0
+    colours = collections.Counter()              # (styleUrl, RGB in the description) -> placemarks
+    for name, tag, rings, tess, desc, st in iter_kmz(path, keep_style):
+        if dec_ok and not all(len(c.split(",")[0].split(".")[-1]) >= 7 for r in rings for c in r.split()[:2]):
+            dec_ok = False
+        if tag in ("LineString", "Polygon") and tess != "1":
+            tess_ok = False
         if tag == "Polygon":
+            poly_styles[st] += 1
             npoly += 1
             pg = Polygon(parse_coords(rings[0]), [parse_coords(r) for r in rings[1:]])
             if not pg.is_valid:
                 bad += 1
                 issues.append(f'invalid polygon "{name}"')
+            seen[(name, tag, hashlib.sha256(rings[0].encode("utf-8")).digest())] += 1
+        if not re.search(r"handle|DERIVED|printed on plate|Source", desc):
+            untr.append(name)
+        if st.startswith("#label"):
+            nlabs += 1
+            if FMT_CODES.search(name):
+                badl.append(name)
+        if st.startswith("#tree"):
+            trees += 1
+        m = re.search(r"RGB \((\d+), (\d+), (\d+)\)", desc)
+        if m:
+            colours[(st, tuple(int(v) for v in m.groups()))] += 1
+    poly_ok = True
+    for st in poly_styles:
+        s = styles.get(st.lstrip("#"))
+        ls = s.find(NS + "LineStyle") if s is not None else None
+        ps = s.find(NS + "PolyStyle") if s is not None else None
+        if ls is None or ps is None or float(ls.findtext(NS + "width")) < 2 or ps.findtext(NS + "outline") != "1" \
+                or not ls.findtext(NS + "color").startswith("ff"):
+            poly_ok = False
+    chk["18 polygon outline visible"] = poly_ok
+    chk["19 ≥7 decimals"] = dec_ok
+    chk["19 tessellate=1"] = tess_ok
     chk["3 polygons valid"] = (bad == 0, f"{npoly - bad}/{npoly} valid")
-    seen = collections.Counter((n, tag, rings[0]) for n, tag, rings, _, _, _ in geoms if tag == "Polygon")
     dups = [k for k, v in seen.items() if v > 1]
     dup_src = []
-    for k in dups:
-        hs = sorted({h for n, tag, r, _, d, _ in geoms if tag == "Polygon" and (n, tag, r[0]) == k for h in re.findall(r"handle (\w+)", d)})
-        dup_src.append((k[0], hs))
+    if dups:
+        want = set(dups)
+        hs_of = collections.defaultdict(set)
+        for n, tag, r, _, d, _ in iter_kmz(path):
+            if tag == "Polygon":
+                k = (n, tag, hashlib.sha256(r[0].encode("utf-8")).digest())
+                if k in want:
+                    hs_of[k].update(re.findall(r"handle (\w+)", d))
+        dup_src = [(k[0], sorted(hs_of[k])) for k in dups]
     chk["4 no duplicate polygons"] = (len(dups) == 0 or all(len(h) > 1 for _, h in dup_src),
                                       f"{len(dups)} identical pairs" + (" — duplicated entities in the DXF itself (kept, zero loss): "
                                                                         + "; ".join(f"{n} {'='.join(h)}" for n, h in dup_src) if dups else ""))
-    untr = [n for n, tag, _, _, d, _ in geoms if not re.search(r"handle|DERIVED|printed on plate|Source", d)]
     chk["6 zero invented (every placemark traceable)"] = (len(untr) == 0, f"{len(untr)} untraceable")
-    labs = [n for n, tag, _, _, _, st in geoms if st.startswith("#label")]
-    badl = [l for l in labs if FMT_CODES.search(l)]
-    chk["8 labels clean"] = (len(badl) == 0, f"{len(labs)} labels, {len(badl)} with codes")
-    chk["9 no UNMAPPED folder"] = "UNMAPPED" not in txt
-    trees = sum(1 for _, _, _, _, _, st in geoms if st.startswith("#tree"))
+    chk["8 labels clean"] = (len(badl) == 0, f"{nlabs} labels, {len(badl)} with codes")
+    lease_txt = f">{xesc(lease_name)}<"
+    found = kmz_contains(path, ["UNMAPPED", lease_txt])
+    chk["9 no UNMAPPED folder"] = not found["UNMAPPED"]
     chk["10 plantation count"] = (trees == tree_count_src, f"source {tree_count_src} = output {trees}")
-    chk["14 lease present"] = f">{xesc(lease_name)}<" in txt
+    chk["14 lease present"] = found[lease_txt]
     cbad = cn = 0
-    for name, tag, rings, _, desc, st in geoms:
-        m = re.search(r"RGB \((\d+), (\d+), (\d+)\)", desc)
-        if not m:
-            continue
+    for (st, rgb), n in colours.items():
         s = styles.get(st.lstrip("#"))
         col = None
         for sub in ("LineStyle", "IconStyle"):
@@ -308,11 +475,11 @@ def validate_kmz(path, tree_count_src, lease_name="LEASE BOUNDARY"):
                 break
         if col is None:
             continue
-        cn += 1
-        if kml_decode(col)[0] != tuple(int(v) for v in m.groups()):
-            cbad += 1
+        cn += n
+        if kml_decode(col)[0] != rgb:
+            cbad += n
     chk["16 colours = source (aabbggrr decoded)"] = (cbad == 0, f"{cn - cbad}/{cn} match")
-    return chk, issues, geoms
+    return chk, issues, KmzGeoms(path)
 
 
 def check_ok(v):

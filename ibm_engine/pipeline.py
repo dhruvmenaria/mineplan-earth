@@ -25,7 +25,7 @@ from .checks import area_check, conservation, output_hashes, pillar_check, profi
 from .classify import Classifier
 from .combined import _to_ref, build_combined
 from .features import Builder, placemark_index
-from .kml import KMLWriter, overlay_png, validate_kmz, write_kmz
+from .kml import KMLWriter, overlay_png, validate_kmz
 from .params import DEFAULT, Params
 from .report import build_report, collect_issues, verdict, write_decisions_json, write_dwg_corrections, write_traceability
 from .shp import build_shp, check_shp, ll_poly, shp_preview
@@ -277,10 +277,10 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
             tree = B.plate_tree(pk)
             W = KMLWriter(D, params)
             c = p["lease_poly"].centroid
-            kml = W.document(tree, D.to_lonlat(pk, [(c.x, c.y)])[0])
+            lookat = D.to_lonlat(pk, [(c.x, c.y)])[0]
             d.mkdir(exist_ok=True)
             path = d / f"{mine}_{safe_name(p['title'])}.kmz"
-            write_kmz(path, kml)
+            W.write_kmz_stream(tree, lookat, path, check=D.check_cancel)    # never the whole KML text in memory
             chk, issues, geoms = validate_kmz(path, len(C.trees.get(pk, [])), C.fname(pk, "LEASE")[0])
             if overlays:
                 overlay_png(D, C.items[pk], pk, geoms, d / f"{mine}_{safe_name(p['title'])}_overlay.png",
@@ -291,6 +291,8 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
         except Exception as exc:                      # isolate one plate; reported 🔴 (tool), never silent
             if d.exists():
                 shutil.rmtree(d)
+            if type(exc).__name__ in ("Cancelled", "CancelledError"):
+                raise                                 # a cancellation stops the job; it is not a plate failure
             R["plate_failures"][pk] = f"{type(exc).__name__}: {exc}"
             log(f'  plate {p["plate_no"] or pk} FAILED: {type(exc).__name__}: {exc}')
             D.decide(25, pk, f"KMZ of this plate could not be written: {type(exc).__name__}: {exc}", "🔴")
@@ -310,11 +312,11 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
         W = KMLWriter(D, params)
         ref = D.ref_plate()
         c = ref["lease_poly"].centroid
-        kml = W.document(comb, D.to_lonlat(D.reference, [(c.x, c.y)])[0])
+        lookat = D.to_lonlat(D.reference, [(c.x, c.y)])[0]
         d = out / "PROPOSED_ALL_YEAR_COMBINED"
         d.mkdir(exist_ok=True)
         path = d / f"{mine}_PROPOSED_ALL_YEAR_COMBINED.kmz"
-        write_kmz(path, kml)
+        W.write_kmz_stream(comb, lookat, path, check=D.check_cancel)
         exp = 0
         for pk2 in cinfo["years"]:
             y = D.plates[pk2]["year"]
