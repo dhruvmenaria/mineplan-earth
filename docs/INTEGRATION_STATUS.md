@@ -66,3 +66,25 @@ Still whole-plate in memory: texts and legend-window entities of the batch (base
 * Per plate, the base drawing was 9.9–25.9 MB of source (1,465–1,669 entities, 13–16 of 42 block definitions). Bulk of 127–138 MB per plate goes to 8–11 tiles of 16 MB.
 
 Pass B and a full export of this drawing have **not** been run. Pass B still builds each plate's placemark tree and KML string in memory, and one tile document holds the largest 32 MB POLYLINE whole. No output of this drawing has been validated.
+
+## Update — first complete export of the 1.75 GB drawing (2 December 2026, Claude Code)
+
+Run: `pipeline.run(..., batched_mode="batched", batched_combined=False, plate_store=True, tile_extraction=True)`, overlays off. It ran under a 3 GB working-set / 75-minute guard as a detached process (`full_big.py` in the session scratchpad). The source drawing was only read.
+
+Attempts, kept for the record:
+
+1. Killed by the end of the Claude session after 4 of 11 plates (not by the guard).
+2. Failed in plate 5E: `checks.roundtrip` took `envelope(union_all(parts))` of a symbol INSERT, and the GEOS overlay raised a `TopologyException` on nearly coincident segments. **Fixed** (`checks.parts_envelope`, no overlay). The same overlay-free bounds are now used in `source._dispose`.
+3. Completed but failed conservation on plate 3: `34CE73F` is a closed 2-vertex LWPOLYLINE, extracted as a 3-point "ring" and dropped by the placemark builder. All KMZs were named `skeleton_*.kmz`, because the mine-name fallback used the global-analysis subset's file name. **Both fixed** (`util.entity_geoms` emits a ring only with ≥ 4 positions; the mine name falls back to `source_name`). Regression tests fail on the old code.
+4. **Completed on the fixed code (`50df41a`).**
+
+Attempt 4 results:
+
+* **1,466 s** in total (index 71 s, global analysis 10 s, pass A about 65 s for 11 plates, pass B about 2 min per plate, merge about 2 s).
+* **Peak working set 1,896 MB**, reached in the two-way checks (step 14) of plate 3, the Surface Plan with 62,182 placemarks. Between plates the working set levels off at about 1.0–1.3 GB. Per plate: reading tiles 50–65 s (peak about 650 MB in plate 1); KML writing +120–340 MB; the two-way checks are the largest step (+120–400 MB).
+* 11 plate KMZs (6.4–8.7 MB each), Lease/Pillar shapefiles, traceability, QA report and manifest. Strict batches: no combined KMZ and no year shapefiles (reported).
+* Source ledger PASS: 53,319 entities, each with exactly one disposition. The written-KMZ checks pass for all 11 plates (lease 52/52 vertices, max 0.67 mm). Conservation and round-trip pass ("geometry and coordinate checks: all passed").
+* Verdict **RED**. All remaining RED items are source / review items, not tool failures: self-intersecting closed outlines in the drawing on 11 plates (three per plate, written as drawn), and the certification sentence detected as a plate ("4B") and then not converted (an open issue since the v5.2 review).
+* Compared with attempt 3, only the Surface Plan KMZ changed (34CE73F is now drawn); the other 10 KMZs are byte-identical.
+
+Not established: the georeferenced position has not been checked against an independent survey; Google Earth inspection has not been done; no approved reference output exists for this drawing. The run is complete and internally consistent, not survey-validated.
