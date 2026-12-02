@@ -169,3 +169,63 @@ Still whole-plate:
 Not established:
 
 * Survey positions have not been checked independently, and the outputs have not been inspected in Google Earth.
+
+## Update — streamed KML writing and read-back checks (`6fb0f2c`, `29aba89`, 2 December 2026)
+
+**Writing.** `KMLWriter.write_kmz_stream` writes the body piece by piece, with the same order, folder-emptiness rule and `pm_xml` calls as `document()`, to a temporary file beside the KMZ. It then streams header, styles and body into the archive member, framed and compressed exactly as `write_kmz` does it.
+
+* The temporary file is always removed. A partial KMZ that the call created is removed on failure or cancellation.
+* A cancellation inside a plate's write stops the job; it is no longer recorded as a plate failure.
+* The write-only `pm["_ll"]` / `pm["_area_ha"]` are gone.
+
+**Read-back.** `iter_kmz` / `KmzGeoms` stream the saved archive's `doc.kml` with `iterparse` and release finished placemarks; they read the file on disk, never the writer's records.
+
+* `validate_kmz` runs in one pass. Style-dependent checks are evaluated after the pass, so they no longer rely on styles coming first. Duplicate polygons are detected by an outer-ring digest, with a second pass only to name their sources. The two text checks are a streamed byte search.
+* `written_output` and the round-trip check read through the same stream.
+
+**Tests.**
+
+* `tests/test_kml_stream.py`: byte-identical KMZs (plates and combined) and identical writer side effects compared with `document()` + `write_kmz`. Read-back results identical to the previous whole-text implementations, kept in the test as the reference, on real and crafted files (duplicates, missing lease, UNMAPPED, wrong colours, label codes, invalid and thin polygons, missing styles, styles after placemarks). Reader memory stays below 2 MB for a 6 MB `doc.kml`.
+* Cleanup: no temporary or partial files after cancellation, a placemark error or a failing archive write. A cancelled or failing run never moves `CURRENT.json` and leaves the last good output byte-identical, in single and tiled batched mode. A plate-level write error is isolated (🔴 plate failure, `complete: false`).
+* `tests/test_year_status.py`: see below. The suite passes (315 passed, 2 skipped).
+
+**Measurement.** Default configuration (`batched_mode="auto"`) with overlays. Every run was a fresh process with nothing else running, measured with `docs/benchmarks/profile_parts.py`.
+
+| Drawing | Deliverables | Check results | Peak before → after |
+|---|---|---|---|
+| Mitra | 25/25 identical | identical | 368 → 383 MB (noise; overlays and whole-drawing read set it) |
+| SHIVSHANKAR | 17/17 identical | identical | 322 → 304 MB |
+| 03-2020 | 25/25 identical | identical | 345 → 345 MB |
+| updated | 20/20 identical | identical | 807 → 747 MB |
+| 1.75 GB drawing | 19/19 identical | identical | **2,500 → 2,292 MB**, 2,026 → 2,057 s |
+
+Growth by component on the 1.75 GB drawing, baseline → after (largest single call):
+
+| Component | Baseline | After | Note |
+|---|---|---|---|
+| Base drawing (ezdxf load) | +973 MB | +974 MB | grouped batch: reference + 5 year plates; base subset 117 MB of source (texts and legend windows) |
+| Overlay pictures | +648 MB | +641 MB | matplotlib draws a whole plate; not changed here |
+| Round-trip check | +604 MB | **+157 MB** | still 620 s: reprojects every output vertex in Python |
+| KML writing (text + zip → stream) | +210 / +52 MB | **+75 MB** | the placemark tree itself (+81 MB) is built whole per plate |
+| validate_kmz | +174 MB | **+20 MB** | |
+| written_output | +151 MB | **+28 MB** | |
+| Combined KMZ build | +94 MB | +111 MB | sets the run's peak (2,292 MB) |
+| Tile reading (largest single tile) | +70 MB | +65 MB | the tile holding the 32.9 MB / 155,869-vertex POLYLINE |
+| Classification | +30 MB | +18 MB | |
+
+Still whole: the base drawing of a grouped batch, overlay pictures, each plate's placemark tree, the combined KMZ's matching, and a single huge entity inside its tile.
+
+**Year shapefiles say why they are absent.** `statuses.files.year_shapefiles` (manifest, both modes) and the report's area table give each `Working_YearN` a status:
+
+* `written`
+* `no_working_lines`: nothing on the year's plate is classified as that year's working. A year missing from the year-colour index is named.
+* `no_new_area`: the year's lines enclose no new area.
+* `plate_not_exported`
+* `not_produced_strict`
+
+On the 1.75 GB drawing, Year II is `no_working_lines`. No line on any plate is classified as year-II working, and the year-colour index read from the drawing is "I = ACI 5, III = ACI 200, IV = ACI 3, V = ACI 230", with no year II. Possible year-II linework on plate 5B is among its unresolved lines. This is a drawing / review question, not an export failure.
+
+**Open.**
+
+* A run whose only problem is a plate-level write error is still published as the current result, marked incomplete (`complete: false`, 🔴). Whether such a run should move `CURRENT.json` is a publication-policy decision, not changed here.
+* App smoke checks (beyond the automated `App`/`IBMDialog` tests) and an independent output review, including Google Earth and survey controls, remain before merging into `main`.
