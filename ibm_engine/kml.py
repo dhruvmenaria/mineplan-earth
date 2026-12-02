@@ -100,12 +100,10 @@ class KMLWriter:
                 ll = [pm["lonlat"]]
             else:
                 s, ll = self.coords(pm, [g[1]])
-            pm["_ll"] = ll
             self.stats["Point"] += 1
             return f"<Point><altitudeMode>clampToGround</altitudeMode><coordinates>{s}</coordinates></Point>", None
         if t == "LineString":
             s, ll = self.coords(pm, g[1])
-            pm["_ll"] = ll
             self.stats["LineString"] += 1
             return f"<LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>{s}</coordinates></LineString>", None
         if t == "MultiLine":
@@ -135,7 +133,6 @@ class KMLWriter:
                 hs, hl = self.coords(pm, h)
                 hll.append(hl)
                 inner += f"<innerBoundaryIs><LinearRing><coordinates>{hs}</coordinates></LinearRing></innerBoundaryIs>"
-            pm["_ll"] = ll
             self.stats["Polygon"] += 1
             area = ring_area_ha(ll) - sum(ring_area_ha(h) for h in hll)
             q = 10 ** -self.nd
@@ -185,7 +182,6 @@ class KMLWriter:
         rows = list(pm["desc"]) if not isinstance(pm["desc"], str) else [("Info", pm["desc"])]
         if area is not None:
             rows.append(("Area", f"{area:.4f} ha (geodesic, WGS 84)"))
-            pm["_area_ha"] = area
         sid = self.sid(pm["style"])
         self.stats["placemarks"] += 1
         return (f"<Placemark><name>{xesc(pm['name'])}</name><description><![CDATA[{desc_html(rows)}]]></description>"

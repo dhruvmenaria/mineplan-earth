@@ -1157,7 +1157,8 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     review = [i for i in issues if i["flag"] in ("🔴", "🟡")]
     statuses = {
         "files": {"complete": files_complete, "plates_requested": len(requested), "plates_exported": len(kmz),
-                  "not_exported": {k: v_["reason"][:200] for k, v_ in skipped.items()} | plate_failures, "omitted": omitted},
+                  "not_exported": {k: v_["reason"][:200] for k, v_ in skipped.items()} | plate_failures, "omitted": omitted,
+                  "year_shapefiles": dict(shp.get("year_status", {}))},
         "checks": {"passed": not failed, "failed": failed},
         "review": {"required": True, "items": len(review), "why": "Professional (QP) review is always required; the engine checks internal consistency only."},
         "submission": {"assessed": False, "note": "Suitability for submission is NOT assessed: the destination profile is a draft not verified against the portal."},

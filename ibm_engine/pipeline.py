@@ -337,7 +337,8 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
     if mode == "full":
         R["shp"] = build_shp(D, C, B, str(shp_dir), skip=set(R["plate_failures"]))
     elif mode == "lease_only":
-        R["shp"] = build_shp(D, C, B, str(shp_dir), skip=set(R["plate_failures"]) | {k for k, p in D.plates.items() if p["kind"] == "year"})
+        R["shp"] = build_shp(D, C, B, str(shp_dir), skip=set(R["plate_failures"]) | {k for k, p in D.plates.items() if p["kind"] == "year"},
+                             strict_years={k for k, p in D.plates.items() if p["kind"] == "year" and k not in R["plate_failures"]})
     else:
         R["shp"] = {"zips": {}, "areas": {}}
     log("Step 14 — two-way checks")
@@ -470,7 +471,8 @@ def job_statuses(D, R):
     review = [i["what"] for i in R["issues"] if i["flag"] in ("🔴", "🟡")]
     return {
         "files": {"complete": files_complete, "plates_requested": len(requested), "plates_exported": len(exported),
-                  "not_exported": {k: v["reason"][:200] for k, v in D.skipped.items()} | {k: v for k, v in R.get("plate_failures", {}).items()}},
+                  "not_exported": {k: v["reason"][:200] for k, v in D.skipped.items()} | {k: v for k, v in R.get("plate_failures", {}).items()},
+                  "year_shapefiles": dict(R.get("shp", {}).get("year_status", {}))},
         "checks": {"passed": not failed, "failed": failed},
         "review": {"required": True, "items": len(review),
                    "why": "Professional (QP) review is always required; the engine checks internal consistency only."},

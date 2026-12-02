@@ -80,8 +80,13 @@ def ll_poly(D, pk, poly):
                        for q in polygons_of(poly)])
 
 
-def build_shp(D, C, B, out, skip=frozenset()):
-    res = {"zips": {}, "areas": {}}
+def build_shp(D, C, B, out, skip=frozenset(), strict_years=frozenset()):
+    """strict_years: year plates whose shapefiles this run does not build on purpose (strict batches); other plates in
+    skip were not exported."""
+    # year_status: why each Working_YearN file exists or not — "written", "no_working_lines" (nothing on the year's
+    # plate is classified as that year's working), "no_new_area" (its lines enclose no new area), "plate_not_exported"
+    # — so a year without new working is never confused with a failed or missing export
+    res = {"zips": {}, "areas": {}, "year_status": {}}
     ref = D.reference
     m = D.mine
     lv = Polygon(D.ref_plate()["lease_ring"])
@@ -103,12 +108,36 @@ def build_shp(D, C, B, out, skip=frozenset()):
         res["zips"]["Lease_Pillars"] = write_shp_zip(out, "Lease_Pillars", shapefile.POINT,
             [("PILLAR", "C", 10), ("LAT_DD", "N", 14, 8), ("LON_DD", "N", 14, 8), ("LAT_DMS", "C", 20), ("LON_DMS", "C", 20),
              ("UTM_E", "N", 14, 3), ("UTM_N", "N", 14, 3), ("DXF_LETTER", "C", 5)], recs)
+    for pk in sorted([k for k, p in D.plates.items() if p["kind"] == "year" and p.get("year") and k in skip], key=lambda k: D.plates[k]["year"]):
+        p = D.plates[pk]
+        res["year_status"][f"Working_Year{p['year']}"] = (
+            {"status": "not_produced_strict", "plate": p["plate_no"] or pk,
+             "detail": "not produced: strict batches (--strict-batches) leave out the year shapefiles"} if pk in strict_years else
+            {"status": "plate_not_exported", "plate": p["plate_no"] or pk,
+             "detail": f"plate {p['plate_no'] or pk} was not exported (see the plate failures)"})
     years = sorted([k for k, p in D.plates.items() if p["kind"] == "year" and p.get("year") and k not in skip], key=lambda k: D.plates[k]["year"])
     for pk in years:
         p = D.plates[pk]
         y = p["year"]
         w = B.working_polygons(pk).get(y)
+        info = B.derived[pk].get("working_info", {}).get(y)
+        pno = p["plate_no"] or pk
+        if w is None or w.is_empty:
+            if info is None:
+                yc = dict(getattr(D, "year_colours", {}) or {})
+                idx = ", ".join(f"{ROMAN[v]} = ACI {k}" for k, v in sorted(yc.items(), key=lambda kv: kv[1]))
+                res["year_status"][f"Working_Year{y}"] = {
+                    "status": "no_working_lines", "plate": pno,
+                    "detail": f"no line on plate {pno} is classified as year {ROMAN[y]} working — no Working_Year{y} file"
+                              + ("" if y in yc.values() else f"; the year-wise colour index has no colour for year {ROMAN[y]} "
+                                                             f"({idx or 'no index'}): check the index and the year {ROMAN[y]} lines")}
+            else:
+                res["year_status"][f"Working_Year{y}"] = {
+                    "status": "no_new_area", "plate": pno,
+                    "detail": f"year {ROMAN[y]} working lines on plate {pno} ({len(info['handles'])}) enclose no new area "
+                              f"({info['faces']} enclosed face(s)) — no Working_Year{y} file"}
         if w is not None and not w.is_empty:
+            res["year_status"][f"Working_Year{y}"] = {"status": "written", "plate": pno, "detail": ""}
             a = poly_area_ha(ll_poly(D, pk, w))
             hs = B.derived[pk]["working_info"][y]["handles"]
             res["zips"][f"Working_Year{y}"] = write_shp_zip(out, f"Working_Year{y}", shapefile.POLYGON,

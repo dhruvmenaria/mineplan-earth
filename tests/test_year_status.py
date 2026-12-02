@@ -1,0 +1,83 @@
+"""Why each Working_YearN shapefile exists or not, kept distinct: written / no working lines classified for that year /
+working lines that enclose no new area / plate not exported / not produced in strict batches. A year without new
+working must never read like a failed or missing export (the 1.75 GB drawing has no Working_Year2: nothing on plate
+5B is classified as year-II working)."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import sys
+from pathlib import Path
+
+import ezdxf
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import ibm_synth as SYN  # noqa: E402
+from ibm_engine.params import DEFAULT  # noqa: E402
+from ibm_engine.pipeline import run  # noqa: E402
+
+PLATES = ("SURFACE PLAN", "PROPOSED FIRST YEAR WORKING PLAN", "PROPOSED SECOND YEAR WORKING PLAN")
+
+
+def _year2_ring(doc):
+    """The year-II working ring on the second-year plate (third plate, x offset 1800)."""
+    out = []
+    for e in doc.modelspace().query("LWPOLYLINE"):
+        if e.dxf.get("color") == SYN.YEAR_ACI[2]:
+            xs = [p[0] for p in e.get_points("xy")]
+            if all(1800 <= x <= 2700 for x in xs) and e.closed:
+                out.append(e)
+    assert len(out) == 1, len(out)
+    return out[0]
+
+
+def _run(tmp_path, dxf, **kw):
+    R = run(dxf, tmp_path / "out", params=dataclasses.replace(DEFAULT, **kw), log=lambda s: None, overlays=False)
+    man = json.loads((Path(R["out"]) / "run_manifest.json").read_text(encoding="utf-8"))
+    qa = (Path(R["out"]) / "QA_REPORT.md").read_text(encoding="utf-8")
+    return R, man, qa
+
+
+def test_years_written(tmp_path):
+    dxf = SYN.make_plan(str(tmp_path / "a.dxf"), plates=PLATES)
+    R, man, qa = _run(tmp_path, dxf, batched_mode="single")
+    ys = man["statuses"]["files"]["year_shapefiles"]
+    assert ys["Working_Year1"]["status"] == "written" and ys["Working_Year2"]["status"] == "written"
+    assert {"Working_Year1", "Working_Year2"} <= set(R["shp"]["zips"])
+
+
+def test_no_working_lines_is_not_a_failure(tmp_path):
+    dxf = SYN.make_plan(str(tmp_path / "b.dxf"), plates=PLATES)
+    doc = ezdxf.readfile(dxf)
+    doc.modelspace().delete_entity(_year2_ring(doc))
+    doc.saveas(dxf)
+    R, man, qa = _run(tmp_path, dxf, batched_mode="single")
+    y2 = man["statuses"]["files"]["year_shapefiles"]["Working_Year2"]
+    assert y2["status"] == "no_working_lines" and "no line on plate" in y2["detail"]
+    assert "Working_Year2" not in R["shp"]["zips"]
+    assert not man["plate_export_failures"] and not man["plates_not_converted"]
+    assert y2["detail"] in qa                                         # the area table says why, not just "—"
+
+
+def test_no_new_area_is_distinct(tmp_path):
+    dxf = SYN.make_plan(str(tmp_path / "c.dxf"), plates=PLATES)
+    doc = ezdxf.readfile(dxf)
+    msp = doc.modelspace()
+    msp.delete_entity(_year2_ring(doc))
+    # an open year-II line inside the year-I footprint: classified as year-II working, encloses nothing new
+    msp.add_lwpolyline([(1800 + 130, 130), (1800 + 150, 150), (1800 + 170, 160)], close=False, dxfattribs={"color": SYN.YEAR_ACI[2]})
+    doc.saveas(dxf)
+    R, man, qa = _run(tmp_path, dxf, batched_mode="single")
+    y2 = man["statuses"]["files"]["year_shapefiles"]["Working_Year2"]
+    assert y2["status"] == "no_new_area" and "enclose no new area" in y2["detail"], y2
+    assert "Working_Year2" not in R["shp"]["zips"] and not man["plate_export_failures"]
+    assert y2["detail"] in qa
+
+
+def test_strict_batches_never_call_a_skipped_year_a_failed_export(tmp_path):
+    dxf = SYN.make_plan(str(tmp_path / "d.dxf"), plates=PLATES)
+    R, man, qa = _run(tmp_path, dxf, batched_mode="batched", batch_mb=0.05, batched_combined=False)
+    files = man["statuses"]["files"]
+    assert files["omitted"] and "strict batches" in files["omitted"][0]
+    assert not any(v["status"] == "plate_not_exported" for v in files["year_shapefiles"].values())

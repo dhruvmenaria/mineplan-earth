@@ -551,7 +551,9 @@ def build_report(D, C, B, R, out_md):
         y = D.plates[pk]["year"]
         a = R["shp"]["areas"].get(f"Working_Year{y}")
         i = B.derived[pk].get("working_info", {}).get(y, {})
-        rows.append((f'Working year {ROMAN[y]} (plate {plate_no(D, pk)}) [DERIVED]', f"{a:.4f}" if a else "—", i.get("method", "")))
+        ys = R["shp"].get("year_status", {}).get(f"Working_Year{y}", {})
+        why = i.get("method", "") if ys.get("status") in (None, "written") else ys["detail"]
+        rows.append((f'Working year {ROMAN[y]} (plate {plate_no(D, pk)}) [DERIVED]', f"{a:.4f}" if a else "—", why))
     for pk in years:
         y = D.plates[pk]["year"]
         a = R["shp"]["areas"].get(f"Dump_Year{y}")
