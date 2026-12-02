@@ -1000,8 +1000,8 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
 
 # ------------------------------------------------------------------ 5. merge
 def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages, overlays, provenance):
-    from .report import (STATUS_NOTE, TRACE_HEADER, coordinate_section, lease_section, ledger_rows, md_table, verdict,
-                         verdict_text, write_trace_csv)
+    from .report import (STATUS_NOTE, TRACE_HEADER, YEAR_STATUS_LABEL, coordinate_section, issue_order, lease_section,
+                         ledger_rows, md_table, verdict, verdict_text, write_trace_csv)
     from .checks import output_hashes
     from .params import describe_large
     out = Path(out)
@@ -1191,11 +1191,7 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     # items, and a year whose working was not recognised must stay visible as a review item, never read as "no working")
     ys_all, areas = dict(shp.get("year_status", {})), shp.get("areas", {})
     ys_review = [n for n, ys in sorted(ys_all.items()) if ys.get("review")]
-    year_lab = {"written": "written",
-                "no_recognised_working": "NOT PRODUCED — year working not recognised: review required",
-                "no_new_area": "NOT PRODUCED — recognised lines enclose no new area: review required",
-                "plate_not_exported": "NOT PRODUCED — its plate was not exported",
-                "not_produced_strict": "not produced (strict batches)"}
+    year_lab = YEAR_STATUS_LABEL
     year_md = ("\n## Year shapefiles (Working_YearN)\n\nA missing year file is explained here. A review state is not evidence that "
                "the year has no working, and it is not a failed export.\n\n"
                + md_table(["File", "Plate", "Status", "Area ha [DERIVED]", "Why"],
@@ -1211,7 +1207,7 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
           "## QP action list (only 🟡 / 🔴 items)\n",
           md_table(["Flag", "Type", "Item", "Where", "What to check"],
                    [(i["flag"], i.get("kind", ""), i["what"], i["where"], i["detail"][:300])
-                    for i in sorted(issues, key=lambda i: (i["flag"] != "🔴", "Working_Year" not in i["where"]))[:200]])
+                    for i in sorted(issues, key=issue_order)[:200]])
           + (f"\nFirst 200 of {len(issues)} items (🔴 first). Every item is in its batch report (`batches/batchN/QA_REPORT.md`) "
              "and in `DWG_CORRECTIONS.md`.\n" if len(issues) > 200 else "")
           if issues else "Nothing to check.\n",

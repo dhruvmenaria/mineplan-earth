@@ -305,6 +305,7 @@ class IBMDialog(tk.Toplevel):
                                    "Padhein: " + ", ".join(notes)) from exc
             return {"verdict": R["verdict"], "out": R["out"], "plates": len(R["kmz"]), "combined": bool(R.get("combined")),
                     "issues": R["issues"], "seconds": R["seconds"], "zips": sorted(R["shp"]["zips"]),
+                    "years": dict(R["shp"].get("year_status", {})),
                     "published": R.get("published", True), "tool_failures": R.get("tool_failures") or {}}
 
         state = {"done": False}
@@ -323,7 +324,16 @@ class IBMDialog(tk.Toplevel):
                 L = ["⚠ INCOMPLETE — NOT published as the current result (CURRENT.json unchanged). Output generation failed for: "
                      + "; ".join(f"{k}: {v}"[:160] for k, v in res["tool_failures"].items()),
                      f'Partial files kept for inspection only: {res["out"]} (see INCOMPLETE.md). Do not upload them.', ""] + L
-            L += [f'  {i["flag"]} {i["what"]} — {i["where"]}: {i["detail"][:140]}' for i in sorted(res["issues"], key=lambda i: i["flag"] != "🔴")[:30]]
+            from ibm_engine.report import YEAR_STATUS_LABEL, issue_order
+            missing = [(n, ys) for n, ys in sorted(res.get("years", {}).items()) if ys.get("status") != "written"]
+            if missing:                          # say why a year file is absent here too: the issue list below is cut at 30
+                L += ["Year shapefiles not produced (see QA_REPORT.md; a review state is not evidence of no working):"]
+                L += [f'  {"🟡" if ys.get("review") else "·"} {n} (plate {ys.get("plate") or "—"}): '
+                      f'{YEAR_STATUS_LABEL.get(ys["status"], ys["status"])}' for n, ys in missing]
+                L.append("")
+            L += [f'  {i["flag"]} {i["what"]} — {i["where"]}: {i["detail"][:140]}' for i in sorted(res["issues"], key=issue_order)[:30]]
+            if len(res["issues"]) > 30:
+                L.append(f'  … first 30 of {len(res["issues"])} items (🔴 first); the full list is in DWG_CORRECTIONS.md.')
             if self._alive():                    # the window may have been closed while the run went on
                 self.open_btn.configure(state="normal")
                 self.sig_btn.configure(state="normal")

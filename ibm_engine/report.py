@@ -362,6 +362,20 @@ def verdict_text(v, issues):
 STATUS_NOTE = ("The verdict covers the engine's own checks only. It is not an accuracy score and not an approval: "
                "professional (QP) review is always required, and suitability for submission is not assessed (see 'Job status').")
 
+# why a Working_YearN shapefile exists or not (shp.year_status), worded the same in the reports and the app; a review state
+# is never evidence that the year has no working, and never a failed export
+YEAR_STATUS_LABEL = {"written": "written",
+                     "no_recognised_working": "NOT PRODUCED — year working not recognised: review required",
+                     "no_new_area": "NOT PRODUCED — recognised lines enclose no new area: review required",
+                     "plate_not_exported": "NOT PRODUCED — its plate was not exported",
+                     "not_produced_strict": "not produced (strict batches)"}
+
+
+def issue_order(i):
+    """Sort key for capped issue lists: 🔴 first, then year-working review items, so a cap cannot hide why a year file is
+    missing."""
+    return i["flag"] != "🔴", "Working_Year" not in i.get("where", "")
+
 
 # ------------------------------------------------------------------ DWG corrections (drafter list)
 KIND_LABEL = {"source": "DWG / source", "output": "tool / output", "review": "QP review"}

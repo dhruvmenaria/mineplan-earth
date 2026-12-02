@@ -119,7 +119,11 @@ def app(_app_instance, monkeypatch):
     monkeypatch.setattr(ibm_dialog.messagebox, "showerror", lambda *x, **k: errors.append(x))
     _app_instance._test_errors = errors
     assert not _app_instance.busy
-    return _app_instance
+    yield _app_instance
+    # free closed windows' Tk variables here, on the main thread: left to the cycle collector they can be freed in a later
+    # test's worker thread, where Tk refuses the call because these tests pump update() instead of running mainloop()
+    import gc
+    gc.collect()
 
 
 def _dialog(app, dxf, out):
@@ -242,6 +246,34 @@ def test_closing_the_ibm_window_during_a_run_keeps_the_app_working(app, plan, tm
     _pump(app, timeout=30)
     _settle(app, 0.3)
     assert seen == [42]
+
+
+def test_ibm_window_says_why_a_year_file_is_missing(app, tmp_path):
+    """The window lists only the first 30 issues (🔴 first), which on a big drawing cut the Year II review item. A year
+    shapefile that was not produced is now named on its own line as a review item, not as absent working or a failure."""
+    import ezdxf
+    from test_year_status import PLATES, _year2_ring
+    dxf = SYN.make_plan(str(tmp_path / "y.dxf"), plates=PLATES)
+    doc = ezdxf.readfile(dxf)
+    doc.modelspace().delete_entity(_year2_ring(doc))
+    doc.saveas(dxf)
+    d = _dialog(app, dxf, tmp_path / "y_out")
+    try:
+        d._convert()
+        _pump(app)
+        _settle(app, 0.3)
+        assert not app._test_errors, app._test_errors
+        shown = d.text.get("1.0", "end")
+        assert "Year shapefiles not produced" in shown and "not evidence of no working" in shown
+        line = next(ln.strip() for ln in shown.splitlines() if ln.strip().startswith("🟡 Working_Year2"))
+        assert "year working not recognised: review required" in line, line
+        issues = [ln.strip() for ln in shown.splitlines() if ln.startswith("  🔴") or ln.startswith("  🟡 ") and "—" in ln
+                  and not ln.strip().startswith("🟡 Working_Year")]
+        first_yellow = next(ln for ln in issues if ln.startswith("🟡"))
+        assert first_yellow.startswith("🟡 Year working not recognised"), first_yellow   # right after the 🔴 items
+        assert "no mining activity" not in shown
+    finally:
+        d.destroy()
 
 
 def test_ibm_window_is_reused_and_its_options_fit(app):
