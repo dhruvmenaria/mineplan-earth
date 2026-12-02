@@ -88,3 +88,44 @@ Attempt 4 results:
 * Compared with attempt 3, only the Surface Plan KMZ changed (34CE73F is now drawn); the other 10 KMZs are byte-identical.
 
 Not established: the georeferenced position has not been checked against an independent survey; Google Earth inspection has not been done; no approved reference output exists for this drawing. The run is complete and internally consistent, not survey-validated.
+
+## Update — review follow-up of 2 December 2026 (`8bf5011`, `aa14ffd`)
+
+The independent review of `344d086` (inspection folder `claude_followup_20261202`) confirmed the bounds fixes and the saved 1.75 GB outputs. It preserved that run under `preserved_big_run/` and reported two defects. Both are now fixed, and the low-memory path is usable from the CLI and the app.
+
+**Plate-store cleanup on failure and cancellation.** `pass_b` now owns the classifier and its stores from tile extraction to the end of checks (`try/finally`). Single-pass `analyse()` closes them if classification raises. `Classifier.close()` is idempotent and returns files it could not remove. A `batch_work` folder that is still locked is recorded in `job.json` / `RUN_FAILED.md`. `tests/test_store_cleanup.py` covers cancellation and errors during tile loading, classification, checks and writing, the real cancel callback, `analyse()` and a locked file; 8 cases fail on `344d086`.
+
+**Certificate text is not a plate title.** Title-block wording (`plate_title_exclude_re`: certificate, QP, PREPARED/CHECKED BY …) never names a plate. A frame "titled" only by such wording is a *sheet without a plan title*. It is listed in the report (🟡 review item), in the plate table and in `run_manifest.json` (`non_plan_sheets`), its entities are recorded as sheet content, and it is not a requested plate. A real plan plate that cannot be matched still fails 🔴 (fixture `bad_plate`). On the 1.75 GB drawing, 4B is "SURFACE GEOLOGICAL SECTION OF BHAREWA…", a cross-sections sheet with no plan view.
+
+A first version of this fix (`8bf5011`) broke border detection: the outer border around 4A and 4B was recognised only because it held two titled sheets. Without 4B it became 4A's frame. `aa14ffd` counts every sheet-like rectangle for borders again. 4A has its own frame, and 4B is listed. Both layouts are fixtures in `tests/test_plate_titles.py`.
+
+**Low-memory path in the CLI and app.** `tile_extraction` is on by default for batched mode, and `params.effective()` switches the plate store on with it. Opt-outs: `ibm-export` / `ibm-large-probe --no-tiles` (and `--tile-mb`), and new app options (mode, low-memory tiled reading, strict batches). Effective settings appear in the log, in the batched QA report ("Memory settings") and in `run_manifest.json`. Strict batches with year plates now report the file set **incomplete**, with the omitted combined KMZ / year shapefiles named (`statuses.files.omitted`). `tests/test_entry_points.py` runs `cli.py` as a subprocess (default, `--no-tiles`, `--strict-batches`, probe up to pass A), combined grouping with overlays, and the real `App`/`IBMDialog` converting and cancelling during tile reading.
+
+Validation: the suite passes, 292 passed and 2 skipped. Mitra, SHIVSHANKAR, 03-2020 and updated are byte-identical to the v5.2 hashes in single, default batched and `--no-tiles` runs.
+
+### 1.75 GB drawing in the default configuration (non-strict, overlays on, tiles): not yet within 4 GB
+
+The grouped first batch holds the reference and the five year plates (911 MB of source).
+
+* **Run 1:** used the wrong 4A frame (the regression above), so its outputs are not valid. It completed in 2,560 s with peak 3,862 MB, and produced a complete package: 11 plates, the combined KMZ, the year Working shapefiles and 13 overlays.
+* **Run 2:** on the fixed code (concurrently with the test suite). Stopped by the 4 GB guard after 1,080 s, in the two-way checks of that grouped batch.
+
+Batch 1 profile from run 2:
+
+| Step | Working set |
+|---|---|
+| Reading 56 tiles | 1.33 GB |
+| Classifying 6 plates | rises to 2.24 GB (about 150–300 MB per plate) |
+| Writing 6 KMZs with overlays | 3.94 GB |
+| Combined KMZ, then checks | above 4.0 GB |
+
+The strict configuration (one plate per batch, overlays off) completed earlier at 1.9 GB.
+
+Next memory work, from this profile:
+
+1. Keep only one plate's placemark tree at a time; the checks need only a compact handle-to-folder index.
+2. One geometry-cache budget shared by all plate stores (64 MB each today, counted in WKB bytes), trimmed after each plate's classification.
+3. Stream the KML text and the two-way checks.
+4. Draw overlays from decimated geometry.
+
+Until this is done, a non-strict run of this drawing needs about 4 GB of working set. `--strict-batches` completes at 1.9 GB but omits the combined KMZ and the year shapefiles, and says so.
