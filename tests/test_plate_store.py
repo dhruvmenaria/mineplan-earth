@@ -138,3 +138,31 @@ def test_store_is_new_and_frozen(tmp_path):
     S.close()
     with pytest.raises(FileExistsError):
         PlateStore(p)
+
+
+def test_shared_cache_bounds_all_stores(tmp_path):
+    """A batch's plates share one geometry budget (estimated memory, not serialised bytes); closing a store
+    releases its entries."""
+    from ibm_engine.plate_store import COST, GeometryCache
+    rnd = random.Random(3)
+    cache = GeometryCache(64 * 1024)
+    stores = []
+    for k in range(3):
+        S = PlateStore(tmp_path / f"p{k}.sqlite", cache=cache)
+        for rec, g, geoms in _random_items(rnd, 150):
+            S.add_item(dict(rec), g, geoms)
+        S.freeze()
+        stores.append(S)
+    for S in stores:
+        for seq in range(len(S.items)):
+            S.shape(seq)
+            S.geoms(seq)
+            assert cache.cached <= cache.max_bytes
+    assert cache.peak <= cache.max_bytes and sum(S.stats["evictions"] for S in stores) > 0
+    assert COST["geoms"] > COST["shape"] >= 1
+    before = cache.cached
+    stores[2].close()
+    assert cache.cached < before and not any(k[0] == stores[2]._uid for k in cache._d)
+    for S in stores[:2]:
+        S.close()
+    assert cache.cached == 0

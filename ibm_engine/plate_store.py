@@ -33,9 +33,49 @@ from .util import hkey
 
 INF = float("inf")
 
+# In-memory size per serialised byte, for the cache budget: a WKB geometry becomes a GEOS object of about twice its
+# size; a pickled list of coordinate tuples becomes Python lists / tuples / floats of about six times its size.
+COST = {"shape": 2, "hpoly": 2, "geoms": 6}
+
+
+class GeometryCache:
+    """One LRU of loaded geometry, bounded by an estimate of its memory, shared by every plate store that uses it (a
+    batch holds several plates: separate per-store budgets added up)."""
+
+    def __init__(self, max_bytes):
+        self.max_bytes = max_bytes
+        self._d = collections.OrderedDict()     # (store uid, kind, seq) -> (object, cost)
+        self.cached = 0
+        self.peak = 0
+
+    def get(self, key):
+        hit = self._d.get(key)
+        if hit is None:
+            return None
+        self._d.move_to_end(key)
+        return hit
+
+    def put(self, key, obj, cost, stats):
+        if cost > self.max_bytes:
+            return
+        self._d[key] = (obj, cost)
+        self.cached += cost
+        while self.cached > self.max_bytes:
+            _, (_, m) = self._d.popitem(last=False)
+            self.cached -= m
+            stats["evictions"] += 1
+        self.peak = max(self.peak, self.cached)
+
+    def drop(self, uid):
+        for k in [k for k in self._d if k[0] == uid]:
+            self.cached -= self._d.pop(k)[1]
+
+
+_UID = [0]
+
 
 class PlateStore:
-    def __init__(self, path, cache_bytes=64 * 2 ** 20):
+    def __init__(self, path, cache_bytes=64 * 2 ** 20, cache=None):
         self.path = str(path)
         if os.path.exists(self.path):
             raise FileExistsError(f"plate store already exists: {self.path}")
@@ -49,9 +89,9 @@ class PlateStore:
         self._texts = []
         self._ins_of_seq = None    # seq -> insertion id (geometry row)
         self.frozen = False
-        self.cache_bytes = cache_bytes
-        self._cache = collections.OrderedDict()   # (kind, seq) -> (object, nbytes)
-        self._cached = 0
+        self.cache = cache if cache is not None else GeometryCache(cache_bytes)
+        _UID[0] += 1
+        self._uid = _UID[0]
         self.stats = collections.Counter()
 
     # ------------------------------------------------------------------ building
@@ -111,8 +151,7 @@ class PlateStore:
         if self.db is not None:
             self.db.close()
         self.db = None
-        self._cache.clear()
-        self._cached = 0
+        self.cache.drop(self._uid)
 
     # ------------------------------------------------------------------ records
     @property
@@ -125,10 +164,9 @@ class PlateStore:
 
     # ------------------------------------------------------------------ geometry on demand
     def _load(self, kind, seq):
-        key = (kind, seq)
-        hit = self._cache.get(key)
+        key = (self._uid, kind, seq)
+        hit = self.cache.get(key)
         if hit is not None:
-            self._cache.move_to_end(key)
             self.stats["cache_hits"] += 1
             return hit[0]
         self.stats["loads"] += 1
@@ -140,15 +178,8 @@ class PlateStore:
             obj = pickle.loads(blob)
         else:
             obj = wkb.loads(blob)
-        n = len(blob) if blob is not None else 0
-        if n <= self.cache_bytes:
-            self._cache[key] = (obj, n)
-            self._cached += n
-            while self._cached > self.cache_bytes:
-                _, (_, m) = self._cache.popitem(last=False)
-                self._cached -= m
-                self.stats["evictions"] += 1
-        self.stats["peak_cached_bytes"] = max(self.stats["peak_cached_bytes"], self._cached)
+        self.cache.put(key, obj, (len(blob) if blob is not None else 0) * COST[kind], self.stats)
+        self.stats["peak_cached_bytes"] = max(self.stats["peak_cached_bytes"], self.cache.peak)
         return obj
 
     def shape(self, seq):

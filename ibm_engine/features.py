@@ -43,6 +43,13 @@ def walk(f, path=()):
         yield from walk(c, p)
 
 
+def placemark_index(tree):
+    """What the checks and the traceability need from a written plate tree: (source handle, folder path) of every
+    source placemark (derived ones excluded), in tree order. Kept instead of the tree, which holds the plate's whole
+    geometry, so a batch of several plates does not keep every plate's geometry until its checks."""
+    return [(h, " / ".join(path[1:])) for path, pm in walk(tree) if not pm.get("derived") for h in pm.get("handles", [])]
+
+
 class Builder:
     def __init__(self, drawing, classifier, params=DEFAULT):
         self.D = drawing

@@ -162,6 +162,25 @@ def entity_geoms(e, params=DEFAULT, u=1.0, area_rel=None):
     return []
 
 
+class BoundedCache:
+    """Least-recently-used cache of at most n values, rebuilt by make() on a miss. Used where a whole plate's derived
+    geometry used to be kept: rebuilding is deterministic, so callers get the same values with bounded memory."""
+
+    def __init__(self, n):
+        import collections
+        self.n = n
+        self._d = collections.OrderedDict()
+
+    def get(self, key, make):
+        if key in self._d:
+            self._d.move_to_end(key)
+            return self._d[key]
+        v = self._d[key] = make()
+        if len(self._d) > self.n:
+            self._d.popitem(last=False)
+        return v
+
+
 def safe_union(geoms):
     geoms = [g for g in geoms if g is not None and not g.is_empty]
     if not geoms:

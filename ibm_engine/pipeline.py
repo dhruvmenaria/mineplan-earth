@@ -24,7 +24,7 @@ from . import ENGINE_VERSION
 from .checks import area_check, conservation, output_hashes, pillar_check, profile_checks, projection_check, roundtrip, written_output
 from .classify import Classifier
 from .combined import _to_ref, build_combined
-from .features import Builder
+from .features import Builder, placemark_index
 from .kml import KMLWriter, overlay_png, validate_kmz, write_kmz
 from .params import DEFAULT, Params
 from .report import build_report, collect_issues, verdict, write_decisions_json, write_dwg_corrections, write_traceability
@@ -272,6 +272,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
         D.check_cancel()
         step["name"] = f'writing the KMZ of plate {p["plate_no"] or pk}'
         d = out / safe_name(p["title"])
+        tree = kml = geoms = W = None                  # the previous plate's output is released before this one is built
         try:
             tree = B.plate_tree(pk)
             W = KMLWriter(D, params)
@@ -284,7 +285,8 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
             if overlays:
                 overlay_png(D, C.items[pk], pk, geoms, d / f"{mine}_{safe_name(p['title'])}_overlay.png",
                             f'{p["title"]} (plate {p["plate_no"]})', review_marks(C, pk))
-            R["kmz"][pk] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "tree": tree,
+            # the tree holds the plate's whole geometry: keep only its placemark index once the KMZ is written and checked
+            R["kmz"][pk] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "placemarks": placemark_index(tree),
                             "source_invalid": list(W.source_invalid)}
         except Exception as exc:                      # isolate one plate; reported 🔴 (tool), never silent
             if d.exists():
@@ -292,6 +294,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
             R["plate_failures"][pk] = f"{type(exc).__name__}: {exc}"
             log(f'  plate {p["plate_no"] or pk} FAILED: {type(exc).__name__}: {exc}')
             D.decide(25, pk, f"KMZ of this plate could not be written: {type(exc).__name__}: {exc}", "🔴")
+    tree = kml = geoms = W = None
     step["name"] = "building the combined all-year KMZ"
     try:
         if batch is not None and not batch.get("combined"):
@@ -323,7 +326,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
             last = cinfo["years"][-1]
             overlay_png(D, C.items[last], last, geoms, d / f"{mine}_PROPOSED_ALL_YEAR_COMBINED_overlay.png",
                         f'PROPOSED ALL YEAR COMBINED (grey = DXF of plate {D.plates[last]["plate_no"]})')
-        R["combined"] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "info": cinfo, "tree": comb,
+        R["combined"] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "info": cinfo,
                          "source_invalid": list(W.source_invalid)}
     log("Step 13 — shapefiles")
     step["name"] = "writing the shapefiles"
@@ -399,8 +402,8 @@ def _extra_areas(D, C, B, R):
 
 def finalize(D, C, B, R, out, params, overlays=True):
     R["extra_areas"] = _extra_areas(D, C, B, R)
-    trees = {pk: k["tree"] for pk, k in R["kmz"].items()}
-    R["checks8"] = {"conservation": conservation(D, C, trees, failed=set(R.get("plate_failures", {}))),
+    index = {pk: k["placemarks"] for pk, k in R["kmz"].items()}
+    R["checks8"] = {"conservation": conservation(D, C, index, failed=set(R.get("plate_failures", {}))),
                     "roundtrip": {pk: roundtrip(D, C, k["path"], pk, params) for pk, k in R["kmz"].items()},
                     "projection": projection_check(D), "area": area_check(D), "pillars": pillar_check(D)}
     R["written"] = {pk: written_output(D, k["path"], pk) for pk, k in R["kmz"].items()}

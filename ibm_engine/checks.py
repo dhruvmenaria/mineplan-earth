@@ -24,9 +24,8 @@ from pyproj import Proj
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
-from .features import walk
 from .kml import kml_geoms, parse_coords, read_kmz
-from .util import entity_geoms, hatch_polygon, polygons_of, ring_area_ha
+from .util import BoundedCache, entity_geoms, hatch_polygon, polygons_of, ring_area_ha
 
 
 # ------------------------------------------------------------------ conservation
@@ -34,7 +33,7 @@ NOT_DRAWN = {"PILLARPT": "carried by the pillar placemark", "EXCLUDED": "exclude
              "UNSUPPORTED": "listed as unsupported (tool limitation)", "EXTRACTION_ERROR": "listed as a read error (tool problem)"}
 
 
-def conservation(D, C, trees, failed=frozenset()):
+def conservation(D, C, index, failed=frozenset()):
     """Guide 8.3: entities read = map (resolved / excluded / unsupported / unresolved) + sheet + excluded + outside,
     every handle exactly once; every map entity reaches its plate KMZ or is listed with a reason."""
     model = [e.dxf.handle for e in D.entities]
@@ -42,14 +41,11 @@ def conservation(D, C, trees, failed=frozenset()):
     out = {"_ledger": {"entities": len(model), "ledger": len(D.ledger), "ok": ledger_ok,
                        "dispositions": dict(collections.Counter(v["disposition"] for v in D.ledger.values()))}}
     for pk, p in D.plates.items():
-        if pk in failed or pk not in trees:               # reported as a plate export failure instead
+        if pk in failed or pk not in index:               # reported as a plate export failure instead
             continue
         in_kmz = collections.defaultdict(set)              # handle -> folder paths (source placemarks only)
-        for path, pm in walk(trees[pk]):
-            if pm.get("derived"):
-                continue
-            for h in pm.get("handles", []):
-                in_kmz[h].add(" / ".join(path[1:]))
+        for h, folder in index[pk]:                        # features.placemark_index of the written tree
+            in_kmz[h].add(folder)
         map_h = [h for h, v in D.ledger.items() if v["plate"] == pk and v["disposition"] == "map"]
         items = {it["h"]: it for it in C.items[pk]}
         labs = {l["h"]: l for l in C.labels[pk]}
@@ -114,8 +110,24 @@ def roundtrip(D, C, kmz_path, pk, params):
     _, geoms = kml_geoms(txt)
     items = {it["h"]: it for it in C.items[pk]}
     fine = _fine_extractor(D, params)
-    cache = {}
-    keys = {}
+    # reference geometry per source entity, rebuilt on a miss (deterministic): bounded instead of the whole plate
+    cache = BoundedCache(512)
+    keys = BoundedCache(1024)
+
+    def reference(it):
+        # tiled extraction keeps no source entity: its fine geometry was read in the tile and stored
+        gi = fine.geometry(it["e"]) if it.get("e") is not None else it["fine"]
+        g = gi["geoms"]
+        lines = [LineString(x) for k, x in g if k in ("line", "ring") and len(x) >= 2]
+        polys = [Polygon(x) for k, x in g if k == "ring" and len(x) >= 4]
+        for k, x in g:
+            if k == "hatch":
+                hp = hatch_polygon(x["rings"])
+                if hp is not None:
+                    polys += polygons_of(hp)
+        polys += [Polygon(c["pts"], c.get("holes") or []) for c in gi["children"] if c["kind"] == "poly" and len(c["pts"]) >= 4]
+        pts = [Point(x[0]) for k, x in g if k == "point"]
+        return lines, polys, pts
     worst, n, fails = 0.0, 0, []
     area_worst = 0.0
     bounded = 0.0          # worst relative area change that is within the perimeter × displacement bound
@@ -126,21 +138,7 @@ def roundtrip(D, C, kmz_path, pk, params):
         if not m or m.group(1) not in items:
             continue
         it = items[m.group(1)]
-        if it["h"] not in cache:
-            # tiled extraction keeps no source entity: its fine geometry was read in the tile and stored
-            gi = fine.geometry(it["e"]) if it.get("e") is not None else it["fine"]
-            g = gi["geoms"]
-            lines = [LineString(x) for k, x in g if k in ("line", "ring") and len(x) >= 2]
-            polys = [Polygon(x) for k, x in g if k == "ring" and len(x) >= 4]
-            for k, x in g:
-                if k == "hatch":
-                    hp = hatch_polygon(x["rings"])
-                    if hp is not None:
-                        polys += polygons_of(hp)
-            polys += [Polygon(c["pts"], c.get("holes") or []) for c in gi["children"] if c["kind"] == "poly" and len(c["pts"]) >= 4]
-            pts = [Point(x[0]) for k, x in g if k == "point"]
-            cache[it["h"]] = (lines, polys, pts)
-        ref_lines, ref_polys, ref_pts = cache[it["h"]]
+        ref_lines, ref_polys, ref_pts = cache.get(it["h"], lambda: reference(it))
         back = [[D.from_utm(pk, D.to_utm.transform(lon, lat)) for lon, lat in parse_coords(r)] for r in rings]
         n += 1
         if tag == "Point" and it["t"] == "INSERT" and it.get("symbol"):
@@ -161,10 +159,9 @@ def roundtrip(D, C, kmz_path, pk, params):
             # parts of the key are computed once per source entity (an entity can give thousands of pieces); the
             # same shapely / float operations in the same order, so the ranking is unchanged.
             if ref_lines:
-                lk = keys.get(("l", it["h"]))
-                if lk is None:
-                    lk = keys[("l", it["h"])] = (np.array([Point(l.coords[0]) for l in ref_lines], dtype=object),
-                                                 np.array([Point(l.coords[-1]) for l in ref_lines], dtype=object), [l.length for l in ref_lines])
+                lk = keys.get(("l", it["h"]), lambda: (np.array([Point(l.coords[0]) for l in ref_lines], dtype=object),
+                                                       np.array([Point(l.coords[-1]) for l in ref_lines], dtype=object),
+                                                       [l.length for l in ref_lines]))
                 ds = shapely.distance(lk[0], Point(kl.coords[0]))
                 de = shapely.distance(lk[1], Point(kl.coords[-1]))
                 kll = kl.length
@@ -175,10 +172,10 @@ def roundtrip(D, C, kmz_path, pk, params):
             d = min((hausdorff(kl, l) for l in ranked[:2]), default=1e12)
         else:
             kp = Polygon(back[0], back[1:])
-            ck = keys.get(("p", it["h"]))
-            if ck is None:
+            def poly_keys():
                 cand0 = ref_polys or [Polygon(l.coords) for l in ref_lines if len(l.coords) >= 4]
-                ck = keys[("p", it["h"])] = (cand0, np.array([q.centroid for q in cand0], dtype=object), [q.area for q in cand0])
+                return cand0, np.array([q.centroid for q in cand0], dtype=object), [q.area for q in cand0]
+            ck = keys.get(("p", it["h"]), poly_keys)
             cand = ck[0]
             if not cand:
                 d = 1e12

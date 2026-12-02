@@ -12,7 +12,6 @@ import re
 from shapely.geometry import Polygon
 
 from . import ENGINE_VERSION
-from .features import walk
 from .kml import check_ok
 from .shp import ll_poly
 from .util import ROMAN, dd2dms, hkey, poly_area_ha
@@ -35,11 +34,8 @@ def plate_no(D, pk):
 def folder_index(R):
     folder_of = {}
     for pk, k in R["kmz"].items():
-        for path, pm in walk(k["tree"]):
-            if pm.get("derived"):
-                continue
-            for h in pm.get("handles", []):
-                folder_of.setdefault((pk, h), " / ".join(path[1:]))
+        for h, folder in k["placemarks"]:                 # features.placemark_index, tree order: first folder wins
+            folder_of.setdefault((pk, h), folder)
     return folder_of
 
 

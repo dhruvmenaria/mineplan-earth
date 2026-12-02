@@ -25,7 +25,7 @@ from ezdxf import bbox
 from shapely.geometry import LineString, Point, Polygon
 
 from .params import DEFAULT
-from .plate_store import LazyItem, PlateStore
+from .plate_store import GeometryCache, LazyItem, PlateStore
 from .util import (LINEAR_TYPES, polygons_of, ROMAN, ROMAN_INV, parse_year_label, entity_geoms, hatch_polygon, hkey, is_dashed,
                    linetype_class, linetype_of, norm, resolve_aci, rgb_of, safe_union)
 
@@ -59,6 +59,7 @@ class Classifier:
         self.new_sig_handles = collections.defaultdict(list)
         # plate_store mode: item geometry on disk, one store per plate (docs/WITHIN_PLATE_INVENTORY.md)
         self.stores = {}
+        self.cache = None
         self.pre_decisions = {}
         self.store_dir = None
         self._own_dir = None
@@ -67,7 +68,9 @@ class Classifier:
         if self.store_dir is None:
             self.store_dir = self._own_dir = tempfile.mkdtemp(prefix="mineplan-plates-")
         path = os.path.join(self.store_dir, f"plate_{len(self.stores) + 1}.sqlite")
-        S = self.stores[pk] = PlateStore(path, cache_bytes=int(self.P.plate_store_cache_mb * 2 ** 20))
+        if self.cache is None:                       # one budget for every plate of this classifier (a batch)
+            self.cache = GeometryCache(int(self.P.plate_store_cache_mb * 2 ** 20))
+        S = self.stores[pk] = PlateStore(path, cache=self.cache)
         return S
 
     def close(self):

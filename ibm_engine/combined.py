@@ -13,7 +13,7 @@ import re
 from shapely.affinity import affine_transform
 
 from .features import F
-from .util import ROMAN
+from .util import ROMAN, BoundedCache
 
 
 def _to_ref(D, pk, shp):
@@ -30,20 +30,28 @@ def build_combined(D, C, B, params, skip=frozenset()):
     N = len(years)
     first = years[0]
     skip = {"LEASE", "PILLARPT", "EXCLUDED", "GRID", "GEOCOORD", None}
-    cs = {}
+    # every item's shape in reference coordinates is needed for its length (the prefilter) and, for the few pairs
+    # that pass it, for the Hausdorff test. Lengths are kept for all items; shapes are rebuilt on demand in a bounded
+    # cache (the same transform of the same geometry: identical values) instead of keeping every year plate at once.
+    def ref_shape(pk, it):
+        shp = it["hpoly"].boundary if it["t"] == "HATCH" and it.get("hpoly") is not None else it["shape"]
+        return _to_ref(D, pk, shp)
+    shapes = BoundedCache(2048)
+    lens = {}
     for pk in years:
         for it in C.items[pk]:
-            shp = it["hpoly"].boundary if it["t"] == "HATCH" and it.get("hpoly") is not None else it["shape"]
-            cs[(pk, it["h"])] = _to_ref(D, pk, shp)
+            lens[(pk, it["h"])] = ref_shape(pk, it).length
 
     def match(pk_a, it, pk_b):
-        sa = cs[(pk_a, it["h"])]
+        la = lens[(pk_a, it["h"])]
+        sa = None
         for o in C.items[pk_b]:
             if o["feat"] != it["feat"] or o["t"] != it["t"]:
                 continue
-            sb = cs[(pk_b, o["h"])]
-            if abs(sa.length - sb.length) > params.same_feature_length_m * u:
+            if abs(la - lens[(pk_b, o["h"])]) > params.same_feature_length_m * u:
                 continue
+            sa = sa if sa is not None else shapes.get((pk_a, it["h"]), lambda: ref_shape(pk_a, it))
+            sb = shapes.get((pk_b, o["h"]), lambda: ref_shape(pk_b, o))
             try:
                 if sa.hausdorff_distance(sb) <= params.same_feature_hausdorff_m * u:
                     return o
