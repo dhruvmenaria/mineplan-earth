@@ -123,7 +123,9 @@ def entity_geoms(e, params=DEFAULT, u=1.0, area_rel=None):
             if is_curvy(e):
                 pts = densify(pts, params.curve_max_segment_m * u)
             gap = math.dist(pts[0], pts[-1])
-            out.append(("ring" if (closed or (gap < 1e-6 and len(pts) > 3)) else "line", pts))
+            # a ring needs >= 4 positions: a closed 2-vertex polyline (A -> B -> A) encloses nothing and is drawn as
+            # the line CAD shows (it was dropped from the KMZ and broke Polygon() before)
+            out.append(("ring" if (closed or gap < 1e-6) and len(pts) > 3 else "line", pts))
         return out
     if t == "HATCH":
         rings = []

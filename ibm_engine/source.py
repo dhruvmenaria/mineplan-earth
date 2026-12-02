@@ -549,7 +549,7 @@ class Drawing:
                 if not parts:
                     put(e, None, "no_extent", why)
                     continue
-                x0, y0, x1, y1 = shapely.union_all(parts).bounds
+                x0, y0, x1, y1 = shapely.GeometryCollection(list(parts)).bounds   # = union bounds, no overlay to fail
                 bb = box(x0, y0, x1, y1) if (x1 > x0 or y1 > y0) else Point(x0, y0)
                 c = Point((x0 + x1) / 2, (y0 + y1) / 2)
             else:
@@ -932,7 +932,10 @@ class Drawing:
             if mo.get(k):
                 info[k] = mo[k]
                 info["src"][k] = "mapping file"
-        name = mo.get("mine_name") or (("ML" + re.sub(r"[^A-Za-z0-9]+", "-", info["ml_no"]).strip("-")) if info["ml_no"] else Path(self.path).stem)
+        # no M.L. number: the input file's name (batched mode reads a subset file, e.g. skeleton.dxf — source_name is the
+        # drawing the user chose)
+        stem = Path(getattr(self, "source_name", None) or self.path).stem
+        name = mo.get("mine_name") or (("ML" + re.sub(r"[^A-Za-z0-9]+", "-", info["ml_no"]).strip("-")) if info["ml_no"] else stem)
         info["mine_name"] = re.sub(r"[^A-Za-z0-9_\-]+", "_", name).strip("_") or "MINE"
         self.mine = info
         return info

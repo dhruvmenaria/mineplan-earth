@@ -99,6 +99,13 @@ def _fine_extractor(D, params):
     return Extractor(D.doc, D.path, fine, D.unit_to_m_inv, D.rules["structural"].get("omit_entity_types", ["RAY", "XLINE"]))
 
 
+def parts_envelope(parts):
+    """Envelope of several geometries = the envelope of their union, without the overlay: a union can raise a GEOS
+    TopologyException on nearly coincident segments (seen on a real 1.75 GB drawing), the envelope cannot. Same
+    result type as envelope(union): a Polygon, or a LineString / Point for a degenerate extent."""
+    return shapely.envelope(shapely.GeometryCollection(list(parts)))
+
+
 def roundtrip(D, C, kmz_path, pk, params):
     """KMZ -> lon/lat -> UTM -> drawing coordinates, compared with the true DXF geometry."""
     u = D.unit_to_m_inv
@@ -140,7 +147,7 @@ def roundtrip(D, C, kmz_path, pk, params):
             # a recognised symbol is one point: it must sit inside the block's true extent
             parts = ref_lines + ref_polys + ref_pts
             if parts:
-                b = shapely.envelope(shapely.union_all(parts)).buffer(tol)
+                b = parts_envelope(parts).buffer(tol)
                 d = b.exterior.distance(Point(back[0][0])) if not b.contains(Point(back[0][0])) else 0.0
             else:
                 d = 0.0
