@@ -107,3 +107,35 @@ def test_certificate_in_title_block_does_not_change_plate_outputs(tmp_path):
     kb = {k.replace("b_", "a_"): v for k, v in output_hashes(rb["out"]).items() if k.endswith(".kmz")}
     assert ka and set(ka) == set(kb)
     assert sorted(p["title"] for p in _manifest(ra)["plates"].values()) == sorted(p["title"] for p in _manifest(rb)["plates"].values())
+
+
+@pytest.mark.parametrize("mode", ["single", "batched"])
+def test_sheet_border_around_a_plan_and_a_sections_sheet(tmp_path, mode):
+    """The 1.75 GB drawing's layout: one outer border encloses plan plate 4A and the sections sheet 4B. The border
+    is a sheet border (it holds two sheets), not a plate frame; the plate keeps its own frame and the sections sheet
+    is listed — the certificate on 4B must not change which rectangle is the plate's frame."""
+    plates = ("SURFACE PLAN", "PROPOSED FIRST YEAR WORKING PLAN", "PROPOSED SECOND YEAR WORKING PLAN")
+    dxf = SYN.make_plan(str(tmp_path / "b.dxf"), plates=plates)
+    doc = ezdxf.readfile(dxf)
+    _add_cert_everywhere(doc, len(plates))
+    _add_sections_sheet(doc, len(plates))
+    m = doc.modelspace()
+    border = m.add_lwpolyline([(1800 - 150, -150), (2700 + 670, -150), (2700 + 670, 450), (1800 - 150, 450)], close=True)
+    doc.saveas(dxf)
+    R = run(dxf, tmp_path / "out", params=dataclasses.replace(DEFAULT, **MODES[mode]), log=lambda s: None, overlays=False)
+    man = _manifest(R)
+    assert man["complete"] is True and len(R["kmz"]) == 3
+    assert [(s["title"], s["plate_no"]) for s in man["non_plan_sheets"]] == [("SURFACE GEOLOGICAL SECTION", "4B")]
+    trace = (Path(R["out"]) / "traceability.csv").read_text(encoding="utf-8")
+    row = next(r for r in trace.splitlines() if f",{border.dxf.handle}," in r)
+    assert "outer sheet border" in row, row
+    # the year-2 plate's frame is its own (760 wide), not the border (1720 wide): same KMZ as without the border
+    ref = run(SYN.make_plan(str(tmp_path / "plain.dxf"), plates=plates), tmp_path / "ref", params=dataclasses.replace(DEFAULT, **MODES[mode]),
+              log=lambda s: None, overlays=False)
+    from ibm_engine.checks import output_hashes
+    k = [x for x in output_hashes(R["out"]) if x.endswith(".kmz") and "SECOND_YEAR" in x]
+    kr = [x for x in output_hashes(ref["out"]) if x.endswith(".kmz") and "SECOND_YEAR" in x]
+    assert k and kr
+    import zipfile
+    doc_kml = lambda o, rel: zipfile.ZipFile(Path(o) / rel).read("doc.kml")
+    assert doc_kml(R["out"], k[0]).count(b"<Placemark") == doc_kml(ref["out"], kr[0]).count(b"<Placemark")

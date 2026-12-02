@@ -266,9 +266,13 @@ class Drawing:
             if plan_text(t):
                 (furn_pts if furn_rx.search(self.tstr(t)) else tpts).append(Point(self.tpos(t)))
         titled = [r for r in rects if any(r["box"].contains(q) for q in tpts)]
+        # a sheet border is recognised by the sheets inside it, whatever their title: a sections sheet "titled" only by
+        # its certificate is still a sheet (counting only plan-titled sheets made the border around plate 4A and
+        # sections sheet 4B of the 1.75 GB drawing a plate frame, replacing 4A's own frame)
+        sheet_like = [r for r in rects if any(r["box"].contains(q) for q in tpts) or any(r["box"].contains(q) for q in furn_pts)]
         frames = []
         for r in titled:
-            inner = [q for q in titled if q is not r and r["box"].contains(q["box"].centroid) and q["box"].area < r["box"].area * 0.8]
+            inner = [q for q in sheet_like if q is not r and r["box"].contains(q["box"].centroid) and q["box"].area < r["box"].area * 0.8]
             outer_titles = sum(1 for q in inner if not any(o is not q and o is not r and o["box"].contains(q["box"]) and o in inner for o in inner))
             if outer_titles >= 2:
                 self.excluded.append((r["handle"], "LWPOLYLINE", "outer sheet border around several plates"))
