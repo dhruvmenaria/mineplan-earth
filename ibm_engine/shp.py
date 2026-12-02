@@ -83,9 +83,10 @@ def ll_poly(D, pk, poly):
 def build_shp(D, C, B, out, skip=frozenset(), strict_years=frozenset()):
     """strict_years: year plates whose shapefiles this run does not build on purpose (strict batches); other plates in
     skip were not exported."""
-    # year_status: why each Working_YearN file exists or not — "written", "no_working_lines" (nothing on the year's
-    # plate is classified as that year's working), "no_new_area" (its lines enclose no new area), "plate_not_exported"
-    # — so a year without new working is never confused with a failed or missing export
+    # year_status: why each Working_YearN file exists or not — "written"; "no_recognised_working" (no line on the year's
+    # plate was recognised as that year's working: it may be drawn but not recognised — review); "no_new_area" (the
+    # recognised lines enclose no new area — review); "plate_not_exported"; "not_produced_strict". Neither of the review
+    # states is evidence that the year has no working, and neither is a failed export.
     res = {"zips": {}, "areas": {}, "year_status": {}}
     ref = D.reference
     m = D.mine
@@ -127,15 +128,18 @@ def build_shp(D, C, B, out, skip=frozenset(), strict_years=frozenset()):
                 yc = dict(getattr(D, "year_colours", {}) or {})
                 idx = ", ".join(f"{ROMAN[v]} = ACI {k}" for k, v in sorted(yc.items(), key=lambda kv: kv[1]))
                 res["year_status"][f"Working_Year{y}"] = {
-                    "status": "no_working_lines", "plate": pno,
-                    "detail": f"no line on plate {pno} is classified as year {ROMAN[y]} working — no Working_Year{y} file"
-                              + ("" if y in yc.values() else f"; the year-wise colour index has no colour for year {ROMAN[y]} "
-                                                             f"({idx or 'no index'}): check the index and the year {ROMAN[y]} lines")}
+                    "status": "no_recognised_working", "plate": pno, "review": True,
+                    "detail": f"no line on plate {pno} was recognised as year {ROMAN[y]} working, so no Working_Year{y} file"
+                              + ("" if y in yc.values() else f"; the year-wise colour index read from the drawing has no colour "
+                                                             f"for year {ROMAN[y]} ({idx or 'no index'})")
+                              + f". Year {ROMAN[y]} working may be drawn but not recognised (see the unresolved lines of plate "
+                                f"{pno}): review required. This does not show that there is no year {ROMAN[y]} working."}
             else:
                 res["year_status"][f"Working_Year{y}"] = {
-                    "status": "no_new_area", "plate": pno,
-                    "detail": f"year {ROMAN[y]} working lines on plate {pno} ({len(info['handles'])}) enclose no new area "
-                              f"({info['faces']} enclosed face(s)) — no Working_Year{y} file"}
+                    "status": "no_new_area", "plate": pno, "review": True,
+                    "detail": f"the {len(info['handles'])} line(s) recognised as year {ROMAN[y]} working on plate {pno} enclose no "
+                              f"new area ({info['faces']} enclosed face(s)), so no Working_Year{y} file. They may be unclosed or "
+                              f"lie inside earlier years: review required. This does not show that there is no year {ROMAN[y]} working."}
         if w is not None and not w.is_empty:
             res["year_status"][f"Working_Year{y}"] = {"status": "written", "plate": pno, "detail": ""}
             a = poly_area_ha(ll_poly(D, pk, w))

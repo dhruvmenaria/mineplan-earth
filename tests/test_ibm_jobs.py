@@ -146,3 +146,59 @@ def test_current_marker_is_replaced_atomically(tmp_path, plan, monkeypatch):
     monkeypatch.setattr(pipeline.os, "replace", spy)
     run(plan, root, **QUIET)
     assert any(b == "CURRENT.json" and a.startswith(".CURRENT.json") for a, b in seen)
+
+
+# ---------------------------------------------------------------- incomplete runs (tool / output failures)
+def _files(root):
+    import hashlib
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(root).rglob("*") if p.is_file()}
+
+
+def _fail_one_plate_write(monkeypatch):
+    """The second KMZ written in the run fails (a tool / output failure, not a finding about the drawing)."""
+    from ibm_engine import kml as K
+    real = K.KMLWriter.write_kmz_stream
+    n = {"i": 0}
+
+    def write(self, *a, **k):
+        n["i"] += 1
+        if n["i"] == 2:
+            raise RuntimeError("injected KMZ write failure")
+        return real(self, *a, **k)
+    monkeypatch.setattr(K.KMLWriter, "write_kmz_stream", write)
+
+
+@pytest.mark.parametrize("mode", ["single", "tiled"])
+def test_plate_write_failure_never_replaces_the_last_complete_output(tmp_path, monkeypatch, mode):
+    import dataclasses
+    from ibm_engine.params import DEFAULT
+    prm = dataclasses.replace(DEFAULT, **({"batched_mode": "single"} if mode == "single"
+                                          else {"batched_mode": "batched", "batch_mb": 0.05, "tile_mb": 0.01}))
+    dxf = S.make_large_plan(str(tmp_path / "l.dxf"), contours_per_plate=40)
+    root = tmp_path / "out"
+    good = run(dxf, root, params=prm, **QUIET)
+    assert good["published"] and _cur(root)["job_id"] == good["job_id"]
+    before = _files(good["out"])
+    _fail_one_plate_write(monkeypatch)
+    bad = run(dxf, root, params=prm, **QUIET)
+    # not published: CURRENT and the last complete output are untouched
+    assert bad["published"] is False and bad["job_status"] == "incomplete" and len(bad["tool_failures"]) == 1
+    assert _cur(root)["job_id"] == good["job_id"] and _files(good["out"]) == before
+    # the attempt is recorded, with its partial files kept and marked
+    assert _job(root, bad["job_id"])["status"] == "incomplete"
+    assert _latest(root)["job_id"] == bad["job_id"] and _latest(root)["status"] == "incomplete"
+    out = Path(bad["out"])
+    assert out.name == pipeline.INCOMPLETE_DIR and (out / "INCOMPLETE.md").exists()
+    assert not (root / "jobs" / bad["job_id"] / "output").exists()
+    assert len(list(out.rglob("*.kmz"))) >= 1                             # the plates that were written are kept
+    man = json.loads((out / "run_manifest.json").read_text(encoding="utf-8"))
+    assert man["complete"] is False and man["plate_export_failures"]
+
+
+def test_source_red_still_publishes(tmp_path):
+    """A plate the drawing cannot support (here: its lease does not match) is a source finding: the run is RED and
+    incomplete in its report, but it is not an output-generation failure, so it is published."""
+    root = tmp_path / "out"
+    R = run(S.make_plan(str(tmp_path / "bad.dxf"), bad_plate=2), root, **QUIET)
+    assert R["verdict"] == "RED" and R["published"] and not R["tool_failures"]
+    assert _cur(root)["job_id"] == R["job_id"] and _job(root, R["job_id"])["status"] == "succeeded"

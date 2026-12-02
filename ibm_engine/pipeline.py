@@ -77,6 +77,7 @@ def analyse(dxf, mapping=None, rules=None, params=DEFAULT, log=print, cancel=Non
 
 
 JOBS = "jobs"
+INCOMPLETE_DIR = "output_INCOMPLETE"
 CURRENT = "CURRENT.json"
 LATEST = "LATEST_ATTEMPT.json"
 
@@ -194,6 +195,34 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
         except Exception:
             pass
         raise
+    # ---------------------------------------------------------------- incomplete: an output could not be generated
+    # A plate KMZ or the combined KMZ that the tool failed to write is a tool / output failure, not a finding about the
+    # drawing: such a run never replaces the last complete export. Its files stay in output_INCOMPLETE with a note;
+    # job.json and LATEST_ATTEMPT.json say "incomplete"; CURRENT.json is not touched. (Source / review RED findings
+    # — e.g. a plate the drawing cannot support — are reported in the output and do not stop publication.)
+    tool_failures = dict(R.get("plate_failures") or {})
+    if R.get("combined_failure"):
+        tool_failures["PROPOSED_ALL_YEAR_COMBINED"] = R["combined_failure"]
+    if tool_failures:
+        step["name"] = "keeping an incomplete result (not published)"
+        _publish(job, stage, R, name=INCOMPLETE_DIR)
+        why = "; ".join(f"{k}: {v}" for k, v in tool_failures.items())
+        (Path(R["out"]) / "INCOMPLETE.md").write_text(
+            "# Incomplete output — NOT the current result\n\n"
+            f"Output generation failed for: {why}\n\n"
+            "These files are kept for inspection only. CURRENT.json still points to the last complete export. "
+            "Do not upload this folder; fix the cause and run again.\n", encoding="utf-8")
+        meta.update(status="incomplete", finished=_now(), output=f"{JOBS}/{job_id}/{INCOMPLETE_DIR}", verdict=R["verdict"],
+                    statuses=R.get("statuses"), message=f"not published — output generation failed for: {why}"[:2000])
+        _atomic_json(job / "job.json", meta)
+        _atomic_json(root / LATEST, {"job_id": job_id, "path": f"{JOBS}/{job_id}/{INCOMPLETE_DIR}", "status": "incomplete",
+                                     "finished": meta["finished"]})
+        R["seconds"] = round(time.time() - t0, 1)
+        R["job_id"], R["job_dir"] = job_id, str(job)
+        R["published"], R["job_status"], R["tool_failures"] = False, "incomplete", tool_failures
+        log(f'Step 15 — INCOMPLETE, not published (CURRENT.json unchanged): output generation failed for {", ".join(tool_failures)}. '
+            f'Partial files: {R["out"]}')
+        return R
     # ---------------------------------------------------------------- publication (after every check)
     step["name"] = "publishing"
     try:
@@ -221,12 +250,13 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
     _atomic_json(root / LATEST, {"job_id": job_id, "path": f"{JOBS}/{job_id}", "status": "succeeded", "finished": meta["finished"]})
     R["seconds"] = round(time.time() - t0, 1)
     R["job_id"], R["job_dir"] = job_id, str(job)
+    R["published"], R["job_status"], R["tool_failures"] = True, "succeeded", {}
     log(f'Step 15 — report written. Verdict {R["verdict"]} ({R["seconds"]} s). Job {job_id}')
     return R
 
 
-def _publish(job, stage, R):
-    final = job / "output"
+def _publish(job, stage, R, name="output"):
+    final = job / name
     stage.rename(final)                               # same directory: atomic
     old, new = str(stage), str(final)
     for k in list(R.get("kmz", {}).values()) + ([R["combined"]] if R.get("combined") else []):

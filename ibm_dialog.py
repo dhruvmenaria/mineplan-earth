@@ -236,7 +236,8 @@ class IBMDialog(tk.Toplevel):
                 raise RuntimeError(f"{exc}\n\nKuch publish nahi hua (pichla result CURRENT.json mein waisa hi hai). Job folder: {job}\n"
                                    "Padhein: " + ", ".join(notes)) from exc
             return {"verdict": R["verdict"], "out": R["out"], "plates": len(R["kmz"]), "combined": bool(R.get("combined")),
-                    "issues": R["issues"], "seconds": R["seconds"], "zips": sorted(R["shp"]["zips"])}
+                    "issues": R["issues"], "seconds": R["seconds"], "zips": sorted(R["shp"]["zips"]),
+                    "published": R.get("published", True), "tool_failures": R.get("tool_failures") or {}}
 
         def done(res):
             self.last_out = res["out"]
@@ -248,6 +249,10 @@ class IBMDialog(tk.Toplevel):
             L = [f'{icon} {res["verdict"]} — {res["plates"]} plate KMZ' + (" + combined KMZ" if res["combined"] else "") +
                  f', {len(res["zips"])} shapefile zips ({res["seconds"]} s)', f'Output: {res["out"]}',
                  "Read QA_REPORT.md first; give DWG_CORRECTIONS.md to the drafter.", ""]
+            if not res["published"]:
+                L = ["⚠ INCOMPLETE — NOT published as the current result (CURRENT.json unchanged). Output generation failed for: "
+                     + "; ".join(f"{k}: {v}"[:160] for k, v in res["tool_failures"].items()),
+                     f'Partial files kept for inspection only: {res["out"]} (see INCOMPLETE.md). Do not upload them.', ""] + L
             L += [f'  {i["flag"]} {i["what"]} — {i["where"]}: {i["detail"][:140]}' for i in sorted(res["issues"], key=lambda i: i["flag"] != "🔴")[:30]]
             self._show("\n".join(L))
             try:
@@ -255,7 +260,8 @@ class IBMDialog(tk.Toplevel):
                 self.app._set_text(self.app.report_text, rep)
             except OSError:
                 pass
-            self.app.status.set(f'IBM export {res["verdict"]}: {res["out"]}')
+            self.app.status.set((f'IBM export INCOMPLETE (not published): {res["out"]}' if not res["published"]
+                                 else f'IBM export {res["verdict"]}: {res["out"]}'))
         self.app._run(op, done)
 
     def _open(self):

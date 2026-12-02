@@ -199,10 +199,16 @@ def ibm_command(args, parser):
             raise RuntimeError(f"{exc}\nNothing was published (CURRENT.json unchanged). Read: "
                                + ", ".join(str((job / p).resolve()) for p in notes)) from exc
         res = Path(R["out"])
-        print(json.dumps({"verdict": R["verdict"], "statuses": R.get("statuses"), "job": R["job_id"], "output": str(res.resolve()),
-                          "report": str((res / "QA_REPORT.md").resolve()), "current": str((out / pipeline.CURRENT).resolve()),
+        published = R.get("published", True)
+        print(json.dumps({"verdict": R["verdict"], "published": published, "job_status": R.get("job_status", "succeeded"),
+                          "statuses": R.get("statuses"), "job": R["job_id"], "output": str(res.resolve()),
+                          "report": str((res / "QA_REPORT.md").resolve()),
+                          "current": str((out / pipeline.CURRENT).resolve()) if published else None,
+                          "not_published_because": R.get("tool_failures") or None,
                           "plates": len(R["kmz"]), "combined": bool(R.get("combined")), "mode": R.get("mode", "single-pass"),
                           "seconds": R["seconds"]}, indent=2))
+        if not published:
+            return 4                                # incomplete: an output could not be generated; CURRENT.json unchanged
         return {"GREEN": 0, "YELLOW": 0, "RED": 3}[R["verdict"]]
     if args.command == "ibm-large-probe":
         import dataclasses

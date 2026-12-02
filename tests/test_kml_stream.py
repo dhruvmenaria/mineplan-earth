@@ -410,8 +410,7 @@ def test_failed_or_cancelled_run_keeps_last_good_output(tmp_path, monkeypatch, m
 
 def test_plate_write_error_is_isolated_and_cleaned(tmp_path, monkeypatch):
     """A writing error in one plate removes that plate's partial KMZ and temporary file and is reported as a 🔴
-    plate failure; the other plates are written. (Publication of such an incomplete run follows the job rules:
-    the manifest says complete: false.)"""
+    plate failure; the other plates are written and kept, but the run is not published (output_INCOMPLETE)."""
     dxf = SYN.make_large_plan(str(tmp_path / "l.dxf"), contours_per_plate=60)
     _interrupt_writes(monkeypatch, lambda n, p: n == 2, RuntimeError("injected plate write failure"))
     R = pipeline.run(dxf, tmp_path / "out", params=dataclasses.replace(DEFAULT, batched_mode="single"), overlays=False,
@@ -422,3 +421,4 @@ def test_plate_write_error_is_isolated_and_cleaned(tmp_path, monkeypatch):
     assert failed_pk not in R["kmz"] and len(R["kmz"]) >= 1
     man = json.loads((Path(R["out"]) / "run_manifest.json").read_text(encoding="utf-8"))
     assert man["complete"] is False and failed_pk in man["plate_export_failures"]
+    assert R["published"] is False and Path(R["out"]).name == pipeline.INCOMPLETE_DIR   # never the current result

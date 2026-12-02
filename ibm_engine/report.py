@@ -192,6 +192,14 @@ def collect_issues(D, C, R=None, B=None):
         out.append({"flag": "🔴", "kind": "source", "what": "Plate not converted (no KMZ written for it)",
                     "where": f'plate {sp["plate_no"] or "—"} "{sp["title"]}"', "detail": sp["reason"],
                     "fix": sp.get("fix") or "Detail padh kar DWG theek karein."})
+    for name, ys in sorted(((R or {}).get("shp") or {}).get("year_status", {}).items()):
+        if ys.get("review"):
+            out.append({"flag": "🟡", "kind": "review",
+                        "what": "Year working not recognised — review required" if ys["status"] == "no_recognised_working"
+                        else "Year working lines enclose no new area — review required",
+                        "where": f'plate {ys["plate"]} ({name})', "detail": ys["detail"],
+                        "fix": "Check the year-wise colour index and the plate's unresolved lines; add the year's colour to the "
+                               "index (or a mapping override) if its working is drawn."})
     for s in getattr(D, "non_plan_sheets", []):
         out.append({"flag": "🟡", "kind": "review", "what": "Framed sheet without a plan title — listed, not converted (no plan view)",
                     "where": f'sheet {s["plate_no"] or "—"} "{s["title"]}"',

@@ -54,7 +54,9 @@ def test_no_working_lines_is_not_a_failure(tmp_path):
     doc.saveas(dxf)
     R, man, qa = _run(tmp_path, dxf, batched_mode="single")
     y2 = man["statuses"]["files"]["year_shapefiles"]["Working_Year2"]
-    assert y2["status"] == "no_working_lines" and "no line on plate" in y2["detail"]
+    assert y2["status"] == "no_recognised_working" and y2["review"] and "no line on plate" in y2["detail"]
+    assert "does not show that there is no year II working" in y2["detail"]
+    assert any(i["what"].startswith("Year working not recognised") and i["flag"] == "🟡" for i in R["issues"])
     assert "Working_Year2" not in R["shp"]["zips"]
     assert not man["plate_export_failures"] and not man["plates_not_converted"]
     assert y2["detail"] in qa                                         # the area table says why, not just "—"
@@ -70,7 +72,9 @@ def test_no_new_area_is_distinct(tmp_path):
     doc.saveas(dxf)
     R, man, qa = _run(tmp_path, dxf, batched_mode="single")
     y2 = man["statuses"]["files"]["year_shapefiles"]["Working_Year2"]
-    assert y2["status"] == "no_new_area" and "enclose no new area" in y2["detail"], y2
+    assert y2["status"] == "no_new_area" and "enclose no" in y2["detail"] and y2["review"], y2
+    assert "does not show that there is no year II working" in y2["detail"]
+    assert any(i["what"].startswith("Year working lines enclose no new area") for i in R["issues"])
     assert "Working_Year2" not in R["shp"]["zips"] and not man["plate_export_failures"]
     assert y2["detail"] in qa
 
