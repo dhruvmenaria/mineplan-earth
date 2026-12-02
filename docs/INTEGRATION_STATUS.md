@@ -244,6 +244,9 @@ Record, with screenshots, scripts and outputs: `C:/Users/Dhruv/Documents/Codex/2
 | E | `updated.dxf`, Auto, final code | full conversion | published; 60/61 files byte-identical to Run A (only `QA_REPORT.md` timings differ); year-status fields present in manifest, `job.json`, `CURRENT.json` |
 | G | `updated.dxf`, Auto | IBM window closed 4 s into the run | run published; the main window showed the result and re-enabled its buttons |
 | H | `updated.dxf`, Auto | reopened, started, Cancel run | cancelled during Step 1 (~10 s: no cancel point inside the DXF read); window named the unchanged current result (G) |
+| F | 1.75 GB drawing, CLI `ibm-export`, defaults with overlays, `5cf4065` | full conversion | RED, published, 2,010 s; 19/19 deliverables byte-identical to the saved streamed benchmark; manifest / `job.json` / `CURRENT.json` give **Working_Year2 `no_recognised_working`, `review: true`** with the "may be drawn but not recognised … does not show that there is no year II working" detail; Working_Year1, 3, 4, 5 written |
+
+**Fixed after run F: batched runs did not flag Year II in the main report.** The merged `QA_REPORT.md` showed only the first 200 of 2,633 QP items, 🔴 first, which cut the 🟡 Year II item, and it had no year-shapefile table; the item was only in the manifest, batch 1's report and `DWG_CORRECTIONS.md`. The merged report now has an uncapped "Year shapefiles (Working_YearN)" section (status, plate, area, why). Year review items come right after the 🔴 items, and Job status answer 1 names the year files that need review. Test: `test_batched_report_flags_unrecognised_year_working`.
 
 Cancel latency: Cancel is honoured between steps, tiles, plates and every 2,000 placemarks, not inside ezdxf's reader. A cancel during a whole-file read waits for the read (≈10 s for updated.dxf in single pass; ≈80–105 s for a grouped batch's base drawing of the 1.75 GB drawing). Not changed.
 

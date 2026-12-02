@@ -1187,6 +1187,21 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     runtime = {"mode": "batched", "stages": stages.rows, "peak_rss_mb": _r(peak_rss_mb()), "input_mb": round(ix.size / 2 ** 20, 2),
                "entities": ix.count, "batches": [{k: b[k] for k in ("id", "plates", "source_mb", "subset_mb", "entities", "over_budget", "combined", "shp")
                                                   if k in b} for b in batches]}
+    # year shapefiles: why each Working_YearN exists or not, in its own section (the QP list below is capped at 200
+    # items, and a year whose working was not recognised must stay visible as a review item, never read as "no working")
+    ys_all, areas = dict(shp.get("year_status", {})), shp.get("areas", {})
+    ys_review = [n for n, ys in sorted(ys_all.items()) if ys.get("review")]
+    year_lab = {"written": "written",
+                "no_recognised_working": "NOT PRODUCED — year working not recognised: review required",
+                "no_new_area": "NOT PRODUCED — recognised lines enclose no new area: review required",
+                "plate_not_exported": "NOT PRODUCED — its plate was not exported",
+                "not_produced_strict": "not produced (strict batches)"}
+    year_md = ("\n## Year shapefiles (Working_YearN)\n\nA missing year file is explained here. A review state is not evidence that "
+               "the year has no working, and it is not a failed export.\n\n"
+               + md_table(["File", "Plate", "Status", "Area ha [DERIVED]", "Why"],
+                          [(n, ys.get("plate") or "—", year_lab.get(ys["status"], ys["status"]),
+                            f"{areas[n]:.4f}" if areas.get(n) else "—", ys.get("detail") or "—") for n, ys in sorted(ys_all.items())])
+               ) if ys_all else ""
     # report
     L = []
     head, simple = verdict_text(v, issues)
@@ -1195,7 +1210,8 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
           f'{ix.size / 2 ** 20:.1f} MB, {ix.count} entities, {len(batches)} batches (limit {params.batch_mb} MB of source per batch).\n',
           "## QP action list (only 🟡 / 🔴 items)\n",
           md_table(["Flag", "Type", "Item", "Where", "What to check"],
-                   [(i["flag"], i.get("kind", ""), i["what"], i["where"], i["detail"][:300]) for i in sorted(issues, key=lambda i: i["flag"] != "🔴")[:200]])
+                   [(i["flag"], i.get("kind", ""), i["what"], i["where"], i["detail"][:300])
+                    for i in sorted(issues, key=lambda i: (i["flag"] != "🔴", "Working_Year" not in i["where"]))[:200]])
           + (f"\nFirst 200 of {len(issues)} items (🔴 first). Every item is in its batch report (`batches/batchN/QA_REPORT.md`) "
              "and in `DWG_CORRECTIONS.md`.\n" if len(issues) > 200 else "")
           if issues else "Nothing to check.\n",
@@ -1203,7 +1219,9 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
           md_table(["Question", "Answer", "Detail"], [
               ("1. Were all requested files produced?", "yes" if files_complete else "NO — job incomplete",
                f'{len(kmz)} of {len(requested)} plates exported' + ("; combined KMZ: " + ("yes" if combined else "no"))
-               + "".join(f"; {o}" for o in omitted)),
+               + "".join(f"; {o}" for o in omitted)
+               + (f'; year file(s) not produced because their working was not recognised or encloses no new area — review '
+                  f'required, not a failed export: {", ".join(ys_review)} (see "Year shapefiles")' if ys_review else "")),
               ("2. Did the geometry and coordinate checks pass?", "yes" if not failed else "NO", ", ".join(failed) or "all passed"),
               ("3. Is professional review required?", "yes", f'{len(review)} flagged item(s).'),
               ("4. Is it suitable for submission?", "not assessed", statuses["submission"]["note"])]),
@@ -1211,6 +1229,7 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
            "their entities are recorded as sheet content): "
            + "; ".join(f'{s_["plate_no"] or "—"} "{s_["title"]}"' for s_ in glob.get("non_plan_sheets", [])) + ".\n")
           if glob.get("non_plan_sheets") else "",
+          year_md,
           "\n## Batches\n",
           md_table(["Batch", "Plates", "Source MB (entities meeting the frames)", "Subset MB", "Entities", "Combined / shapefiles", "Over limit"],
                    [(b["id"], ", ".join(plates[k]["plate_no"] or k for k in b["plates"]), b["source_mb"], b.get("subset_mb"), b.get("entities"),

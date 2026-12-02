@@ -62,6 +62,28 @@ def test_no_working_lines_is_not_a_failure(tmp_path):
     assert y2["detail"] in qa                                         # the area table says why, not just "—"
 
 
+def test_batched_report_flags_unrecognised_year_working(tmp_path):
+    """Batched mode (how the 1.75 GB drawing runs): the merged QA_REPORT.md must say why Working_Year2 is absent and
+    keep it as a review item, not only the manifest and the batch reports (its QP list is capped at 200 items)."""
+    dxf = SYN.make_plan(str(tmp_path / "bb.dxf"), plates=PLATES)
+    doc = ezdxf.readfile(dxf)
+    doc.modelspace().delete_entity(_year2_ring(doc))
+    doc.saveas(dxf)
+    R, man, qa = _run(tmp_path, dxf, batched_mode="batched", batch_mb=0.05)
+    assert R.get("mode") == "batched"
+    y2 = man["statuses"]["files"]["year_shapefiles"]["Working_Year2"]
+    assert y2["status"] == "no_recognised_working" and y2["review"]
+    assert "## Year shapefiles (Working_YearN)" in qa and y2["detail"] in qa
+    assert "year working not recognised: review required" in qa and "not a failed export" in qa
+    qp = qa.split("## QP action list", 1)[1].split("## Job status", 1)[0]
+    assert "Year working not recognised — review required" in qp
+    # listed right after the 🔴 items, so the 200-item cap on a big drawing cannot cut it
+    first_yellow = next(ln for ln in qp.splitlines() if ln.startswith("| 🟡"))
+    assert "Year working not recognised" in first_yellow, first_yellow
+    assert "Working_Year2" in qa.split("## Job status", 1)[1].split("\n## ", 1)[0]     # answer 1 names it
+    assert man["statuses"]["files"]["complete"] and not man["plate_export_failures"]
+
+
 def test_no_new_area_is_distinct(tmp_path):
     dxf = SYN.make_plan(str(tmp_path / "c.dxf"), plates=PLATES)
     doc = ezdxf.readfile(dxf)
