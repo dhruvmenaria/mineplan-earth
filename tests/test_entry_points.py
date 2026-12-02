@@ -90,25 +90,36 @@ def test_combined_grouping_and_overlays(plan, tmp_path):
 
 
 # ------------------------------------------------------------------ the app's IBM window
-@pytest.fixture
-def app(monkeypatch):
+@pytest.fixture(scope="module")
+def _app_instance():
+    """One App for the module: Tk can fail to start a second interpreter in the same process ("invalid command name
+    tcl_findLibrary"), which must not turn into a skipped app check. Only a missing display skips."""
     tk = pytest.importorskip("tkinter")
+    import app as appmod
     try:
-        import app as appmod
         a = appmod.App()
-    except tk.TclError as exc:                                     # no display (CI)
-        pytest.skip(f"Tk not available: {exc}")
+    except tk.TclError as exc:
+        if "display" in str(exc).lower():                          # no display (headless CI)
+            pytest.skip(f"no display for Tk: {exc}")
+        raise
     a.withdraw()
-    errors = []
-    import ibm_dialog
-    monkeypatch.setattr(appmod.messagebox, "showerror", lambda *x, **k: errors.append(x))
-    monkeypatch.setattr(ibm_dialog.messagebox, "showerror", lambda *x, **k: errors.append(x))
-    a._test_errors = errors
     yield a
     try:
         a.destroy()
     except Exception:
         pass
+
+
+@pytest.fixture
+def app(_app_instance, monkeypatch):
+    import app as appmod
+    import ibm_dialog
+    errors = []
+    monkeypatch.setattr(appmod.messagebox, "showerror", lambda *x, **k: errors.append(x))
+    monkeypatch.setattr(ibm_dialog.messagebox, "showerror", lambda *x, **k: errors.append(x))
+    _app_instance._test_errors = errors
+    assert not _app_instance.busy
+    return _app_instance
 
 
 def _dialog(app, dxf, out):

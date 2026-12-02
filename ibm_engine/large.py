@@ -1174,6 +1174,8 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
           "## QP action list (only 🟡 / 🔴 items)\n",
           md_table(["Flag", "Type", "Item", "Where", "What to check"],
                    [(i["flag"], i.get("kind", ""), i["what"], i["where"], i["detail"][:300]) for i in sorted(issues, key=lambda i: i["flag"] != "🔴")[:200]])
+          + (f"\nFirst 200 of {len(issues)} items (🔴 first). Every item is in its batch report (`batches/batchN/QA_REPORT.md`) "
+             "and in `DWG_CORRECTIONS.md`.\n" if len(issues) > 200 else "")
           if issues else "Nothing to check.\n",
           "\n## Job status (four separate answers)\n",
           md_table(["Question", "Answer", "Detail"], [
@@ -1183,6 +1185,10 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
               ("2. Did the geometry and coordinate checks pass?", "yes" if not failed else "NO", ", ".join(failed) or "all passed"),
               ("3. Is professional review required?", "yes", f'{len(review)} flagged item(s).'),
               ("4. Is it suitable for submission?", "not assessed", statuses["submission"]["note"])]),
+          ("\nSheets without a plan title (listed, not converted — their only text mentioning PLAN is title-block wording; "
+           "their entities are recorded as sheet content): "
+           + "; ".join(f'{s_["plate_no"] or "—"} "{s_["title"]}"' for s_ in glob.get("non_plan_sheets", [])) + ".\n")
+          if glob.get("non_plan_sheets") else "",
           "\n## Batches\n",
           md_table(["Batch", "Plates", "Source MB (entities meeting the frames)", "Subset MB", "Entities", "Combined / shapefiles", "Over limit"],
                    [(b["id"], ", ".join(plates[k]["plate_no"] or k for k in b["plates"]), b["source_mb"], b.get("subset_mb"), b.get("entities"),

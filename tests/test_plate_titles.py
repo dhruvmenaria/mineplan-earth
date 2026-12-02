@@ -70,6 +70,10 @@ def test_certificate_sheet_is_not_a_plate(tmp_path, mode):
     sheet = [i for i in R["issues"] if i["what"].startswith("Framed sheet without a plan title")]
     assert len(sheet) == 1 and "SURFACE GEOLOGICAL SECTION" in sheet[0]["where"] and "4B" in sheet[0]["where"]
     assert sheet[0]["flag"] == "🟡" and sheet[0]["kind"] == "review"
+    # named in the top-level report outside any capped list (the 1.75 GB drawing's merged report dropped it)
+    qa = (Path(R["out"]) / "QA_REPORT.md").read_text(encoding="utf-8")
+    outside_list = qa.split("## Job status")[1] if "## Job status" in qa else qa
+    assert "SURFACE GEOLOGICAL SECTION" in outside_list and "4B" in outside_list
     trace = (Path(R["out"]) / "traceability.csv").read_text(encoding="utf-8")
     for h in [frame_h] + line_hs:                                  # every entity of the sheet keeps a disposition
         row = next(r for r in trace.splitlines() if f",{h}," in r)
