@@ -702,7 +702,17 @@ class App(tk.Tk):
     def _ibm_plan(self):
         """Deterministic IBM mining-plan engine: every plate, combined KMZ, shapefiles, QA report."""
         from ibm_dialog import IBMDialog
-        IBMDialog(self)
+        dlg = getattr(self, "_ibm_dialog", None)
+        try:
+            if dlg is not None and dlg.winfo_exists():     # one IBM window: bring it back instead of opening a second
+                dlg.deiconify()
+                dlg.lift()
+                dlg.focus_set()
+                return dlg
+        except tk.TclError:
+            pass
+        self._ibm_dialog = IBMDialog(self)
+        return self._ibm_dialog
 
     def _create_large_subset(self, source, output, selected):
         def done(result):
@@ -1777,25 +1787,35 @@ class App(tk.Tk):
         try:
             while True:
                 event, data = self.events.get_nowait()
-                if event == "log":
-                    self._log(data)
-                elif event == "progress":
-                    self.progressbar["value"] = max(0, min(1, data[0]))
-                    self.status.set(data[1])
-                elif event == "done":
-                    self._finish()
-                    data[0](data[1])
-                elif event == "cancelled":
-                    self._finish()
-                    self.status.set("Cancelled.")
-                elif event == "error":
-                    self._finish()
-                    self._log(data[1])
-                    self.status.set("Could not complete. See Activity for details.")
-                    messagebox.showerror(f"MinePlan Earth {converter.APP_VERSION}", data[0])
+                try:
+                    self._handle_event(event, data)
+                except Exception:
+                    # a failing result callback (e.g. on a window closed during the run) must never stop this loop:
+                    # the app would stay on "Working..." for every later operation
+                    self._log(traceback.format_exc())
+                    self.status.set("Finished, but the result could not be shown in its window. See Activity.")
         except queue.Empty:
             pass
-        self.after(100, self._poll)
+        finally:
+            self.after(100, self._poll)
+
+    def _handle_event(self, event, data):
+        if event == "log":
+            self._log(data)
+        elif event == "progress":
+            self.progressbar["value"] = max(0, min(1, data[0]))
+            self.status.set(data[1])
+        elif event == "done":
+            self._finish()
+            data[0](data[1])
+        elif event == "cancelled":
+            self._finish()
+            self.status.set("Cancelled.")
+        elif event == "error":
+            self._finish()
+            self._log(data[1])
+            self.status.set("Could not complete. See Activity for details.")
+            messagebox.showerror(f"MinePlan Earth {converter.APP_VERSION}", data[0])
 
     def _cancel(self):
         if self.token:

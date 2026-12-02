@@ -53,6 +53,7 @@ class IBMDialog(tk.Toplevel):
         from ibm_engine.pipeline import RULES_DIR
         self.app = app
         self.title("IBM mining plan — all plates to KMZ + shapefiles (deterministic, no AI)")
+        self.transient(app)                      # stays above the (often maximised) main window while a run is going
         self.geometry("860x620")
         self.minsize(720, 520)
         src = app.file.get().strip()
@@ -76,31 +77,37 @@ class IBMDialog(tk.Toplevel):
             ttk.Label(body, text=lab).grid(row=i, column=0, sticky="w", pady=3)
             ttk.Entry(body, textvariable=var).grid(row=i, column=1, sticky="ew", padx=6)
             ttk.Button(body, text="Choose…", command=cmd).grid(row=i, column=2, sticky="e")
+        # two option rows: on one row the last check box was cut off at the window's default width
         opts = ttk.Frame(body)
-        opts.grid(row=5, column=0, columnspan=3, sticky="w", pady=4)
+        opts.grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
         ttk.Checkbutton(opts, text="Overlay pictures (PNG)", variable=self.overlays).pack(side="left")
         ttk.Label(opts, text="   Mode").pack(side="left")
         ttk.Combobox(opts, textvariable=self.mode, values=[m for m, _ in MODES], state="readonly", width=34).pack(side="left", padx=4)
-        ttk.Checkbutton(opts, text="Low-memory tiled reading (large drawings)", variable=self.tiles).pack(side="left", padx=6)
-        ttk.Checkbutton(opts, text="Strict batches (no combined KMZ / year shapefiles)", variable=self.strict).pack(side="left")
+        opts2 = ttk.Frame(body)
+        opts2.grid(row=6, column=0, columnspan=3, sticky="w", pady=(2, 4))
+        ttk.Checkbutton(opts2, text="Low-memory tiled reading (large drawings)", variable=self.tiles).pack(side="left")
+        ttk.Checkbutton(opts2, text="Strict batches (no combined KMZ / year shapefiles)", variable=self.strict).pack(side="left", padx=12)
+        self.option_rows = (opts, opts2)
         bar = ttk.Frame(body)
-        bar.grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 8))
+        bar.grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 8))
         self.pre_btn = ttk.Button(bar, text="1. Pre-flight check", command=self._preflight)
         self.pre_btn.pack(side="left")
         self.run_btn = ttk.Button(bar, text="2. Convert all plates", command=self._convert, style="Accent.TButton")
         self.run_btn.pack(side="left", padx=8)
+        self.cancel_btn = ttk.Button(bar, text="Cancel run", command=self._cancel, state="disabled")
+        self.cancel_btn.pack(side="left")
         self.open_btn = ttk.Button(bar, text="Open output folder", command=self._open, state="disabled")
-        self.open_btn.pack(side="left")
+        self.open_btn.pack(side="left", padx=8)
         self.sig_btn = ttk.Button(bar, text="Review new signatures", command=self._review, state="disabled")
-        self.sig_btn.pack(side="left", padx=8)
-        ttk.Button(bar, text="Close", command=self.destroy).pack(side="left")
+        self.sig_btn.pack(side="left")
+        ttk.Button(bar, text="Close", command=self.destroy).pack(side="left", padx=8)
         self.text = tk.Text(body, wrap="word", height=18, font=("Consolas", 9))
-        self.text.grid(row=7, column=0, columnspan=3, sticky="nsew")
+        self.text.grid(row=8, column=0, columnspan=3, sticky="nsew")
         sb = ttk.Scrollbar(body, command=self.text.yview)
-        sb.grid(row=7, column=3, sticky="ns")
+        sb.grid(row=8, column=3, sticky="ns")
         self.text.configure(yscrollcommand=sb.set)
         body.columnconfigure(1, weight=1)
-        body.rowconfigure(7, weight=1)
+        body.rowconfigure(8, weight=1)
         self._show("Ready. Choose the drawing and press 1. Pre-flight check.")
 
     # ------------------------------------------------------------------ helpers
@@ -160,6 +167,59 @@ class IBMDialog(tk.Toplevel):
             raise ValueError("Rule library file not found.")
         return src
 
+    def _cancel(self):
+        if self.app.busy:
+            self.app._cancel()
+
+    @staticmethod
+    def _read_json(path):
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _alive(self):
+        """False once the window has been closed (a run started here goes on and reports in the main window)."""
+        try:
+            return bool(self.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _watch(self, state, on_stop):
+        """Follow a run started from this window. done() handles a finished run; a cancelled or failed one never
+        reaches it, so this says what happened here too instead of leaving the previous result on screen."""
+        if not self._alive():
+            return
+        if self.app.busy:
+            self.after(250, lambda: self._watch(state, on_stop))
+            return
+        self.cancel_btn.configure(state="disabled")
+        if not state.get("done"):
+            on_stop()
+
+    def _stopped_message(self, out, before):
+        """What a cancelled / failed run left, from the engine's own records (LATEST_ATTEMPT.json, job.json,
+        CURRENT.json): nothing was published and the current result is unchanged."""
+        out = Path(out)
+        lat = self._read_json(out / "LATEST_ATTEMPT.json")
+        cur = self._read_json(out / "CURRENT.json")
+        keep = (f"The current result is unchanged: job {cur['job_id']} ({out / cur['path']})." if cur.get("job_id") else
+                "There is no published result in this output folder yet.")
+        if not lat.get("job_id") or lat.get("job_id") == before.get("job_id"):
+            return ("Stopped before a job was started — see the status bar and the Activity tab. Nothing was published.\n\n"
+                    + keep)
+        job = out / "jobs" / lat["job_id"]
+        meta = self._read_json(job / "job.json")
+        status = meta.get("status") or lat.get("status")
+        head = {"cancelled": "⏹ CANCELLED", "failed": "🔴 FAILED", "publication_failed": "🔴 COULD NOT PUBLISH"}.get(status, f"STOPPED ({status})")
+        L = [f"{head} — nothing from this run was published.", f"Stopped while: {meta.get('stopped_while') or '—'}"]
+        if meta.get("message") and status != "cancelled":
+            L.append(f"Message: {str(meta['message'])[:400]}")
+        L += [f"Job folder: {job}", "  RUN_FAILED.md says what happened; any partial files are in partial_output_DO_NOT_USE "
+                                    "(do not use or upload them).", "", keep]
+        self.last_out = str(job)
+        return "\n".join(L)
+
     def _engine_log(self, token, log, progress):
         state = {"p": 0.0}
 
@@ -195,15 +255,23 @@ class IBMDialog(tk.Toplevel):
             write_dwg_corrections(D, C, issues, path)
             return {"issues": issues, "path": str(path), "plates": [(p["plate_no"], p["title"], p["kind"]) for p in D.plates.values()]}
 
+        state = {"done": False}
+
         def done(res):
+            state["done"] = True
             red = [i for i in res["issues"] if i["flag"] == "🔴"]
             L = [("🔴 " if red else "🟡 " if res["issues"] else "🟢 ") + f'{len(res["issues"])} item(s) to fix, {len(red)} red.',
                  f'Full list: {res["path"]}', "", "Plates found:"]
             L += [f"  {pno or '—'}  {t}  [{k}]" for pno, t, k in res["plates"]]
             L += ["", "Top items:"] + [f'  {i["flag"]} {i["what"]} — {i["where"]}: {i["detail"][:140]}' for i in (red + [i for i in res["issues"] if i["flag"] != "🔴"])[:25]]
-            self._show("\n".join(L))
             self.app.status.set("Pre-flight done: " + res["path"])
+            if self._alive():
+                self._show("\n".join(L))
+        self._show(f"Pre-flight check of {Path(src).name}… (Cancel run stops it.)")
         self.app._run(op, done)
+        self.cancel_btn.configure(state="normal")
+        self.after(250, lambda: self._watch(state, lambda: self._show(
+            "Pre-flight check stopped (cancelled or failed) — see the status bar and the Activity tab.")))
 
     def _convert(self):
         if self.app.busy:
@@ -239,12 +307,14 @@ class IBMDialog(tk.Toplevel):
                     "issues": R["issues"], "seconds": R["seconds"], "zips": sorted(R["shp"]["zips"]),
                     "published": R.get("published", True), "tool_failures": R.get("tool_failures") or {}}
 
+        state = {"done": False}
+        before = self._read_json(out / "LATEST_ATTEMPT.json")
+
         def done(res):
+            state["done"] = True
             self.last_out = res["out"]
             self.app.last_output = res["out"]
             self.app.open_button.configure(state="normal")
-            self.open_btn.configure(state="normal")
-            self.sig_btn.configure(state="normal")
             icon = {"RED": "🔴", "YELLOW": "🟡", "GREEN": "🟢"}[res["verdict"]]
             L = [f'{icon} {res["verdict"]} — {res["plates"]} plate KMZ' + (" + combined KMZ" if res["combined"] else "") +
                  f', {len(res["zips"])} shapefile zips ({res["seconds"]} s)', f'Output: {res["out"]}',
@@ -254,7 +324,10 @@ class IBMDialog(tk.Toplevel):
                      + "; ".join(f"{k}: {v}"[:160] for k, v in res["tool_failures"].items()),
                      f'Partial files kept for inspection only: {res["out"]} (see INCOMPLETE.md). Do not upload them.', ""] + L
             L += [f'  {i["flag"]} {i["what"]} — {i["where"]}: {i["detail"][:140]}' for i in sorted(res["issues"], key=lambda i: i["flag"] != "🔴")[:30]]
-            self._show("\n".join(L))
+            if self._alive():                    # the window may have been closed while the run went on
+                self.open_btn.configure(state="normal")
+                self.sig_btn.configure(state="normal")
+                self._show("\n".join(L))
             try:
                 rep = (Path(res["out"]) / "QA_REPORT.md").read_text(encoding="utf-8")
                 self.app._set_text(self.app.report_text, rep)
@@ -262,7 +335,13 @@ class IBMDialog(tk.Toplevel):
                 pass
             self.app.status.set((f'IBM export INCOMPLETE (not published): {res["out"]}' if not res["published"]
                                  else f'IBM export {res["verdict"]}: {res["out"]}'))
+        self._show(f"Converting {Path(src).name}\n→ {out}\n\nMode: {self.mode.get()}; tiled reading "
+                   f"{'on' if prm.tile_extraction else 'off'}; strict batches {'on' if not prm.batched_combined else 'off'}; "
+                   f"overlays {'on' if overlays else 'off'}.\nProgress is in the status bar and the Activity tab. Cancel run stops it; "
+                   "nothing is published unless the run finishes.")
         self.app._run(op, done)
+        self.cancel_btn.configure(state="normal")
+        self.after(250, lambda: self._watch(state, lambda: self._show(self._stopped_message(out, before))))
 
     def _open(self):
         if self.last_out:

@@ -183,9 +183,77 @@ def test_app_cancel_during_tiles_releases_everything(app, plan, tmp_path, monkey
     monkeypatch.setattr(Classifier, "add_prebuilt", add_prebuilt)
     d = _dialog(app, plan, tmp_path / "cancel_out")
     d._convert()
+    assert str(d.cancel_btn["state"]) == "normal"
     _pump(app)
     assert app.status.get() == "Cancelled."
     assert stores and all(S.db is None and not Path(S.path).exists() for S in stores)
     jobs = list((tmp_path / "cancel_out" / "jobs").iterdir())
     meta = json.loads((jobs[0] / "job.json").read_text(encoding="utf-8"))
     assert meta["status"] == "cancelled" and not (jobs[0] / "batch_work").exists()
+    assert meta["stopped_while"].startswith("batch 1 pass B: reading the bulk in tiles")
+    _settle(app)
+    shown = d.text.get("1.0", "end")                    # the window says what happened, not the previous result
+    assert "CANCELLED — nothing from this run was published" in shown and meta["stopped_while"] in shown
+    assert "no published result in this output folder yet" in shown and str(jobs[0]) in shown
+    assert str(d.cancel_btn["state"]) == "disabled"
+
+
+def _settle(app, seconds=1.0):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < seconds:
+        app.update()
+        time.sleep(0.05)
+
+
+def test_app_cancel_after_a_success_keeps_and_names_the_current_result(app, plan, tmp_path, monkeypatch):
+    from ibm_engine import kml as K
+    d = _dialog(app, plan, tmp_path / "keep_out")
+    d._convert()
+    _pump(app)
+    cur = json.loads((tmp_path / "keep_out" / "CURRENT.json").read_text(encoding="utf-8"))
+    real = K.KMLWriter.write_kmz_stream
+
+    def write(self, *a, **k):
+        app.token.cancel()                                # Cancel pressed while a plate KMZ is being written
+        return real(self, *a, **k)
+    monkeypatch.setattr(K.KMLWriter, "CHECK_EVERY", 1)
+    monkeypatch.setattr(K.KMLWriter, "write_kmz_stream", write)
+    d._convert()
+    _pump(app)
+    _settle(app)
+    assert app.status.get() == "Cancelled."
+    assert json.loads((tmp_path / "keep_out" / "CURRENT.json").read_text(encoding="utf-8")) == cur
+    shown = d.text.get("1.0", "end")
+    assert "CANCELLED" in shown and "writing the KMZ of plate" in shown and f"The current result is unchanged: job {cur['job_id']}" in shown
+
+
+def test_closing_the_ibm_window_during_a_run_keeps_the_app_working(app, plan, tmp_path):
+    """The run goes on after its window is closed; when it finishes the main window shows the result, and the app's
+    event loop keeps working (a callback on a destroyed window used to stop it: the app then hung on 'Working...')."""
+    d = _dialog(app, plan, tmp_path / "closed_out")
+    d._convert()
+    d.destroy()
+    _pump(app)
+    _settle(app, 0.5)
+    assert app.status.get().startswith("IBM export"), app.status.get()
+    assert json.loads((tmp_path / "closed_out" / "CURRENT.json").read_text(encoding="utf-8"))["job_id"]
+    seen = []
+    app._run(lambda token, log, progress: 42, seen.append)        # the next operation still completes
+    _pump(app, timeout=30)
+    _settle(app, 0.3)
+    assert seen == [42]
+
+
+def test_ibm_window_is_reused_and_its_options_fit(app):
+    d1 = app._ibm_plan()
+    d2 = app._ibm_plan()
+    try:
+        assert d1 is d2                                   # a second click brings the window back, never a second window
+        d1.update_idletasks()
+        width = 860 - 2 * 14                              # default geometry minus the body padding
+        assert all(r.winfo_reqwidth() <= width for r in d1.option_rows), [r.winfo_reqwidth() for r in d1.option_rows]
+    finally:
+        d1.destroy()
+    d3 = app._ibm_plan()                                  # closed: the next click opens a fresh one
+    assert d3 is not d1
+    d3.destroy()

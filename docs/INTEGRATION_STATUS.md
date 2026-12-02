@@ -218,14 +218,47 @@ Still whole: the base drawing of a grouped batch, overlay pictures, each plate's
 **Year shapefiles say why they are absent.** `statuses.files.year_shapefiles` (manifest, both modes) and the report's area table give each `Working_YearN` a status:
 
 * `written`
-* `no_working_lines`: nothing on the year's plate is classified as that year's working. A year missing from the year-colour index is named.
-* `no_new_area`: the year's lines enclose no new area.
+* `no_recognised_working` (renamed from `no_working_lines` in `977632f`; `review: true`): no line on the year's plate was *recognised* as that year's working. A year missing from the year-colour index is named. The detail and a 🟡 review item say that the year's working may be drawn but not recognised, and that this does not show there is no working.
+* `no_new_area` (`review: true`): the recognised lines enclose no new area. Same caveat.
 * `plate_not_exported`
 * `not_produced_strict`
 
-On the 1.75 GB drawing, Year II is `no_working_lines`. No line on any plate is classified as year-II working, and the year-colour index read from the drawing is "I = ACI 5, III = ACI 200, IV = ACI 3, V = ACI 230", with no year II. Possible year-II linework on plate 5B is among its unresolved lines. This is a drawing / review question, not an export failure.
+On the 1.75 GB drawing, no Working_Year2 file is produced. No line was recognised as year-II working, and the year-colour index read from the drawing is "I = ACI 5, III = ACI 200, IV = ACI 3, V = ACI 230", with no year II. Possible year-II linework on plate 5B is among its unresolved lines. **This is unrecognised linework that needs review. It is not evidence that year II has no mining activity or no new area, and it is not an export failure.** The saved benchmark output predates these fields; see the smoke-check section below for the fresh run.
 
-**Open.**
+**Open (as of `29aba89`).** Publication of runs with a plate-level write error was decided in `977632f` (see below). App smoke checks and an independent output review were done on 2 December (see below).
 
-* A run whose only problem is a plate-level write error is still published as the current result, marked incomplete (`complete: false`, 🔴). Whether such a run should move `CURRENT.json` is a publication-policy decision, not changed here.
-* App smoke checks (beyond the automated `App`/`IBMDialog` tests) and an independent output review, including Google Earth and survey controls, remain before merging into `main`.
+## Update — publication rule for incomplete runs (`977632f`, 2 December 2026)
+
+A run in which the tool failed to write a plate KMZ or the combined KMZ is an output-generation failure, not a finding about the drawing. It never replaces the last complete export: its files go to `jobs/<id>/output_INCOMPLETE/` with `INCOMPLETE.md`; `job.json` and `LATEST_ATTEMPT.json` say `incomplete`; `CURRENT.json` is not touched; the CLI exits 4 and prints `published: false` with the reason; the app says "INCOMPLETE — NOT published". Source / review RED findings (e.g. a plate the drawing cannot support) still publish. Tests: `test_plate_write_failure_never_replaces_the_last_complete_output` (single and tiled batched), `test_source_red_still_publishes`.
+
+## Update — hands-on app smoke check, Google Earth and survey-control review (2 December 2026)
+
+Record, with screenshots, scripts and outputs: `C:/Users/Dhruv/Documents/Codex/2026-10-13/ju/inspection/claude_app_smoke_20261202/SMOKE_CHECK.md`. The app was the integration worktree's `app.py` run with the legacy venv interpreter and the dependencies folder on `PYTHONPATH`; the launcher's first-run `pip install` was not exercised. The source drawings were only read (size and modification time unchanged).
+
+| Run | Drawing, settings | What was done | Result |
+|---|---|---|---|
+| A | `updated.dxf` (51.6 MB), Auto → single pass, overlays, tiles on, strict off | full conversion | RED (drawing findings), 10 plate KMZ + combined + 8 shapefile zips, 68.7 s; published; 20 deliverables identical to the v5.2 single-pass hashes |
+| B | same, Batched | Cancel in batch 1 pass B | cancelled; `partial_output_DO_NOT_USE` holds only its README; no `batch_work`, store or temp file; CURRENT and all 63 files of Run A unchanged |
+| C | same, Auto | Cancel while plate KMZs were being written | cancelled while "writing the KMZ of plate 10"; the 4 finished KMZs kept (valid ZIPs) under `partial_output_DO_NOT_USE`; no `.body.tmp`; Run A unchanged |
+| D | 1.75 GB drawing, Auto → batched, tiles | Cancel during tile extraction (dialog's own Cancel button) | cancelled while "batch 1 pass B: reading the bulk in tiles"; `batch_work` (123 MB subset, stores, index) removed; no CURRENT created; app responsive |
+| E | `updated.dxf`, Auto, final code | full conversion | published; 60/61 files byte-identical to Run A (only `QA_REPORT.md` timings differ); year-status fields present in manifest, `job.json`, `CURRENT.json` |
+| G | `updated.dxf`, Auto | IBM window closed 4 s into the run | run published; the main window showed the result and re-enabled its buttons |
+| H | `updated.dxf`, Auto | reopened, started, Cancel run | cancelled during Step 1 (~10 s: no cancel point inside the DXF read); window named the unchanged current result (G) |
+
+Cancel latency: Cancel is honoured between steps, tiles, plates and every 2,000 placemarks, not inside ezdxf's reader. A cancel during a whole-file read waits for the read (≈10 s for updated.dxf in single pass; ≈80–105 s for a grouped batch's base drawing of the 1.75 GB drawing). Not changed.
+
+Fixed during the check:
+
+* **The job did not say where a cancel stopped.** In batched mode `stopped_while` was only "batch N pass B (classify, build, write, check)", in single pass "reading the drawing" for steps 1–9. Now pass B records its sub-stage (reading the base drawing / reading the bulk in tiles / classifying / writing the KMZ of plate …) and single pass records the current "Step N" line. Test: `test_cancel_names_the_stage_and_keeps_the_last_complete_output` (single and tiled; cancel during extraction/classification and inside a plate's KMZ stream; checks stage name, no temp/partial file, valid partial KMZs, CURRENT and the last output byte-identical).
+* **The IBM window kept showing the previous run's result after a cancel or failure**, and only the main window had a Cancel button. The window now has **Cancel run**, says "Converting …" when a run starts, and after a cancel or failure reports it from the engine's own records (status, stopped while, job folder, and that the current result is unchanged). Tests in `tests/test_entry_points.py`.
+* **The options row overflowed** (the "Strict batches" check box was cut off at the default width): two rows now. **A second click on the IBM button opened a second IBM window** behind the main one; it now brings back the existing window, which stays above the main window. Tests in `tests/test_entry_points.py`.
+* **Closing the IBM window during a run hung the app afterwards** (found in code review, reproduced by a test): the run's result callback hit the destroyed window, the `TclError` escaped `App._poll` before it rescheduled itself, and the app stayed on "Working..." for every later operation. `_poll` now always reschedules and logs a failing callback; the IBM window's callbacks update only widgets that still exist (the main window's status and report still show the result). Test: `test_closing_the_ibm_window_during_a_run_keeps_the_app_working`.
+
+Checked, not changed:
+
+* Memory after a cancel: the app process kept about 1.6 GB private after Run D. In a probe on `updated.dxf`, no engine / ezdxf / shapely object survives a cancel, and a full run after the cancel peaked at 785 MB against 789 MB in a fresh process, so the retained memory is allocator-held and reused, not leaked. Not repeated on the 1.75 GB drawing.
+* Two `%TEMP%\mineplan-plates-*` folders found earlier came from running the new cleanup tests against the pre-fix code on purpose (11:37); no current path leaves one.
+
+**Google Earth Pro** (copies of the Run A KMZs; imagery dated 17 Dec 2023): the SURFACE PLAN and combined KMZs load with their folders, styles and per-placemark source handles (e.g. lease polygon "DXF handle 711DD, POLYLINE"); unresolved geometry is kept and labelled with the competing meanings. The 4 ha lease lies on a rocky ridge beside a larger excavated area; the drawn road's northern branch follows a track visible in the imagery. Some drawn existing pits (e.g. PIT-4) have no clear counterpart in the 2023 imagery. This is a qualitative check only.
+
+**Survey controls.** No independent survey controls are available for ML 130/2008. The only controls are the 4 lease-pillar coordinates printed on the drawing, which the engine itself uses to georeference. An independent read of all 11 KMZs (plain zip/XML + pyproj, no engine code) finds each pillar placemark ≤ 0.001 m from its printed DMS, lease corners 0.026–0.062 m from the pillars (report: RMS 0.048 m, max 0.062 m), identical lease polygon and pillars in every KMZ, and a geodesic lease area of 4.002 ha against the declared 4.00 ha. **This shows agreement with the drawing's own coordinates, not survey accuracy; geographic accuracy remains unmeasured.**

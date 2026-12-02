@@ -291,7 +291,11 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
     if prepared is not None:
         D, C = prepared
     else:
-        D, C = analyse(dxf, mapping, rules, params, log, cancel=cancel)
+        def log_step(msg):                            # a cancelled / failed job then says which of steps 1-9 stopped
+            if msg.startswith("Step"):
+                step["name"] = msg.strip()[:100]
+            log(msg)
+        D, C = analyse(dxf, mapping, rules, params, log_step, cancel=cancel)
     held["C"] = C
     D.provenance = provenance or getattr(D, "provenance", {}) or {}
     B = Builder(D, C, params)

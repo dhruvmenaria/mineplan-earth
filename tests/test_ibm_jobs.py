@@ -195,6 +195,73 @@ def test_plate_write_failure_never_replaces_the_last_complete_output(tmp_path, m
     assert man["complete"] is False and man["plate_export_failures"]
 
 
+@pytest.mark.parametrize("mode", ["single", "tiled"])
+@pytest.mark.parametrize("when", ["extraction", "writing"])
+def test_cancel_names_the_stage_and_keeps_the_last_complete_output(tmp_path, monkeypatch, mode, when):
+    """What the app's Cancel button does while the drawing is being read / classified and while a plate's KMZ is
+    being streamed: the job says which stage stopped, no temporary file is left, no half-written KMZ remains, and
+    the last complete output stays current and byte-for-byte unchanged."""
+    import dataclasses
+    import tempfile
+    import zipfile
+    from ibm_engine import kml as K
+    from ibm_engine import large
+    from ibm_engine.params import DEFAULT
+    prm = dataclasses.replace(DEFAULT, **({"batched_mode": "single"} if mode == "single"
+                                          else {"batched_mode": "batched", "batch_mb": 0.05, "tile_mb": 0.01}))
+    dxf = S.make_large_plan(str(tmp_path / "l.dxf"), contours_per_plate=40)
+    root = tmp_path / "out"
+    good = run(dxf, root, params=prm, **QUIET)
+    before, cur = _files(good["out"]), _cur(root)
+    temp_before = set(Path(tempfile.gettempdir()).glob("mineplan-*"))
+
+    class Stop(Exception):
+        pass
+    Stop.__name__ = "CancelledError"
+    armed = {"on": False}
+
+    def cancel():                                     # the app's cancel callback: raises once the user has pressed Cancel
+        if armed["on"]:
+            raise Stop("cancelled by the user")
+
+    def log(msg):
+        if mode == "single" and when == "extraction" and msg.startswith("Steps 7"):
+            armed["on"] = True                        # Cancel pressed while the plates are being classified
+    if mode == "tiled" and when == "extraction":
+        real_tiles = large.extract_tiles
+
+        def tiles(*a, **k):
+            armed["on"] = True                        # Cancel pressed while the bulk is read in tiles
+            return real_tiles(*a, **k)
+        monkeypatch.setattr(large, "extract_tiles", tiles)
+    if when == "writing":
+        monkeypatch.setattr(K.KMLWriter, "CHECK_EVERY", 1)                 # the stream itself sees the cancel
+        real_write = K.KMLWriter.write_kmz_stream
+
+        def write(self, *a, **k):
+            armed["on"] = True                        # Cancel pressed while the first plate KMZ is being written
+            return real_write(self, *a, **k)
+        monkeypatch.setattr(K.KMLWriter, "write_kmz_stream", write)
+    with pytest.raises(Stop) as ei:
+        run(dxf, root, params=prm, cancel=cancel, log=log, overlays=False)
+    job = Path(ei.value.job_dir)
+    meta = _job(root, job.name)
+    expect = {("single", "extraction"): "Steps 7", ("tiled", "extraction"): "batch 1 pass B: reading the bulk in tiles",
+              ("single", "writing"): "writing the KMZ of plate",
+              ("tiled", "writing"): "batch 1 pass B: writing the KMZ of plate"}[(mode, when)]
+    assert meta["status"] == "cancelled" and meta["stopped_while"].startswith(expect), meta["stopped_while"]
+    assert expect.split(":")[0] in (job / "RUN_FAILED.md").read_text(encoding="utf-8")
+    assert _latest(root)["job_id"] == job.name and _latest(root)["status"] == "cancelled"
+    assert _cur(root) == cur and _files(good["out"]) == before                 # the last complete output is untouched
+    assert not (job / "output").exists() and not (job / "batch_work").exists() and not (job / "staging").exists()
+    left = [p.name for p in job.rglob("*") if p.name.endswith((".tmp", ".sqlite", ".sqlite-wal", ".sqlite-shm", ".dxf"))]
+    assert left == []
+    for p in job.rglob("*.kmz"):                                               # no half-written KMZ
+        with zipfile.ZipFile(p) as z:
+            assert z.testzip() is None
+    assert set(Path(tempfile.gettempdir()).glob("mineplan-*")) <= temp_before
+
+
 def test_source_red_still_publishes(tmp_path):
     """A plate the drawing cannot support (here: its lease does not match) is a source finding: the run is RED and
     incomplete in its report, but it is not an output-generation failure, so it is published."""

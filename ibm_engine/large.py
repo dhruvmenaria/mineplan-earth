@@ -917,12 +917,32 @@ def pass_a(ix, work, glob, plates, batch, rules, mapping, params, log, cancel, f
     return out
 
 
-def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, cancel, overlays, facts=None):
+class _BatchStep(dict):
+    """The job's step record seen from inside one batch: every name set here is prefixed with the batch, so a
+    cancelled or failed job says which sub-stage stopped (e.g. "batch 1 pass B: reading the bulk in tiles")."""
+
+    def __init__(self, outer, batch_id):
+        super().__init__(name=f"batch {batch_id} pass B")
+        self.outer, self.prefix = outer, f"batch {batch_id} pass B: "
+        self._sync()
+
+    def __setitem__(self, k, v):
+        super().__setitem__(k, self.prefix + v if k == "name" else v)
+        self._sync()
+
+    def _sync(self):
+        if self.outer is not None:
+            self.outer["name"] = dict.__getitem__(self, "name")
+
+
+def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, cancel, overlays, facts=None, step=None):
     from .classify import Classifier
     from .pipeline import _run_into
+    step = _BatchStep(step, batch["id"])
     sub = Path(work) / f"batch{batch['id']}.dxf"
     if facts is not None:
         facts.update({"subset entities": batch.get("entities"), "subset source MB": batch.get("subset_mb")})
+    step["name"] = "reading the base drawing"
     D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], context, ix)
     D.cut_regions()
     C = Classifier(D, params)
@@ -933,13 +953,14 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
         # writing and checks; a failure or cancellation anywhere in between still closes every connection and
         # removes the files (Windows cannot delete batch_work while a SQLite file is open)
         if tiled(params):
+            step["name"] = "reading the bulk in tiles"
             extract_tiles(ix, work, D, C, batch, params, log, cancel, facts)
         D.copy_test()
         D.check_cancel()
+        step["name"] = "classifying"
         C.run(log)
         bdir = Path(work) / f"batch{batch['id']}_out"
         bdir.mkdir(exist_ok=True)
-        step = {"name": f"batch {batch['id']}"}
         R = _run_into(str(sub), bdir, mapping, rules, params, log, overlays, step, cancel=cancel, prepared=(D, C), batch=batch)
     finally:
         left = C.close()
@@ -1345,7 +1366,7 @@ def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=No
             step["name"] = f"batch {b['id']} pass B (classify, build, write, check)"
             chk()
             summaries.append(stages.run(f"4B batch {b['id']}/{len(batches)}: classify, build, write, check", pass_b, ix, work, glob, plates, b,
-                                        context, rules, mapping, params, log, chk, overlays, stages.facts))
+                                        context, rules, mapping, params, log, chk, overlays, stages.facts, step=step))
         step["name"] = "merging the batches"
         R = stages.run("5 merge", merge, ix, D0, glob, plates, batches, summaries, out, params, stages, overlays, provenance or {})
         R["runtime"]["stages"] = stages.rows
