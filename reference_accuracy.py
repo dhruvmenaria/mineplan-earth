@@ -197,14 +197,22 @@ def _desc_value(description, key):
 
 
 def _coords(text):
+    """(lon, lat) of every coordinate tuple. A value that is not a number is kept as NaN rather than dropped, so
+    vertex numbers stay as written and the geometry can be refused as a whole (see _valid_lonlat)."""
     out = []
     for token in (text or "").split():
         parts = token.split(",")
         if len(parts) >= 2:
-            lon, lat = float(parts[0]), float(parts[1])
-            if math.isfinite(lon) and math.isfinite(lat):
-                out.append((lon, lat))
+            try:
+                lon, lat = float(parts[0]), float(parts[1])
+            except ValueError:
+                lon = lat = math.nan
+            out.append((lon, lat))
     return out
+
+
+def _valid_lonlat(lon, lat):
+    return math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90
 
 
 def _open_kml(path):
@@ -713,18 +721,24 @@ def _parse_checkpoint(r):
             given = "latitude/longitude (WGS 84)"
         elif (r.get("easting") or "").strip():
             crs = CRS.from_user_input((r.get("crs") or "").strip())
-            lon, lat = Transformer.from_crs(crs, 4326, always_xy=True).transform(
-                float(r.get("easting", "")), float(r.get("northing", "")), errcheck=True)
+            e, n = float(r.get("easting", "")), float(r.get("northing", ""))
+            if not (math.isfinite(e) and math.isfinite(n)):
+                return None, f"easting/northing {e!r}/{n!r} are not finite numbers"
+            lon, lat = Transformer.from_crs(crs, 4326, always_xy=True).transform(e, n, errcheck=True)
             given = f"easting/northing ({crs.to_string()})"
         else:
             return None, "no position (latitude/longitude or easting/northing/crs)"
     except Exception as exc:                   # noqa: BLE001 — any unreadable position is reported for that row
         return None, f"position not readable: {exc}"
+    if not _valid_lonlat(lon, lat):
+        return None, f"position is not a finite latitude/longitude in range (got {lat!r}, {lon!r})"
     prec = (r.get("precision_m") or "").strip()
     try:
         prec = float(prec) if prec else None
     except ValueError:
         return None, f"precision_m {prec!r} is not a number"
+    if prec is not None and not (math.isfinite(prec) and prec >= 0):
+        return None, f"precision_m {prec!r} must be a finite number of metres, 0 or more"
     at = (r.get("at_calibration_control") or "").strip().lower()
     return {"point_id": pid, "handle": h, "vertex": int(vertex) if vertex else None, "lat": lat, "lon": lon,
             "position_given_as": given, "method": (r.get("method") or "").strip(), "precision_m": prec,
@@ -758,6 +772,9 @@ def _error(ref, out):
 def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_approved_by=None,
                       printed_same_m=PRINTED_SAME_M):
     """Compare independent checkpoints with the delivered KMZ/KML (engine output folder, files)."""
+    if tolerance_m is not None and not (isinstance(tolerance_m, (int, float)) and math.isfinite(tolerance_m)
+                                        and tolerance_m > 0):
+        raise ValueError(f"tolerance_m {tolerance_m!r} must be a positive, finite number of metres")
     files = _output_files(outputs)
     fields, rows, encoding = _read_csv(checkpoints_csv)
     missing = [f for f in ("point_id", "handle", "method", "verified_by") if f not in fields]
@@ -774,7 +791,7 @@ def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_a
         seen.add(p["point_id"])
         points.append(p)
     wanted = {p["handle"] for p in points}
-    geoms, printed = collections.defaultdict(dict), []
+    geoms, invalid, printed = collections.defaultdict(dict), collections.defaultdict(set), []
     file_hashes = {}
     for f in files:
         file_hashes[str(f)] = _sha256(f)
@@ -783,8 +800,10 @@ def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_a
             if "printed on plate" in d:
                 lat, lon = _desc_value(d, "Latitude"), _desc_value(d, "Longitude")
                 try:
-                    printed.append({"name": _desc_value(d, "Pillar") or pm["name"], "lat": float(lat.split()[0]),
-                                    "lon": float(lon.split()[0]), "file": f.name})
+                    c = {"name": _desc_value(d, "Pillar") or pm["name"], "lat": float(lat.split()[0]),
+                         "lon": float(lon.split()[0]), "file": f.name}
+                    if _valid_lonlat(c["lon"], c["lat"]):
+                        printed.append(c)
                 except (AttributeError, ValueError, IndexError):
                     pass
             if "[DERIVED]" in pm["name"] or pm["name"].endswith("hatch pattern"):
@@ -792,6 +811,9 @@ def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_a
             for h in pm["handles"]:
                 if h in wanted:
                     for kind, rings in pm["geometries"]:
+                        if not all(_valid_lonlat(x, y) for ring in rings for x, y in ring):
+                            invalid[h].add(f.name)     # refused whole: a dropped vertex would renumber the rest
+                            continue
                         key = (kind, tuple((round(x, 9), round(y, 9)) for x, y in _vertices(kind, rings)))
                         geoms[h].setdefault(key, {"kind": kind, "vertices": _vertices(kind, rings),
                                                   "all_vertices": _all_vertices(kind, rings), "files": set()})["files"].add(f.name)
@@ -807,7 +829,10 @@ def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_a
                                if same else "at a calibration control" if p["at_control"] else
                                "away from calibration controls" if p["at_control"] is False else "relation to controls not stated")
         cands = list(geoms.get(p["handle"], {}).values())
-        if not cands:
+        if p["handle"] in invalid:
+            row["status"] = ("not scored: the export holds a geometry with non-finite or out-of-range coordinates "
+                             f"for this handle ({', '.join(sorted(invalid[p['handle']]))})")
+        elif not cands:
             row["status"] = "not in output"
         elif p["vertex"] is not None:
             lines = [c for c in cands if c["kind"] != "Point"]
@@ -837,7 +862,10 @@ def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_a
         if row["status"] == "scored":
             out = row.pop("out")
             de, dn, d = _error(ref, out)
-            row.update(output_lon=out[0], output_lat=out[1], error_east_m=de, error_north_m=dn, error_m=d)
+            if all(math.isfinite(v) for v in (de, dn, d)):
+                row.update(output_lon=out[0], output_lat=out[1], error_east_m=de, error_north_m=dn, error_m=d)
+            else:
+                row["status"] = "not scored: the error could not be computed as a finite distance"
         if not row["method"] or not row["verified_by"]:
             row["independence"] = "unverified: method or verified_by missing"
         results.append(row)
@@ -1021,15 +1049,18 @@ def coord_markdown(r):
 
 def _write_report(result, out, markdown):
     if not out:
-        print(json.dumps({k: v for k, v in result.items() if k not in ("results", "points")}, indent=1, default=str))
+        print(json.dumps({k: v for k, v in result.items() if k not in ("results", "points")}, indent=1, default=str,
+                         allow_nan=False))
         return
     out = Path(out)
     for p in (out.with_suffix(".json"), out.with_suffix(".md")):
         if p.exists():
             raise ValueError(f"{p} exists; choose a new report name.")
+    text = json.dumps(result, ensure_ascii=False, indent=1, default=str, allow_nan=False)   # standard JSON only
+    md = markdown(result)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.with_suffix(".json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-    out.with_suffix(".md").write_text(markdown(result), encoding="utf-8")
+    out.with_suffix(".json").write_text(text, encoding="utf-8")
+    out.with_suffix(".md").write_text(md, encoding="utf-8")
     print(f"{result['status']}: wrote {out.with_suffix('.md')} and {out.with_suffix('.json')}")
 
 

@@ -510,6 +510,83 @@ def test_rows_alone_never_reach_the_nssda_minimum(tmp_path):
     assert (s["sites"], s["observations"]) == (19, 20) and s["nssda_95_m"] is None
 
 
+def _strict_json(text):
+    def refuse(constant):
+        raise AssertionError(f"non-standard JSON constant {constant}")
+    return json.loads(text, parse_constant=refuse)
+
+
+def test_non_finite_and_out_of_range_checkpoint_values_are_rejected(tmp_path, export):
+    out, _, _ = export
+    utm = Transformer.from_crs(4326, 32643, always_xy=True).transform(LON0, LAT0)
+    good = {"handle": "1A1", "latitude": f"{LAT0:.10f}", "longitude": f"{LON0:.10f}", "at_calibration_control": "no"}
+    en = {"handle": "1A1", "crs": "EPSG:32643", "at_calibration_control": "no"}
+    cp = _checkpoints(tmp_path / "cp.csv", [
+        dict(good, point_id="OK"),
+        dict(en, point_id="E-NAN", easting="nan", northing=f"{utm[1]:.3f}"),
+        dict(en, point_id="N-INF", easting=f"{utm[0]:.3f}", northing="inf"),
+        dict(en, point_id="N-HUGE", easting=f"{utm[0]:.3f}", northing="1e400"),
+        dict(en, point_id="E-FAR", easting="1e15", northing="1e15"),
+        dict(good, point_id="LAT-95", latitude="95"),
+        dict(good, point_id="P-NAN", precision_m="nan"),
+        dict(good, point_id="P-NEG", precision_m="-0.01"),
+        dict(good, point_id="P-INF", precision_m="inf"),
+    ])
+    r = RA.score_coordinates([out], cp)
+    reasons = {x["point_id"]: x["reason"] for x in r["rejected_rows"]}
+    assert sorted(reasons) == sorted(["E-NAN", "N-INF", "N-HUGE", "E-FAR", "LAT-95", "P-NAN", "P-NEG", "P-INF"])
+    assert all("not finite" in reasons[k] for k in ("E-NAN", "N-INF", "N-HUGE"))
+    assert all("precision_m" in reasons[k] for k in ("P-NAN", "P-NEG", "P-INF"))
+    assert [p["point_id"] for p in r["points"]] == ["OK"]                 # rejected rows are in no denominator
+    assert r["status"] == "measured_on_1_independent_sites" and r["observations_scored"] == 1
+    RA._write_report(r, tmp_path / "rep", RA.coord_markdown)
+    _strict_json((tmp_path / "rep.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("tol", [0, -0.5, math.nan, math.inf])
+def test_tolerance_must_be_positive_and_finite(tmp_path, export, tol):
+    out, _, _ = export
+    cp = _checkpoints(tmp_path / "cp.csv", [{"point_id": "OK", "handle": "1A1", "latitude": f"{LAT0:.10f}",
+                                             "longitude": f"{LON0:.10f}"}])
+    with pytest.raises(ValueError, match="tolerance_m"):
+        RA.score_coordinates([out], cp, tolerance_m=tol, tolerance_approved_by="QP")
+    assert RA.main(["coord-score", str(out), "--checkpoints", str(cp), "--tolerance-m", str(tol),
+                    "--tolerance-approved-by", "QP", "--out", str(tmp_path / "rep")]) == 2
+    assert not (tmp_path / "rep.json").exists()
+
+
+def test_non_finite_output_coordinates_are_not_scored(tmp_path):
+    a, b, c = (_move(LON0, LAT0, e, 0) for e in (0, 50, 100))
+    line = (f"<LineString><coordinates>{a[0]:.10f},{a[1]:.10f},0 inf,{b[1]:.10f},0 "
+            f"{c[0]:.10f},{c[1]:.10f},0</coordinates></LineString>")
+    kmz = _kmz(tmp_path / "o.kmz", [
+        _pm("WELL", [("Source", "DXF handle 1A1, INSERT, layer x")], _pt(math.nan, math.nan)),
+        _pm("ROAD", [("Source", "DXF handle 2B2, LWPOLYLINE, layer x")], line),
+        _pm("BAD", [("Source", "DXF handle 4D4, INSERT, layer x")], _pt(LON0, 95.0)),
+        _pm("BORE", [("Source", "DXF handle 3C3, INSERT, layer x")], _pt(*_move(LON0, LAT0, 0.3, 0.4)))])
+    pos = {"latitude": f"{LAT0:.10f}", "longitude": f"{LON0:.10f}"}
+    cp = _checkpoints(tmp_path / "cp.csv", [
+        dict(pos, point_id="W", handle="1A1"),
+        dict(pos, point_id="R2", handle="2B2", vertex="2"),
+        dict(point_id="R3", handle="2B2", vertex="3", latitude=f"{c[1]:.10f}", longitude=f"{c[0]:.10f}"),
+        dict(pos, point_id="B", handle="4D4"),
+        dict(pos, point_id="OK", handle="3C3")])
+    r = RA.score_coordinates([kmz], cp)
+    p = {x["point_id"]: x for x in r["points"]}
+    for k in ("W", "R2", "R3", "B"):              # R3 is not scored against a renumbered vertex either
+        assert p[k]["status"].startswith("not scored: the export holds a geometry with non-finite"), k
+        assert p[k]["error_m"] is None
+    assert p["OK"]["status"] == "scored" and r["status"] == "measured_on_1_independent_sites"
+    RA._write_report(r, tmp_path / "rep", RA.coord_markdown)
+    _strict_json((tmp_path / "rep.json").read_text(encoding="utf-8"))
+
+
+def test_a_report_with_a_non_finite_value_is_refused_whole(tmp_path):
+    with pytest.raises(ValueError):
+        RA._write_report({"status": "x", "value": math.nan}, tmp_path / "rep", lambda r: "")
+    assert not (tmp_path / "rep.json").exists() and not (tmp_path / "rep.md").exists()
+
+
 def test_document_type_declarations_are_refused(tmp_path):
     bad = tmp_path / "x.kml"
     bad.write_text('<?xml version="1.0"?><!DOCTYPE kml [<!ENTITY a "b">]><kml><Document/></kml>', encoding="utf-8")
