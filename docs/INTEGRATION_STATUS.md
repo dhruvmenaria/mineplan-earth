@@ -305,8 +305,22 @@ Full suite after these fixes (`68f1ee7`, run alone): **394 passed, 2 skipped** (
 
 Still open:
 
-* a batched pre-flight lists drafting items only; output checks (written KMZ, shapefiles, derived areas) exist only after a conversion;
+* a pre-flight (single-pass or batched) lists drafting and classification items only; output checks (written KMZ, shapefiles, derived areas) exist only after a conversion. Since `3094c29` it says so wherever its result is shown (see below);
 * bulk objects that stay unread after the first grouped reading are flagged for review; cross-part classification evidence carries each record's primary reading only (F2 limits, documented in README);
 * layout checks ran at 100 % scaling on this 1920×1080 display; other scalings are covered by the `fit_window` unit test, not by a screenshot on a scaled display;
 * cancellable reads and progress were not changed in this round: a cancel that arrives during one whole-file read takes effect when that read ends (the cancel above landed during tiled reading and stopped 8 s after the request);
 * coverage is not accuracy: geographic accuracy remains unmeasured, and QP review is still required.
+
+## Update — independent review of the fix branch (3 December 2026)
+
+Review: `inspection/claude_validation_fixes_20261203/INDEPENDENT_REVIEW.md` (tip `05d8f3a`: suite 394 passed / 2 skipped; F1, F2 and the screenshots confirmed; two follow-ups and a scope request). Its probe outputs are kept as reviewed in `independent_probes_as_reviewed/`. Rerunning `independent_review_probes.py` on `05d8f3a` reproduced both follow-ups (`independent_probes_rerun_c81d585.log`). One fix per commit, failing regressions first:
+
+| Review item | Commit | Fix | Verified on |
+|---|---|---|---|
+| F4 follow-up: parts that swap roles (a hole and a separate closed line) scored 100 % though the filled area grew 50 % | `d8f6cce` | parts are compared one for one, by kind; a polygon pairs only if its outer ring, its number of holes and each of its holes are within the tolerance (one-for-one pairing by augmenting paths, so near-duplicate parts cannot block it); a different count per kind is a "parts" error; each error names every difference (missing / added / changed hole, outline, line, point); among equally near output placemarks one that matches part for part is preferred | the review's probe: 100 % → 0 %, "changed hole; line", 30 m; new regressions (hole moved to another part, polygon written as a closed line, polygon and line swapping roles) fail on `05d8f3a`; a real 4,290-placemark export compared with itself: 100 %, 15 s as before (it also exposed a degenerate one-point ring, now handled) |
+| F3 follow-up: a present but unusable `manifest.json` was ignored and the part folders set aside (PASS); string part rows raised `AttributeError` | `eddbe5a` | a manifest beside the file must name this file and list exactly the part folders, in order, with well-formed rows (a skipped part has no file but a reason); otherwise the folders are kept, the packaging report gives the problem and a "packaging" review item carries it. Without a manifest the level is still set aside, described as a heuristic, not confirmed by a manifest | the review's three probes now report "not valid JSON", "for 'something_else.kmz'", "part 1 is a str"; ten bad-manifest regressions; saved real Mitra comparison rerun (`f3_verify_check_after_review.json`): the pre-F2 grouped export still shows geometry 6, categories 174, presence 1, the fixed one matches the normal export, both confirmed by their real manifests |
+| Pre-flight scope not visible: 0 🔴 in the 1.75 GB pre-flight vs 12 invalid outlines in the export | `3094c29` | `PREFLIGHT_CHECKS` lists the checks run and those deferred to export; shown in the result and `PREFLIGHT.json` (`checks`), at the top of the corrections list (both modes), in the CLI and in the IBM window: "zero 🔴 items here are not clearance for export" | tests of the result, record and list in both modes, the CLI and the window |
+
+The 15-minute 1.75 GB pre-flight was not rerun for `3094c29`: it changes only what is written around the same items.
+
+Full suite after these fixes (`3094c29`, run alone): **417 passed, 2 skipped** (the same two: ML242 drawing and golden corpus) in 563 s (`full_suite_after_review_fixes.log`). Still open as listed above: cancellable whole-file reads, geographic accuracy (unmeasured), QP review.
