@@ -226,3 +226,19 @@ def test_government_purpose_reproduces_the_normal_government_package(exports, tm
     import json
     manifest = json.loads(next((tmp_path / "grouped").rglob("manifest.json")).read_text(encoding="utf-8"))
     assert set(manifest["whole_drawing_decisions"]) == {"ENVIRONMENT PLAN", "SURFACE PLAN"}
+
+
+def test_source_verifier_reads_the_grouped_export_like_the_normal_one(exports):
+    """F3: the part folders of COMPLETE PLAN.kmz are packaging; the verdict and counts equal the normal export's."""
+    import verifier
+    whole, grouped, _ = exports
+    options = converter.Options(grouped["report"]["source"], source_crs="EPSG:32643", location_confirmed=True,
+                                plan_ids=tuple(grouped["report"]["frozen_settings"]["plan_ids"]))
+    normal = verifier.verify_export(options, whole["output"])
+    packaged = verifier.verify_export(options, grouped["output"])
+    assert normal["status"] in {"match", "review"}
+    assert packaged["status"] == normal["status"]
+    assert packaged["comparison"]["counts"] == normal["comparison"]["counts"]
+    packaging = packaged["comparison"]["packaging"]
+    assert packaging["unwrapped"] and packaging["manifest"] and packaging["part_folders"][0] == "CORE"
+    assert "Packaging: grouped export" in verifier.format_report(packaged)

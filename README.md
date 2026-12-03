@@ -345,6 +345,16 @@ uses Hausdorff distance; polygon comparisons also report overlap percentage.
 This permits comparison with geometrically equivalent KML from other tools while
 still flagging actual boundary displacement.
 
+Every difference names its kind: geometry, labels, categories/folders, CAD
+identity, missing metadata, missing or extra, ambiguous pairing, or unreadable.
+The report counts each kind separately. A grouped export's `COMPLETE PLAN.kmz`
+wraps each converted part in one top-level folder (`CORE`, `BULK-0001`, …).
+That one level is treated as packaging and reported as such, but only when
+every top-level folder is a part folder, the reference has none, and the
+`manifest.json` beside the file (if present) lists exactly those parts. Every
+placemark inside is still compared, so real changes are reported; folders
+nested deeper are compared as they are.
+
 ## Large DXF Mode
 
 **Grouped large export** processes the core together and then converts known

@@ -72,6 +72,16 @@ def format_report(result):
         "    ".join(f"{key.capitalize()}: {counts[key]}"
                     for key in ("matched", "changed", "missing", "extra", "review")),
     ]
+    aspects = {key: value for key, value in comparison.get("by_aspect", {}).items() if value}
+    if aspects:
+        names = {"geometry": "Geometry", "labels": "Labels", "categories": "Categories / folders",
+                 "identity": "CAD identity", "metadata": "Missing metadata", "presence": "Missing or extra",
+                 "ambiguous": "Ambiguous pairing", "unreadable": "Unreadable"}
+        lines.append("Differences by kind: " + "    ".join(f"{names.get(k, k)}: {v}" for k, v in aspects.items()))
+    packaging = comparison.get("packaging")
+    if packaging:
+        parts = ", ".join(packaging.get("part_folders", ()))
+        lines.append(f"Packaging: {packaging['kind']} ({parts}). {packaging['note']}")
     if result["warnings"]:
         lines.extend(["", "Source issues", *result["warnings"]])
     issues = [row for row in comparison["findings"] if row["status"] != "matched"]
@@ -80,7 +90,8 @@ def format_report(result):
         for row in issues[:50]:
             identity = " / ".join(str(value) for value in (row["layer"], row["name"]) if value)
             handle = f" [CAD {row['handle']}]" if row["handle"] else ""
-            lines.append(f"{row['status'].upper()}  {identity}{handle} — {row['detail']}")
+            aspect = f" ({row['aspect']})" if row.get("aspect") else ""
+            lines.append(f"{row['status'].upper()}{aspect}  {identity}{handle} — {row['detail']}")
         if len(issues) > 50:
             lines.append(f"Showing 50 of {len(issues)} findings. The JSON report includes every row.")
     lines.extend(["", result["scope"]])
