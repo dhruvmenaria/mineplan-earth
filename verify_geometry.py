@@ -20,7 +20,8 @@ LIMIT = 64 * 1024 * 1024
 GEOD = Geod(ellps="WGS84")
 STATUSES = ("matched", "changed", "missing", "extra", "review")
 # What kind of difference a finding is, so a report can separate geometry from labels, categories and packaging.
-ASPECTS = ("geometry", "labels", "categories", "identity", "metadata", "presence", "ambiguous", "unreadable")
+ASPECTS = ("geometry", "labels", "categories", "identity", "metadata", "presence", "ambiguous", "unreadable",
+           "packaging")
 # A grouped export wraps each converted part of the drawing in one top-level folder of COMPLETE PLAN.kmz.
 GROUPED_PART_FOLDER = re.compile(r"CORE|BULK-\d{4}")
 
@@ -135,12 +136,56 @@ def _top_folders(root, ns):
     return [(child.findtext(ns + "name") or "").strip() for child in holder if child.tag == ns + "Folder"]
 
 
+def _manifest_parts(manifest, complete_file):
+    """The part files a grouped export's manifest lists for `complete_file`, in order: (stems, None) or (None, problem).
+
+    grouped_export writes {"complete_file": name, "parts": [{"file": "CORE.kmz", ...}, {"file": null, "skipped":
+    reason, ...}, ...]}; anything else is a problem, described so that it can be acted on."""
+    try:
+        listed = json.loads(manifest.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return None, f"manifest.json could not be read ({exc.__class__.__name__}: {exc})"
+    except ValueError as exc:
+        return None, f"manifest.json is not valid JSON ({exc})"
+    if not isinstance(listed, dict):
+        return None, f"manifest.json holds a {type(listed).__name__}, not a grouped export's manifest object"
+    if "complete_file" not in listed:
+        return None, "manifest.json names no complete_file, so it is not a grouped export's manifest for this file"
+    if listed["complete_file"] != complete_file:
+        return None, f"manifest.json is for {listed['complete_file']!r}, not for {complete_file!r}"
+    rows = listed.get("parts")
+    if not isinstance(rows, list):
+        return None, "manifest.json has no list of parts"
+    stems = []
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            return None, f"manifest.json part {number} is a {type(row).__name__}, not an object with a file name"
+        name = row.get("file")
+        if name is None:
+            if "skipped" not in row:
+                return None, f"manifest.json part {number} has neither a file nor a reason it was skipped"
+            continue
+        if not isinstance(name, str) or not name.lower().endswith(".kmz") or Path(name).name != name:
+            return None, f"manifest.json part {number} has file {name!r}, not a KMZ file name"
+        stems.append(Path(name).stem)
+    if len(set(stems)) != len(stems):
+        return None, "manifest.json lists a part file more than once"
+    return stems, None
+
+
 def grouped_packaging(reference, candidate, candidate_path=None):
     """The part folders of a grouped export's COMPLETE PLAN, if the candidate is one: (names, report) or (set(), None).
 
-    Only that one wrapper level is packaging. It is recognised when every top-level folder of the candidate is a
-    part folder (CORE, BULK-0001, ...), the reference has none, and - where the export's manifest.json sits beside
-    the file - the manifest lists exactly those parts. Anything else is compared as it is.
+    Only that one wrapper level is packaging. It is considered when every top-level folder of the candidate is a
+    part folder (CORE, BULK-0001, ...) and the reference has none. Then:
+
+    * the export's manifest.json beside the file names this file and lists exactly those parts, in that order:
+      the level is set aside (basis "manifest");
+    * there is no manifest.json beside the file: the level is set aside by its folder names alone, and the report
+      says that this is a heuristic, not confirmed by a manifest (basis "heuristic");
+    * a manifest.json is there but cannot confirm it (unreadable, not a grouped export's manifest, another file,
+      malformed or different parts): the folders are kept and compared as they are, and the report says why
+      (basis "manifest could not confirm", with the problem; compare_kml adds it as a packaging review item).
     """
     candidate_root, ns = _parse(candidate, "Candidate")
     reference_root, reference_ns = _parse(reference, "Reference")
@@ -148,24 +193,28 @@ def grouped_packaging(reference, candidate, candidate_path=None):
     parts = [name for name in folders if GROUPED_PART_FOLDER.fullmatch(name)]
     if not parts or len(parts) != len(folders) or set(parts) & set(_top_folders(reference_root, reference_ns)):
         return set(), None
-    report = {"kind": "grouped export: one folder per converted part of the drawing",
-              "part_folders": parts, "manifest": None, "unwrapped": True,
-              "note": "Only the part folder level was set aside; every placemark inside it is compared."}
+    kind = "grouped export: one folder per converted part of the drawing"
     manifest = Path(candidate_path).with_name("manifest.json") if candidate_path else None
-    if manifest is not None and manifest.is_file():
-        try:
-            listed = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            listed = None
-        if isinstance(listed, dict) and listed.get("complete_file") == Path(candidate_path).name:
-            named = {Path(str(item.get("file"))).stem for item in listed.get("parts", ()) if item.get("file")}
-            if set(parts) != named:
-                return set(), {"kind": report["kind"], "part_folders": parts, "manifest": str(manifest),
-                               "unwrapped": False,
-                               "note": "The part folders do not match the export's manifest, so they were compared "
-                                       "as ordinary folders."}
-            report["manifest"] = str(manifest)
-    return set(parts), report
+    if manifest is None or not manifest.exists():
+        return set(parts), {
+            "kind": kind, "part_folders": parts, "manifest": None, "unwrapped": True, "basis": "heuristic",
+            "note": "No manifest.json beside the file: the part folder level was recognised by its folder names "
+                    "only (heuristic, not confirmed by the export's manifest) and set aside; every placemark inside "
+                    "it is compared."}
+    stems, problem = _manifest_parts(manifest, Path(candidate_path).name)
+    if problem is None and stems != parts:
+        problem = (f"the part folders ({', '.join(parts)}) differ from the parts manifest.json lists "
+                   f"({', '.join(stems) or 'none'})")
+    if problem:
+        return set(), {
+            "kind": kind, "part_folders": parts, "manifest": str(manifest), "unwrapped": False,
+            "basis": "manifest could not confirm", "problem": problem,
+            "note": f"Part folders not set aside: {problem}. They were compared as ordinary folders; check that "
+                    "manifest.json belongs to this export."}
+    return set(parts), {
+        "kind": kind, "part_folders": parts, "manifest": str(manifest), "unwrapped": True, "basis": "manifest",
+        "note": "Confirmed by the export's manifest.json: only the part folder level was set aside; every placemark "
+                "inside it is compared."}
 
 
 def _features(data, label, cancel, unwrap=frozenset()):
@@ -368,6 +417,10 @@ def compare_kml(expected: bytes, actual: Path, tolerance_m: float, cancel=None):
             else:
                 record(feature, status, missing_message, aspect="presence")
 
+    if packaging and packaging.get("problem"):
+        # A manifest that is there but cannot confirm the packaging is never silently ignored.
+        findings.append({"status": "review", "name": "manifest.json", "layer": "", "handle": "",
+                         "detail": packaging["problem"], "max_error_m": None, "aspect": "packaging"})
     totals = Counter(row["status"] for row in findings)
     counts = {status: totals[status] for status in STATUSES}
     aspects = Counter(row["aspect"] for row in findings if row["status"] != "matched")

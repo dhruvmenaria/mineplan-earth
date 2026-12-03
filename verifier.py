@@ -76,7 +76,7 @@ def format_report(result):
     if aspects:
         names = {"geometry": "Geometry", "labels": "Labels", "categories": "Categories / folders",
                  "identity": "CAD identity", "metadata": "Missing metadata", "presence": "Missing or extra",
-                 "ambiguous": "Ambiguous pairing", "unreadable": "Unreadable"}
+                 "ambiguous": "Ambiguous pairing", "unreadable": "Unreadable", "packaging": "Packaging"}
         lines.append("Differences by kind: " + "    ".join(f"{names.get(k, k)}: {v}" for k, v in aspects.items()))
     packaging = comparison.get("packaging")
     if packaging:

@@ -346,14 +346,25 @@ This permits comparison with geometrically equivalent KML from other tools while
 still flagging actual boundary displacement.
 
 Every difference names its kind: geometry, labels, categories/folders, CAD
-identity, missing metadata, missing or extra, ambiguous pairing, or unreadable.
-The report counts each kind separately. A grouped export's `COMPLETE PLAN.kmz`
-wraps each converted part in one top-level folder (`CORE`, `BULK-0001`, …).
-That one level is treated as packaging and reported as such, but only when
-every top-level folder is a part folder, the reference has none, and the
-`manifest.json` beside the file (if present) lists exactly those parts. Every
-placemark inside is still compared, so real changes are reported; folders
-nested deeper are compared as they are.
+identity, missing metadata, missing or extra, ambiguous pairing, unreadable, or
+packaging. The report counts each kind separately. A grouped export's
+`COMPLETE PLAN.kmz` wraps each converted part in one top-level folder (`CORE`,
+`BULK-0001`, …). That one level is considered packaging only when every
+top-level folder is a part folder and the reference has none. Then:
+
+* the export's `manifest.json` beside the file names this file and lists
+  exactly those parts in that order: the level is set aside, confirmed by the
+  manifest;
+* there is no `manifest.json` beside the file: the level is set aside by its
+  folder names alone, and the report says this is a heuristic, not confirmed
+  by a manifest;
+* a `manifest.json` is there but cannot confirm it (unreadable, not valid JSON,
+  for another file, malformed part rows, or different parts): the folders are
+  kept and compared as they are, and the report lists the problem as a
+  packaging review item.
+
+Every placemark inside is still compared, so real changes are reported;
+folders nested deeper are compared as they are.
 
 ## Large DXF Mode
 

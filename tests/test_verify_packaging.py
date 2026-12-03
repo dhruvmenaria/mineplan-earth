@@ -127,3 +127,63 @@ def test_a_nested_folder_named_like_a_part_is_not_packaging(tmp_path):
             "POLYLINE A1", LINE)))) + "</Document></kml>")
     result = compare_kml(reference, path, 0.5)
     assert result["status"] == "PASS", result["findings"]      # outer CORE set aside, inner CORE kept
+
+
+# Independent review of 3 December 2026, follow-up 2: a manifest.json that is present but cannot confirm the
+# packaging was ignored, and the part folders were set aside as if it had (PASS); part rows that were not objects
+# raised AttributeError. A present manifest must confirm the packaging; otherwise the folders are kept and the
+# result says why, as a packaging review item.
+BAD_MANIFESTS = {
+    "not json": "{invalid",                                                               # the review's probes
+    "another complete file": json.dumps({"complete_file": "something_else.kmz", "parts": [{"file": "WRONG.kmz"}]}),
+    "part rows not objects": json.dumps({"complete_file": "COMPLETE PLAN.kmz", "parts": ["CORE.kmz"]}),
+    "not an object": json.dumps(["CORE.kmz", "BULK-0001.kmz"]),
+    "no parts list": json.dumps({"complete_file": "COMPLETE PLAN.kmz"}),
+    "no complete file": json.dumps({"parts": [{"file": "CORE.kmz"}, {"file": "BULK-0001.kmz"}]}),
+    "file not a name": json.dumps({"complete_file": "COMPLETE PLAN.kmz", "parts": [{"file": 7}, {"file": "BULK-0001.kmz"}]}),
+    "row without file or skip": json.dumps({"complete_file": "COMPLETE PLAN.kmz",
+                                            "parts": [{"file": "CORE.kmz"}, {"file": "BULK-0001.kmz"}, {"part": "X"}]}),
+    "part listed twice": json.dumps({"complete_file": "COMPLETE PLAN.kmz",
+                                     "parts": [{"file": "CORE.kmz"}, {"file": "BULK-0001.kmz"}, {"file": "CORE.kmz"}]}),
+    "parts in another order": json.dumps({"complete_file": "COMPLETE PLAN.kmz",
+                                          "parts": [{"file": "BULK-0001.kmz"}, {"file": "CORE.kmz"}]}),
+}
+
+
+@pytest.mark.parametrize("problem", sorted(BAD_MANIFESTS))
+def test_a_manifest_that_cannot_confirm_the_packaging_keeps_the_folders_and_says_why(tmp_path, problem):
+    candidate = _grouped(tmp_path)
+    (tmp_path / "manifest.json").write_text(BAD_MANIFESTS[problem], encoding="utf-8")
+    result = compare_kml(_reference(), candidate, 0.5)
+    packaging = result["packaging"]
+    assert packaging["unwrapped"] is False and packaging["basis"] == "manifest could not confirm", packaging
+    assert packaging["problem"] and "manifest.json" in packaging["note"], packaging
+    assert result["status"] != "PASS" and result["by_aspect"]["packaging"] == 1
+    row = next(r for r in result["findings"] if r["aspect"] == "packaging")
+    assert row["status"] == "review" and row["detail"] == packaging["problem"]
+
+
+def test_without_a_manifest_the_part_level_is_set_aside_as_a_heuristic(tmp_path):
+    result = compare_kml(_reference(), _grouped(tmp_path, manifest_parts=False), 0.5)
+    packaging = result["packaging"]
+    assert packaging["unwrapped"] is True and packaging["basis"] == "heuristic" and packaging["manifest"] is None
+    assert "heuristic" in packaging["note"] and "not confirmed" in packaging["note"]
+
+
+def test_a_confirming_manifest_says_so(tmp_path):
+    result = compare_kml(_reference(), _grouped(tmp_path), 0.5)
+    assert result["packaging"]["basis"] == "manifest" and result["packaging"]["unwrapped"] is True
+    assert "manifest" in result["packaging"]["note"] and result["by_aspect"]["packaging"] == 0
+
+
+def test_a_real_shaped_manifest_with_a_skipped_part_confirms(tmp_path):
+    """As grouped_export writes it: rows carry a summary, and a part with nothing to convert has no file."""
+    candidate = _grouped(tmp_path)
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "source": "plan.dxf", "complete_file": "COMPLETE PLAN.kmz", "review_required": True,
+        "parts": [{"file": "CORE.kmz", "summary": {"placemarks": 2}},
+                  {"file": "BULK-0001.kmz", "summary": {"placemarks": 1}},
+                  {"file": None, "part": "BULK-0002", "skipped": "no features left after the whole-drawing crop"}]}),
+        encoding="utf-8")
+    result = compare_kml(_reference(), candidate, 0.5)
+    assert result["status"] == "PASS" and result["packaging"]["basis"] == "manifest", result["packaging"]
