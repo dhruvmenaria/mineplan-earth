@@ -87,6 +87,47 @@ def wilson(k, n, z=Z95):
     return (max(0.0, c - h), min(1.0, c + h))
 
 
+def wilson_p(p, n, z=Z95):
+    """Wilson score interval for a proportion p observed with (effective) sample size n > 0."""
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(max(p * (1 - p), 0.0) / n + z * z / (4 * n * n)) / d
+    return (max(0.0, c - h), min(1.0, c + h))
+
+
+def _ratio(rows, num, den, strata):
+    """Design-based estimate of a ratio over a stratified sample, with its 95 % interval.
+
+    Each scored row of stratum h stands for N_h / m_h objects (N_h its population, m_h its scored rows).
+    Estimate R = sum(w * num) / sum(w * den). Variance: linearised (Taylor) stratified variance with finite-
+    population correction, var = sum_h N_h^2 (1 - m_h/N_h) s_h^2(z) / m_h with z = (num - R den) / X. Interval:
+    Wilson at the effective sample size n_eff = R(1-R)/var, at most the number of rows in the denominator (Korn and
+    Graubard 1998). It is withheld when a stratum contributing variance has one scored row standing for several
+    objects: that variance cannot be estimated. Returns (estimate, interval or None, note)."""
+    by = collections.defaultdict(list)
+    for r in rows:
+        by[r["stratum"]].append(r)
+    X = sum(strata[h]["population"] / len(rs) * sum(den(r) for r in rs) for h, rs in by.items())
+    if X <= 0:
+        return None, None, "no sample"
+    Y = sum(strata[h]["population"] / len(rs) * sum(num(r) for r in rs) for h, rs in by.items())
+    R = Y / X
+    n = sum(den(r) for r in rows)
+    var = 0.0
+    for h, rs in by.items():
+        N, m = strata[h]["population"], len(rs)
+        z = [(num(r) - R * den(r)) / X for r in rs]
+        if m >= N or all(abs(v) < 1e-15 for v in z):
+            continue                                   # a census, or nothing this stratum adds to the ratio
+        if m < 2:
+            return R, None, (f"interval withheld: one scored sample of {h!r} stands for {N} objects, so the "
+                             "sampling variance cannot be estimated")
+        zbar = sum(z) / m
+        var += N * N * (1 - m / N) * sum((v - zbar) ** 2 for v in z) / (m - 1) / m
+    n_eff = min(n, R * (1 - R) / var) if var > 0 else n
+    return R, wilson_p(R, n_eff), f"Wilson at effective n {n_eff:.1f} (stratified design)"
+
+
 def _pct(x, digits=1):
     return None if x is None else round(100 * x, digits)
 
@@ -558,7 +599,6 @@ def _class_statistics(m, scored):
     by_stratum = collections.defaultdict(list)
     for r in scored:
         by_stratum[r["stratum"]].append(r)
-    weight = {h: strata[h]["population"] / len(rs) for h, rs in by_stratum.items()}
     covered = sum(strata[h]["population"] for h in by_stratum)
     total_pop = sum(v["population"] for v in strata.values())
     if not scored:
@@ -572,36 +612,48 @@ def _class_statistics(m, scored):
         w = strata[h]["population"] / covered
         a, b = wilson(sum(r["correct"] for r in rs), len(rs))
         lo, hi = lo + w * a, hi + w * b
-    W = lambda r: weight[r["stratum"]]          # noqa: E731
+    def ratio(num, den):
+        est, ci, note = _ratio(scored, num, den, strata)
+        return {"percent": _pct(est), "interval_percent": [_pct(ci[0]), _pct(ci[1])] if ci else None,
+                "interval_note": note}
+
     assigned = [r for r in scored if not r["abstained"]]
-    sw = sum(W(r) for r in scored)
     per = {}
     cats = sorted({r["predicted"] for r in assigned} | {r["reference"] for r in scored})
     for c in cats:
-        pred_c = [r for r in assigned if _norm(r["predicted"]) == _norm(c)]
-        ref_c = [r for r in scored if _norm(r["reference"]) == _norm(c)]
-        tp_w = sum(W(r) for r in pred_c if r["correct"])
-        k = sum(r["correct"] for r in pred_c)
-        ci = wilson(k, len(pred_c))
-        rec_tp = sum(W(r) for r in ref_c if r["correct"])
-        per[c] = {"predicted_samples": len(pred_c), "correct": k,
-                  "precision_percent": _pct(tp_w / sum(W(r) for r in pred_c)) if pred_c else None,
-                  "precision_interval_percent": [_pct(ci[0]), _pct(ci[1])] if ci else None,
-                  "reference_samples": len(ref_c),
-                  "recall_percent": _pct(rec_tp / sum(W(r) for r in ref_c)) if ref_c else None,
-                  "few_samples": len(pred_c) < FEW_SAMPLES or len(ref_c) < FEW_SAMPLES}
+        is_pred = lambda r, c=c: (not r["abstained"]) and _norm(r["predicted"]) == _norm(c)     # noqa: E731
+        is_ref = lambda r, c=c: _norm(r["reference"]) == _norm(c)                             # noqa: E731
+        n_pred, n_ref = sum(map(is_pred, scored)), sum(map(is_ref, scored))
+        prec = ratio(lambda r: is_pred(r) and r["correct"], is_pred) if n_pred else None
+        rec = ratio(lambda r: is_ref(r) and r["correct"], is_ref) if n_ref else None
+        per[c] = {"predicted_samples": n_pred, "correct": sum(1 for r in scored if is_pred(r) and r["correct"]),
+                  "precision_percent": prec and prec["percent"],
+                  "precision_interval_percent": prec and prec["interval_percent"],
+                  "precision_interval_note": prec and prec["interval_note"],
+                  "reference_samples": n_ref,
+                  "recall_percent": rec and rec["percent"],
+                  "recall_interval_percent": rec and rec["interval_percent"],
+                  "recall_interval_note": rec and rec["interval_note"],
+                  "few_samples": n_pred < FEW_SAMPLES or n_ref < FEW_SAMPLES}
     by_conf = {}
     for conf in sorted({r["confidence"] or "(none)" for r in scored}):
-        rs = [r for r in scored if (r["confidence"] or "(none)") == conf]
-        by_conf[conf] = {"samples": len(rs), "accuracy_percent": _pct(sum(W(r) for r in rs if r["correct"]) / sum(W(r) for r in rs))}
+        has = lambda r, conf=conf: (r["confidence"] or "(none)") == conf                      # noqa: E731
+        v = ratio(lambda r: has(r) and r["correct"], has)
+        by_conf[conf] = {"samples": sum(map(has, scored)), "accuracy_percent": v["percent"],
+                         "accuracy_interval_percent": v["interval_percent"]}
+    among = ratio(lambda r: (not r["abstained"]) and r["correct"], lambda r: not r["abstained"]) if assigned else None
+    abst = ratio(lambda r: r["abstained"], lambda r: True)
     confusion = collections.defaultdict(collections.Counter)
     for r in scored:
         confusion[r["predicted"]][r["reference"]] += 1
     return {"population": total_pop, "population_covered_by_labels": covered,
             "accuracy_percent": _pct(acc), "accuracy_interval_percent": [_pct(lo), _pct(hi)],
             "accuracy_interval_method": "conservative: population-weighted sum of per-category Wilson 95 % intervals",
-            "precision_among_assigned_percent": _pct(sum(W(r) for r in assigned if r["correct"]) / sum(W(r) for r in assigned)) if assigned else None,
-            "abstention_percent": _pct(sum(W(r) for r in scored if r["abstained"]) / sw),
+            "precision_among_assigned_percent": among and among["percent"],
+            "precision_among_assigned_interval_percent": among and among["interval_percent"],
+            "abstention_percent": abst["percent"], "abstention_interval_percent": abst["interval_percent"],
+            "interval_method": "per-category and confidence figures: Wilson at the effective sample size of the "
+                               "stratified design (linearised variance); withheld when it cannot be estimated",
             "per_category": per, "by_confidence": by_conf,
             "confusion": {p: dict(c) for p, c in sorted(confusion.items())},
             "strata_without_labels": sorted(set(strata) - set(by_stratum))}
@@ -843,6 +895,12 @@ def _horizontal_stats(rows):
 
 
 # ------------------------------------------------------------------ reports
+def _est(percent, interval):
+    if percent is None:
+        return "—"
+    return f"{percent} ({interval[0]}–{interval[1]})" if interval else f"{percent} (interval withheld)"
+
+
 def class_markdown(r):
     L = ["# Classification accuracy against independent reference labels", "",
          f"Population: **{r['population']}** — {r['population_meaning']}. Other populations are measured separately.", "",
@@ -858,15 +916,16 @@ def class_markdown(r):
               f"* Precision among objects the tool assigned: {r['precision_among_assigned_percent']} %; "
               f"abstentions (UNRESOLVED): {r['abstention_percent']} %.",
               f"* Reviewers: {', '.join(r['verifiers'])}. Predictions: {r['predictions']['source']}.", "",
-              "| Category | Tool said (samples) | Correct | Precision | 95 % interval | Reference (samples) | Recall (est.) |",
-              "|---|---|---|---|---|---|---|"]
+              "| Category | Tool said (samples) | Correct | Precision % (95 % interval) | Reference (samples) | Recall % (95 % interval) |",
+              "|---|---|---|---|---|---|"]
         for c, v in r["per_category"].items():
-            ci = f"{v['precision_interval_percent'][0]}–{v['precision_interval_percent'][1]} %" if v["precision_interval_percent"] else "—"
             L.append(f"| {c}{' ⚠ few' if v['few_samples'] else ''} | {v['predicted_samples']} | {v['correct']} | "
-                     f"{v['precision_percent'] if v['precision_percent'] is not None else '—'} | {ci} | "
-                     f"{v['reference_samples']} | {v['recall_percent'] if v['recall_percent'] is not None else '—'} |")
-        L += ["", "| Tool confidence | Samples | Accuracy |", "|---|---|---|"]
-        L += [f"| {k} | {v['samples']} | {v['accuracy_percent']} % |" for k, v in r["by_confidence"].items()]
+                     f"{_est(v['precision_percent'], v['precision_interval_percent'])} | {v['reference_samples']} | "
+                     f"{_est(v['recall_percent'], v['recall_interval_percent'])} |")
+        L += ["", "| Tool confidence | Samples | Accuracy % (95 % interval) |", "|---|---|---|"]
+        L += [f"| {k} | {v['samples']} | {_est(v['accuracy_percent'], v['accuracy_interval_percent'])} |"
+              for k, v in r["by_confidence"].items()]
+        L += ["", f"Intervals: {r['interval_method']}."]
         if r["strata_without_labels"]:
             L += ["", "Categories with no scored sample (not covered by the estimate): " + ", ".join(r["strata_without_labels"])]
     L += ["", r["holdout_note"], "", r["scope"], ""]

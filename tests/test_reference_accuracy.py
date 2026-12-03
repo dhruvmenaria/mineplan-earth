@@ -223,7 +223,46 @@ def test_scores_are_weighted_back_to_the_export(tmp_path):
     assert r["confusion"]["UNRESOLVED"] == {"A": 2, "B": 1}
     lo_all = (100 * RA.wilson(8, 10)[0] + 10 * RA.wilson(3, 4)[0] + 10 * RA.wilson(0, 3)[0]) / 120
     assert r["accuracy_interval_percent"][0] == round(100 * lo_all, 1)
-    assert r["by_confidence"]["HIGH"] == {"samples": 10, "accuracy_percent": 80.0}
+    assert r["by_confidence"]["HIGH"] == {"samples": 10, "accuracy_percent": 80.0,          # all from stratum A:
+                                          "accuracy_interval_percent": [round(100 * lo, 1), round(100 * hi, 1)]}
+    assert A["recall_interval_percent"] is not None and B["recall_interval_percent"] is not None
+
+
+def test_weighted_precision_interval_is_withheld_when_one_sample_stands_for_many():
+    """Review A2: 1 correct sample standing for 1,000 objects and 10 wrong ones for 10 gave 99.0 % with an
+    interval of 1.6–37.7 % (the unweighted 1 of 11)."""
+    m = {"strata": {"A": {"population": 1000}, "B": {"population": 10}}}
+    rows = [{"stratum": "A", "predicted": "C", "reference": "C", "abstained": False, "correct": True, "confidence": "HIGH"}]
+    rows += [{"stratum": "B", "predicted": "C", "reference": "B", "abstained": False, "correct": False,
+              "confidence": "HIGH"} for _ in range(10)]
+    c = RA._class_statistics(m, rows)["per_category"]["C"]
+    assert c["precision_percent"] == 99.0
+    assert c["precision_interval_percent"] is None and "withheld" in c["precision_interval_note"]
+
+
+def test_weighted_intervals_cover_the_true_value_when_categories_change_on_rescoring():
+    """Review A2: unequal stratum weights, and a re-scored category (C) whose samples come from two strata. The
+    design interval must contain its own estimate and cover the population value about 95 % of the time; the
+    unweighted sample proportion is far from that value."""
+    import random
+    rng = random.Random(7)
+    pop = {"A": [("C", True)] * 540 + [("C", False)] * 60 + [("A", True)] * 1400,     # 2,000 objects
+           "B": [("C", True)] * 48 + [("C", False)] * 72 + [("B", True)] * 80}        # 200 objects
+    truth = (540 + 48) / (600 + 120)
+    m = {"strata": {h: {"population": len(v)} for h, v in pop.items()}}
+    covered, unweighted = 0, []
+    trials = 400
+    for _ in range(trials):
+        rows = [{"stratum": h, "predicted": p, "reference": p if ok else "X", "abstained": False, "correct": ok,
+                 "confidence": "HIGH"} for h in pop for p, ok in rng.sample(pop[h], 25)]
+        c = RA._class_statistics(m, rows)["per_category"]["C"]
+        lo, hi = c["precision_interval_percent"]
+        assert lo <= c["precision_percent"] <= hi
+        covered += lo <= 100 * truth <= hi
+        pc = [r for r in rows if r["predicted"] == "C"]
+        unweighted.append(sum(r["correct"] for r in pc) / len(pc))
+    assert covered / trials >= 0.90, covered / trials
+    assert abs(sum(unweighted) / trials - truth) > 0.15          # what an unweighted interval would describe
 
 
 def test_unsigned_rows_and_other_labels(tmp_path):
