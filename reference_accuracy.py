@@ -447,8 +447,9 @@ def create_class_sample(source, output, *, total=150, min_per_category=3, seed=1
     <name>.INSTRUCTIONS.txt. Returns the manifest."""
     if not 1 <= total <= 5000:
         raise ValueError("The sample size must be between 1 and 5000.")
-    if min_per_category < 0:
-        raise ValueError("The minimum per category cannot be negative.")
+    if min_per_category < 1:
+        raise ValueError("Every category needs at least one sampled object (min_per_category 1 or more): a "
+                         "category with none can never be measured, so no accuracy for the whole export could be stated.")
     output, labels, instructions = _new_paths(output)
     frame, rows = read_frame(source, population)
     if not rows:
@@ -561,37 +562,36 @@ def score_classification(manifest_path, *, labels_path=None, predictions=None):
         current = {(r["plate"], r["handle"]): r for r in prow}
         pred_info = {"source": "re-scored from a newer output", "frame": info}
 
-    scored, unsure, unsigned = [], [], []
+    scored, unanswered = [], []
     for sid, s in samples.items():
         r = labels.get(sid, {})
         ref, who = (r.get("reference_category") or "").strip(), (r.get("verified_by") or "").strip()
-        if not ref or not who:
-            unsigned.append(sid)
-            continue
-        if _norm(ref) in REFERENCE_UNSURE:
-            unsure.append(sid)
-            continue
         if predictions is not None:
             now = current.get((s["plate"], s["handle"]))
             pred, abst = (now["predicted"], now["abstained"]) if now else ("(not in this output)", True)
             conf = now["confidence"] if now else ""
         else:
             pred, abst, conf = s["predicted"], s["abstained"], s["confidence"]
+        if not ref or not who or _norm(ref) in REFERENCE_UNSURE:
+            unanswered.append({"sample_id": sid, "stratum": s["stratum"], "handle": s["handle"], "abstained": abst,
+                               "why": "UNSURE" if ref and who else "unlabelled or unsigned"})
+            continue
         correct = (not abst) and not _norm(ref).startswith("OTHER:") and _norm(pred) == _norm(ref)
         scored.append({"sample_id": sid, "plate": s["plate"], "handle": s["handle"], "stratum": s["stratum"],
                        "reference": ref, "predicted": pred, "abstained": abst, "confidence": conf,
                        "correct": correct, "verified_by": who, "verified_on": (r.get("verified_on") or "").strip()})
-    res = _class_statistics(m, scored)
+    res = _class_statistics(m, scored, unanswered)
     n_all = len(samples)
+    unsure = [u for u in unanswered if u["why"] == "UNSURE"]
     res.update({
         "status": ("awaiting_independent_reference_labels" if not scored else
-                   "partial_reference_sample" if len(scored) + len(unsure) < n_all else "measured_on_verified_rows"),
+                   "measured_on_verified_rows" if res["complete"] else "partial_reference_sample"),
         "population": m.get("population", "exported"),
         "population_meaning": POPULATIONS[m.get("population", "exported")],
         "sample_manifest": str(manifest_path), "labels_csv": str(labels_path), "labels_encoding": encoding,
         "predictions": pred_info, "sampled": n_all, "scored": len(scored),
-        "reference_unsure": len(unsure), "unlabelled_or_unsigned": len(unsigned),
-        "verifiers": sorted({r["verified_by"] for r in scored}), "results": scored,
+        "reference_unsure": len(unsure), "unlabelled_or_unsigned": len(unanswered) - len(unsure),
+        "verifiers": sorted({r["verified_by"] for r in scored}), "results": scored, "unanswered": unanswered,
         "holdout_note": "Valid only if these labels were not used to write or tune the rule library; that cannot be "
                         "checked here. Rules SHA-256 at sampling: " + str(m["frame"].get("rules_sha256") or "unknown")
                         + (", at scoring: " + str(pred_info["frame"].get("rules_sha256") or "unknown") if predictions is not None else ""),
@@ -601,20 +601,38 @@ def score_classification(manifest_path, *, labels_path=None, predictions=None):
     return res
 
 
-def _class_statistics(m, scored):
+def _class_statistics(m, scored, unanswered=()):
     """Estimates weighted back to the export: within each stratum (the tool's category at sampling) every scored
-    object stands for population / scored objects of that stratum."""
+    object stands for population / scored objects of that stratum.
+
+    Accuracy for the whole export is stated only when every sampled object of every category has a signed,
+    decided label. Otherwise (UNSURE, unlabelled or unsigned rows, or a category without a sampled object) it is
+    not measured: it is bounded by counting each unanswered object as wrong, then as right where it could be
+    (an object the tool left UNRESOLVED is never right), and the estimate on answered objects is reported as
+    conditional on those objects representing their categories."""
     strata = m["strata"]
     by_stratum = collections.defaultdict(list)
     for r in scored:
         by_stratum[r["stratum"]].append(r)
+    per_stratum = {}
+    for h, v in sorted(strata.items()):
+        rs, un = by_stratum.get(h, []), [u for u in unanswered if u["stratum"] == h]
+        per_stratum[h] = {"population": v["population"], "sampled": v.get("sampled", len(rs) + len(un)),
+                          "scored": len(rs), "correct": sum(1 for r in rs if r["correct"]),
+                          "reference_unsure": sum(1 for u in un if u["why"] == "UNSURE"),
+                          "unlabelled_or_unsigned": sum(1 for u in un if u["why"] != "UNSURE"),
+                          "unanswered_that_could_be_correct": sum(1 for u in un if not u["abstained"])}
     covered = sum(strata[h]["population"] for h in by_stratum)
     total_pop = sum(v["population"] for v in strata.values())
+    complete = bool(scored) and all(v["sampled"] and v["scored"] == v["sampled"]
+                                    for v in per_stratum.values() if v["population"])
     if not scored:
-        return {"population": total_pop, "population_covered_by_labels": 0, "accuracy_percent": None,
-                "accuracy_interval_percent": None, "precision_among_assigned_percent": None,
+        return {"population_objects": total_pop, "population_covered_by_labels": 0, "complete": False,
+                "accuracy_percent": None, "accuracy_interval_percent": None,
+                "accuracy_not_measured_reason": "no signed reference label", "accuracy_bounds_percent": None,
+                "accuracy_on_answered_percent": None, "precision_among_assigned_percent": None,
                 "abstention_percent": None, "per_category": {}, "by_confidence": {}, "confusion": {},
-                "strata_without_labels": sorted(strata)}
+                "per_stratum": per_stratum, "strata_without_labels": sorted(strata)}
     acc = sum(strata[h]["population"] * sum(r["correct"] for r in rs) / len(rs) for h, rs in by_stratum.items()) / covered
     lo = hi = 0.0
     for h, rs in by_stratum.items():
@@ -655,8 +673,39 @@ def _class_statistics(m, scored):
     confusion = collections.defaultdict(collections.Counter)
     for r in scored:
         confusion[r["predicted"]][r["reference"]] += 1
-    return {"population": total_pop, "population_covered_by_labels": covered,
-            "accuracy_percent": _pct(acc), "accuracy_interval_percent": [_pct(lo), _pct(hi)],
+    bounds = point = reason = None
+    if not complete:
+        blo = bhi = plo = phi = 0.0
+        for v in per_stratum.values():
+            if not v["population"]:
+                continue
+            w, mh, c = v["population"] / total_pop, v["sampled"], v["correct"]
+            if not mh:                                 # nothing sampled: anything from 0 to 100 %
+                bhi, phi = bhi + w, phi + w
+                continue
+            best = c + v["unanswered_that_could_be_correct"]
+            plo, phi = plo + w * c / mh, phi + w * best / mh
+            blo, bhi = blo + w * wilson(c, mh)[0], bhi + w * wilson(best, mh)[1]
+        bounds, point = [_pct(blo), _pct(bhi)], [_pct(plo), _pct(phi)]
+        n_un = sum(v["reference_unsure"] + v["unlabelled_or_unsigned"] for v in per_stratum.values())
+        n_s = sum(v["sampled"] for v in per_stratum.values())
+        empty = [h for h, v in per_stratum.items() if v["population"] and not v["sampled"]]
+        reason = (f"{n_un} of {n_s} sampled objects have no usable label "
+                  f"({sum(v['reference_unsure'] for v in per_stratum.values())} UNSURE, "
+                  f"{sum(v['unlabelled_or_unsigned'] for v in per_stratum.values())} unlabelled or unsigned)"
+                  + (f"; {len(empty)} categories have no sampled object" if empty else ""))
+    return {"population_objects": total_pop, "population_covered_by_labels": covered, "complete": complete,
+            "accuracy_percent": _pct(acc) if complete else None,
+            "accuracy_interval_percent": [_pct(lo), _pct(hi)] if complete else None,
+            "accuracy_not_measured_reason": reason,
+            "accuracy_bounds_percent": bounds, "accuracy_bounds_without_sampling_error_percent": point,
+            "accuracy_bounds_method": None if complete else (
+                "each unanswered object counted wrong (lower) and right where it could be (upper; an UNRESOLVED "
+                "object is never right); 95 %: population-weighted per-category Wilson bounds; a category without "
+                "a sampled object counts 0-100 %"),
+            "accuracy_on_answered_percent": _pct(acc), "accuracy_on_answered_interval_percent": [_pct(lo), _pct(hi)],
+            "accuracy_on_answered_note": ("conditional: assumes the answered objects represent their categories; "
+                                          "categories without an answer are left out"),
             "accuracy_interval_method": "conservative: population-weighted sum of per-category Wilson 95 % intervals",
             "precision_among_assigned_percent": among and among["percent"],
             "precision_among_assigned_interval_percent": among and among["interval_percent"],
@@ -664,7 +713,7 @@ def _class_statistics(m, scored):
             "interval_method": "per-category and confidence figures: Wilson at the effective sample size of the "
                                "stratified design (linearised variance); withheld when it cannot be estimated",
             "per_category": per, "by_confidence": by_conf,
-            "confusion": {p: dict(c) for p, c in sorted(confusion.items())},
+            "confusion": {p: dict(c) for p, c in sorted(confusion.items())}, "per_stratum": per_stratum,
             "strata_without_labels": sorted(set(strata) - set(by_stratum))}
 
 
@@ -982,10 +1031,25 @@ def class_markdown(r):
         L += ["No signed reference labels yet, so **classification accuracy is not measured**. Coverage (how many "
               "objects received a category) is not accuracy.", ""]
     else:
-        lo, hi = r["accuracy_interval_percent"]
-        L += [f"* Accuracy, weighted to the export: **{r['accuracy_percent']} %** (95 % interval {lo}–{hi} %, "
-              f"{r['accuracy_interval_method']}); covers {r['population_covered_by_labels']} of {r['population']} objects.",
-              f"* Precision among objects the tool assigned: {r['precision_among_assigned_percent']} %; "
+        if r["accuracy_percent"] is not None:
+            lo, hi = r["accuracy_interval_percent"]
+            L += [f"* Accuracy, weighted to the export: **{r['accuracy_percent']} %** (95 % interval {lo}–{hi} %, "
+                  f"{r['accuracy_interval_method']}); every sampled object of every category has a signed label."]
+        else:
+            blo, bhi = r["accuracy_bounds_percent"]
+            plo, phi = r["accuracy_bounds_without_sampling_error_percent"]
+            alo, ahi = r["accuracy_on_answered_interval_percent"]
+            share = (round(100 * r["population_covered_by_labels"] / r["population_objects"], 1)
+                     if r["population_objects"] else 0)
+            L += [f"* Accuracy over the whole export: **not measured** — {r['accuracy_not_measured_reason']}.",
+                  f"* Bounds over the whole export, each unanswered object counted wrong, then right where it could "
+                  f"be: {plo}–{phi} % (with sampling error, 95 %: {blo}–{bhi} %).",
+                  f"* Conditional on answered objects only: {r['accuracy_on_answered_percent']} % (95 % interval "
+                  f"{alo}–{ahi} %). This assumes the answered objects represent their categories. Categories with "
+                  f"an answer hold {r['population_covered_by_labels']} of {r['population_objects']} objects ({share} %); "
+                  f"{r['scored']} of {r['sampled']} sampled objects are answered.",
+                  "* Every figure below is on answered objects only."]
+        L += [f"* Precision among objects the tool assigned: {r['precision_among_assigned_percent']} %; "
               f"abstentions (UNRESOLVED): {r['abstention_percent']} %.",
               f"* Reviewers: {', '.join(r['verifiers'])}. Predictions: {r['predictions']['source']}.", "",
               "| Category | Tool said (samples) | Correct | Precision % (95 % interval) | Reference (samples) | Recall % (95 % interval) |",
@@ -998,6 +1062,13 @@ def class_markdown(r):
         L += [f"| {k} | {v['samples']} | {_est(v['accuracy_percent'], v['accuracy_interval_percent'])} |"
               for k, v in r["by_confidence"].items()]
         L += ["", f"Intervals: {r['interval_method']}."]
+        gaps = {h: v for h, v in r.get("per_stratum", {}).items()
+                if v["population"] and (v["scored"] < v["sampled"] or not v["sampled"])}
+        if gaps:
+            L += ["", "Unanswered, by the tool's category at sampling:", "",
+                  "| Category | Objects | Sampled | Answered | UNSURE | Unlabelled or unsigned |", "|---|---|---|---|---|---|"]
+            L += [f"| {h} | {v['population']} | {v['sampled']} | {v['scored']} | {v['reference_unsure']} | "
+                  f"{v['unlabelled_or_unsigned']} |" for h, v in gaps.items()]
         if r["strata_without_labels"]:
             L += ["", "Categories with no scored sample (not covered by the estimate): " + ", ".join(r["strata_without_labels"])]
     L += ["", r["holdout_note"], "", r["scope"], ""]

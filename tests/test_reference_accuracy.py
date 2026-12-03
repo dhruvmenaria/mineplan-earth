@@ -206,10 +206,22 @@ def test_scores_are_weighted_back_to_the_export(tmp_path):
         seen[h] += 1
         return plan[h][seen[h] - 1]
     _fill(tmp_path / "s.labels.csv", answer)
+    part = RA.score_classification(tmp_path / "s.json")
+    # one UNSURE: no figure for the whole export, only bounds and the estimate on answered objects
+    assert part["status"] == "partial_reference_sample" and part["scored"] == 17 and part["reference_unsure"] == 1
+    assert part["accuracy_percent"] is None and part["accuracy_interval_percent"] is None
+    # on answered objects = (100 * 8/10 + 10 * 3/4 + 10 * 0/3) / 120
+    assert part["accuracy_on_answered_percent"] == round(100 * 87.5 / 120, 1)
+    # the UNSURE object was left UNRESOLVED by the tool, so it is wrong whatever it is: the bounds meet
+    assert part["accuracy_bounds_without_sampling_error_percent"] == [round(100 * 87.5 / 120, 1)] * 2
+    assert part["per_stratum"]["UNRESOLVED"]["reference_unsure"] == 1
+    unsure = [u["sample_id"] for u in part["unanswered"]]
+    assert len(unsure) == 1 and "not measured" in RA.class_markdown(part)
+    _fill(tmp_path / "s.labels.csv", lambda row: "A" if row["sample_id"] in unsure else None)
     r = RA.score_classification(tmp_path / "s.json")
-    assert r["status"] == "measured_on_verified_rows" and r["scored"] == 17 and r["reference_unsure"] == 1
-    # accuracy = (100 * 8/10 + 10 * 3/4 + 10 * 0/3) / 120
-    assert r["accuracy_percent"] == round(100 * 87.5 / 120, 1)
+    assert r["status"] == "measured_on_verified_rows" and r["scored"] == 18 and r["reference_unsure"] == 0
+    # accuracy = (100 * 8/10 + 10 * 3/4 + 10 * 0/4) / 120
+    assert r["accuracy_percent"] == round(100 * 87.5 / 120, 1) and r["accuracy_bounds_percent"] is None
     assert r["precision_among_assigned_percent"] == round(100 * 87.5 / 110, 1)
     assert r["abstention_percent"] == round(100 * 10 / 120, 1)
     A, B = r["per_category"]["A"], r["per_category"]["B"]
@@ -217,15 +229,60 @@ def test_scores_are_weighted_back_to_the_export(tmp_path):
     lo, hi = RA.wilson(8, 10)
     assert A["precision_interval_percent"] == [round(100 * lo, 1), round(100 * hi, 1)]
     assert abs(lo - 0.4902) < 1e-3 and abs(hi - 0.9433) < 1e-3          # Wilson 95 % for 8 of 10
-    # recall A: correct weight 8 x 10 over reference-A weight 8 x 10 + 1 x 2.5 + 2 x 10/3
-    assert A["recall_percent"] == round(100 * 80 / (80 + 2.5 + 20 / 3), 1)
-    assert B["recall_percent"] == round(100 * 7.5 / (20 + 7.5 + 10 / 3), 1)
-    assert r["confusion"]["UNRESOLVED"] == {"A": 2, "B": 1}
-    lo_all = (100 * RA.wilson(8, 10)[0] + 10 * RA.wilson(3, 4)[0] + 10 * RA.wilson(0, 3)[0]) / 120
+    # recall A: correct weight 8 x 10 over reference-A weight 8 x 10 + 1 x 2.5 + 3 x 2.5
+    assert A["recall_percent"] == round(100 * 80 / (80 + 2.5 + 7.5), 1)
+    assert B["recall_percent"] == round(100 * 7.5 / (20 + 7.5 + 2.5), 1)
+    assert r["confusion"]["UNRESOLVED"] == {"A": 3, "B": 1}
+    lo_all = (100 * RA.wilson(8, 10)[0] + 10 * RA.wilson(3, 4)[0] + 10 * RA.wilson(0, 4)[0]) / 120
     assert r["accuracy_interval_percent"][0] == round(100 * lo_all, 1)
     assert r["by_confidence"]["HIGH"] == {"samples": 10, "accuracy_percent": 80.0,          # all from stratum A:
                                           "accuracy_interval_percent": [round(100 * lo, 1), round(100 * hi, 1)]}
     assert A["recall_interval_percent"] is not None and B["recall_interval_percent"] is not None
+
+
+def test_partial_labels_are_not_an_accuracy_for_the_whole_export(tmp_path):
+    """Review A5: 90 sampled objects of A labelled and all correct, 10 of B left blank, gave 100 % for the export."""
+    src = _trace(tmp_path / "out", _frame_rows([("A", 90, "HIGH"), ("B", 10, "HIGH")]))
+    m = RA.create_class_sample(src, tmp_path / "s", total=100, min_per_category=1)
+    assert {k: v["sampled"] for k, v in m["strata"].items()} == {"A": 90, "B": 10}
+    stratum = {s["sample_id"]: s["stratum"] for s in m["samples"]}
+    _fill(tmp_path / "s.labels.csv", lambda row: "A" if stratum[row["sample_id"]] == "A" else None)
+    r = RA.score_classification(tmp_path / "s.json")
+    assert r["status"] == "partial_reference_sample"
+    assert r["accuracy_percent"] is None and r["accuracy_interval_percent"] is None
+    assert r["accuracy_not_measured_reason"].startswith("10 of 100 sampled objects have no usable label")
+    assert r["accuracy_on_answered_percent"] == 100.0 and r["population_covered_by_labels"] == 90
+    assert r["accuracy_bounds_without_sampling_error_percent"] == [90.0, 100.0]
+    assert r["accuracy_bounds_percent"] == [round(100 * 0.9 * RA.wilson(90, 90)[0], 1), 100.0]
+    assert r["per_stratum"]["B"]["unlabelled_or_unsigned"] == 10
+    md = RA.class_markdown(r)
+    head = md.split("Conditional on answered objects")[0]
+    assert "**not measured**" in head and "**100.0 %**" not in md and "90.0–100.0 %" in head
+    assert "| B | 10 | 10 | 0 | 0 | 10 |" in md
+
+
+def test_unsure_and_blank_labels_are_counted_explicitly(tmp_path):
+    src = _trace(tmp_path / "out", _frame_rows([("A", 10, "HIGH"), ("UNRESOLVED", 4, "")]))
+    m = RA.create_class_sample(src, tmp_path / "s", total=14, min_per_category=1)
+    stratum = {s["sample_id"]: s["stratum"] for s in m["samples"]}
+    a_ids = sorted(k for k, v in stratum.items() if v == "A")
+    _fill(tmp_path / "s.labels.csv",
+          lambda row: ("UNSURE" if row["sample_id"] == a_ids[0] else None if row["sample_id"] == a_ids[1] else "A")
+          if stratum[row["sample_id"]] == "A" else "UNSURE")
+    r = RA.score_classification(tmp_path / "s.json")
+    assert (r["scored"], r["reference_unsure"], r["unlabelled_or_unsigned"]) == (8, 5, 1)
+    assert r["accuracy_percent"] is None and r["accuracy_on_answered_percent"] == 100.0
+    # lower: 8 of 10 A right, UNRESOLVED never right; upper: the 2 unanswered A objects could be right
+    assert r["accuracy_bounds_without_sampling_error_percent"] == [round(100 * 8 / 14, 1), round(100 * 10 / 14, 1)]
+    assert {u["why"] for u in r["unanswered"]} == {"UNSURE", "unlabelled or unsigned"}
+    assert "5 UNSURE, 1 unlabelled or unsigned" in r["accuracy_not_measured_reason"]
+
+
+def test_every_category_must_be_sampled(tmp_path):
+    src = _trace(tmp_path / "out", _frame_rows([("A", 99, "HIGH"), ("B", 1, "HIGH")]))
+    with pytest.raises(ValueError, match="at least one sampled object"):
+        RA.create_class_sample(src, tmp_path / "s", total=10, min_per_category=0)
+    assert RA.create_class_sample(src, tmp_path / "s", total=10, min_per_category=1)["strata"]["B"]["sampled"] == 1
 
 
 def test_weighted_precision_interval_is_withheld_when_one_sample_stands_for_many():
