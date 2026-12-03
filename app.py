@@ -510,7 +510,7 @@ class App(tk.Tk):
             scanned = converter.scan(options, cancel=token, log=log,
                                      progress=lambda p, s: progress(p * .65, s))
             progress(.7, "Detecting repeated plan sheets and survey controls")
-            plans = converter.analyze_plan_sheets(options)
+            plans = converter.analyze_plan_sheets(options, token.check if token is not None else None)
             progress(1, "Drawing analysis complete")
             return {"scan": scanned, "plans": plans}
         self._run(operation, done)

@@ -791,8 +791,10 @@ class _StubTag:
 def extract_tiles(ix, work, D, C, batch, params, log, cancel, facts=None):
     """Read the batch's bulk tile by tile: each tile is a small DXF (its entities + the blocks they need), loaded,
     disposed exactly as cut_regions would (Drawing._dispose), map content built straight into the plate store
-    (Classifier.add_prebuilt), then released. Only one tile document is in memory at a time."""
-    import ezdxf
+    (Classifier.add_prebuilt), then released. Only one tile document is in memory at a time.
+    A cancel is noticed while a tile is read (dxf_read) and every 200 entities while it is disposed, not only between
+    tiles; a line every 15 s says how many tiles are done (batch 1 of the 1.75 GB drawing had none for 376 s)."""
+    import dxf_read
     from .checks import _fine_extractor
     from .source import _BB_CACHE, EngineError, _bb
     from .util import hkey
@@ -801,16 +803,22 @@ def extract_tiles(ix, work, D, C, batch, params, log, cancel, facts=None):
     saved = (D.doc, D.extractor)
     stubs, n_map, n_all = [], 0, 0
     D.collect_raw = False
+    said = time.monotonic()
     try:
         for t in range(ntiles):
+            if time.monotonic() - said >= 15:
+                said = time.monotonic()
+                log(f"   batch {batch['id']}: {t} of {ntiles} tile(s) read, {n_all} entities so far")
             if cancel:
                 cancel()
             path = Path(work) / f"batch{batch['id']}_tile{t}.dxf"
             ix.write_subset(path, where="ord IN (SELECT ord FROM bulk WHERE batch = ? AND tile = ?)", params=(batch["id"], t))
-            doc = ezdxf.readfile(str(path))
+            doc = dxf_read.readfile(str(path), cancel=cancel)
             D.doc, D.extractor = doc, None
             fine = _fine_extractor(D, params)
             for e in sorted(doc.modelspace(), key=lambda e: hkey(e.dxf.handle)):
+                if cancel and n_all % 200 == 0:
+                    cancel()
                 h, typ = e.dxf.handle, e.dxftype()
                 b = _bb(e)
                 if b is not None:

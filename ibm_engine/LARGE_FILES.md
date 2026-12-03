@@ -59,6 +59,13 @@ cancellation the SQLite connection is closed first, then `jobs/<id>/batch_work/`
 Windows keeps an open file locked); if it still cannot be removed the log says so. An ezdxf call on one buffered
 record (≤ 8 MB) cannot be interrupted midway; it takes about a second at most.
 
+**Whole-file reads** (a batch file, a tile, the single-pass drawing, pre-flight, plan detection, legend learning)
+go through `dxf_read.readfile`. It reads like `ezdxf.readfile`, but checks the cancel before every 1 MiB of the
+file and after every 2,000 entities it builds, and logs progress at most every 5 s. A cancel there is never
+taken for a damaged file, so it does not start ezdxf's recovery read. Before 3 December 2026 a cancel during a
+read waited for that read to finish: about 5 s for a 28 MB drawing, and up to one tile read (about 6 s) per
+check in the 1.75 GB drawing's tile stage.
+
 ### Global analysis: what was changed for very large rings
 
 * Skeleton narrowing and compact POLYLINEs (above).

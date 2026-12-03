@@ -693,13 +693,13 @@ def learn_legend_styles_from_document(doc, source_label="loaded drawing", plan_d
     }
 
 
-def learn_legend_styles_from_dxf(path, plan_detection=None):
+def learn_legend_styles_from_dxf(path, plan_detection=None, cancel=None):
     """Load one DXF and learn only the legend rules contained in that file."""
-    import ezdxf
+    import dxf_read
 
     source = Path(path).expanduser().resolve()
     return learn_legend_styles_from_document(
-        ezdxf.readfile(source), source, plan_detection=plan_detection)
+        dxf_read.readfile(source, cancel=cancel), source, plan_detection=plan_detection)
 
 
 def learn_style_map(records):

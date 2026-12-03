@@ -116,11 +116,11 @@ def export(options, directory, *, government=False, cancel=None, log=lambda _: N
         if indexed != index["records"]:
             raise ValueError("Partition record reconciliation failed.")
         core_options = replace(options, input_path=str(core), layers=None)
-        detection = converter.analyze_plan_sheets(core_options)
+        detection = converter.analyze_plan_sheets(core_options, token.check)
         if detection.get("available") and options.plan_ids is None:
             raise ValueError("Repeated plates detected. Create/analyse the core working DXF first and choose its plan sheets before grouped export.")
-        converter._plan_preflight(replace(core_options, frozen_plan_detection_json=json.dumps(detection)))
-        hints, legend = semantic_layers.learn_legend_styles_from_dxf(core, plan_detection=detection)
+        converter._plan_preflight(replace(core_options, frozen_plan_detection_json=json.dumps(detection)), token.check)
+        hints, legend = semantic_layers.learn_legend_styles_from_dxf(core, plan_detection=detection, cancel=token.check)
         frozen = replace(core_options,
             source_legend_json=json.dumps(legend),
             semantic_manual_rules=tuple(review_rules.load_document(source).get("rules", ())),
