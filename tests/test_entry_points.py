@@ -331,3 +331,85 @@ def test_app_preflight_cancel_says_where_it_stopped(app, plan, tmp_path, monkeyp
     shown = d.text.get("1.0", "end")
     assert "Pre-flight check CANCELLED while: " + meta["stopped_while"] in shown and str(runs[0]) in shown
     d.destroy()
+
+
+# ------------------------------------------------------------------ window layouts (validation F6, F7)
+def _shown(top):
+    """Map top invisibly (alpha 0) so the window manager lays it out; returns a function that restores it."""
+    top.attributes("-alpha", 0.0)
+    top.deiconify()
+    top.update()
+
+    def restore():
+        top.withdraw()
+        top.attributes("-alpha", 1.0)
+    return restore
+
+
+def _clipped(top, widgets):
+    """Widgets that are not mapped or not wholly inside top's client area."""
+    top.update()
+    out = []
+    for w in widgets:
+        x, y = w.winfo_rootx() - top.winfo_rootx(), w.winfo_rooty() - top.winfo_rooty()
+        if not (w.winfo_ismapped() and x >= 0 and y >= 0 and x + w.winfo_width() <= top.winfo_width() + 1
+                and y + w.winfo_height() <= top.winfo_height() + 1):
+            out.append((str(w), w.cget("text") if "text" in w.keys() else "", x, y, w.winfo_width(), w.winfo_height()))
+    return out
+
+
+def _sizes(top):
+    """The size the window opens at (fit_window) and its minimum size."""
+    return top.default_size, tuple(top.wm_minsize())
+
+
+def test_main_window_actions_and_status_are_visible_at_default_and_minimum_size(app):
+    restore = _shown(app)
+    try:
+        default_size, minimum = _sizes(app)
+        actions = [w for w, _ in app.action_row.items] + [app.cancel_button]
+        for w, h in (default_size, minimum):
+            app.geometry(f"{w}x{h}")
+            assert not _clipped(app, actions), ((w, h), _clipped(app, actions))
+        assert len(app.action_row.rows()) >= 2                  # at the minimum width the actions wrap, none is hidden
+        app.geometry(f"{default_size[0]}x{default_size[1]}")
+    finally:
+        restore()
+
+
+def test_ibm_window_actions_are_visible_at_default_and_minimum_size(app):
+    restore_app = _shown(app)                  # the IBM window is transient to the main window: mapped only with it
+    d = app._ibm_plan()
+    try:
+        restore = _shown(d)
+        default_size, minimum = _sizes(d)
+        for w, h in (default_size, minimum):
+            d.geometry(f"{w}x{h}")
+            bad = _clipped(d, [w_ for w_, _ in d.action_row.items])
+            assert not bad, ((w, h), bad)
+        assert len(d.action_row.rows()) >= 2 or minimum[0] >= sum(w_.winfo_reqwidth() for w_, _ in d.action_row.items)
+        restore()
+    finally:
+        d.destroy()
+        restore_app()
+
+
+def test_signature_review_form_is_visible_at_default_and_minimum_size(app, tmp_path):
+    from ibm_dialog import SignatureReview
+    from ibm_engine.pipeline import RULES_DIR
+    rows = [{"count": 30 - i, "type": "LWPOLYLINE", "layer": "0", "aci": i, "lt_class": "CONT", "plates": {"5A": ["1A"]}}
+            for i in range(40)]                                  # more rows than fit: the table scrolls
+    rules = tmp_path / "rules.json"
+    rules.write_text((RULES_DIR / "default_template.json").read_text(encoding="utf-8"), encoding="utf-8")
+    r = SignatureReview(app, rows, str(rules))
+    try:
+        restore = _shown(r)
+        default_size, minimum = _sizes(r)
+        form = [w_ for w_, _ in r.form_row.items] + [r.by, r.save_btn]
+        for w, h in (default_size, minimum):
+            r.geometry(f"{w}x{h}")
+            assert not _clipped(r, form), ((w, h), _clipped(r, form))
+            assert r.tree.winfo_height() > 60                   # the table keeps some rows
+        restore()
+    finally:
+        r.destroy()

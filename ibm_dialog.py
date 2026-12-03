@@ -12,6 +12,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from ui_layout import FlowRow, fit_window
+
 STEP_PROGRESS = [("Step 1", 0.03), ("Step 2", 0.08), ("Step 3", 0.10), ("Step 5", 0.12), ("Step 4", 0.15), ("Step 6", 0.18),
                  ("Steps 7", 0.20), ("Steps 10", 0.55), ("Step 11b", 0.70), ("Step 13", 0.78), ("Step 14", 0.85), ("Step 15", 1.0)]
 
@@ -57,8 +59,7 @@ class IBMDialog(tk.Toplevel):
         self.app = app
         self.title("IBM mining plan — all plates to KMZ + shapefiles (deterministic, no AI)")
         self.transient(app)                      # stays above the (often maximised) main window while a run is going
-        self.geometry("860x620")
-        self.minsize(720, 520)
+        self.default_size = fit_window(self, 860, 620, 720, 520)
         src = app.file.get().strip()
         self.input = tk.StringVar(value=src)
         self.output = tk.StringVar(value=self._default_out(src))
@@ -71,9 +72,10 @@ class IBMDialog(tk.Toplevel):
         self.last_out = None
         body = ttk.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Har plate ki alag KMZ, ek combined all-year KMZ, shapefiles, QA report aur DWG corrections list. "
-                             "Pehle pre-flight chalayein; 🔴 aaye to DWG theek karwa kar dobara chalayein.",
-                  wraplength=800).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
+        intro = ttk.Label(body, text="Har plate ki alag KMZ, ek combined all-year KMZ, shapefiles, QA report aur DWG corrections list. "
+                                     "Pehle pre-flight chalayein; 🔴 aaye to DWG theek karwa kar dobara chalayein.", wraplength=800)
+        intro.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
+        body.bind("<Configure>", lambda e: intro.configure(wraplength=max(200, e.width - 40)), add="+")
         rows = [("DXF / DWG", self.input, self._pick_input), ("Output folder", self.output, self._pick_output),
                 ("Mapping (optional)", self.mapping, self._pick_mapping), ("Rule library", self.rules, self._pick_rules)]
         for i, (lab, var, cmd) in enumerate(rows, start=1):
@@ -91,19 +93,15 @@ class IBMDialog(tk.Toplevel):
         ttk.Checkbutton(opts2, text="Low-memory tiled reading (large drawings)", variable=self.tiles).pack(side="left")
         ttk.Checkbutton(opts2, text="Strict batches (no combined KMZ / year shapefiles)", variable=self.strict).pack(side="left", padx=12)
         self.option_rows = (opts, opts2)
-        bar = ttk.Frame(body)
-        bar.grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 8))
-        self.pre_btn = ttk.Button(bar, text="1. Pre-flight check", command=self._preflight)
-        self.pre_btn.pack(side="left")
-        self.run_btn = ttk.Button(bar, text="2. Convert all plates", command=self._convert, style="Accent.TButton")
-        self.run_btn.pack(side="left", padx=8)
-        self.cancel_btn = ttk.Button(bar, text="Cancel run", command=self._cancel, state="disabled")
-        self.cancel_btn.pack(side="left")
-        self.open_btn = ttk.Button(bar, text="Open output folder", command=self._open, state="disabled")
-        self.open_btn.pack(side="left", padx=8)
-        self.sig_btn = ttk.Button(bar, text="Review new signatures", command=self._review, state="disabled")
-        self.sig_btn.pack(side="left")
-        ttk.Button(bar, text="Close", command=self.destroy).pack(side="left", padx=8)
+        # the actions wrap onto a second row in a narrow window instead of being cut off at its edge
+        self.action_row = bar = FlowRow(body, gap=8)
+        bar.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(8, 8))
+        self.pre_btn = bar.add(ttk.Button(bar, text="1. Pre-flight check", command=self._preflight))
+        self.run_btn = bar.add(ttk.Button(bar, text="2. Convert all plates", command=self._convert, style="Accent.TButton"))
+        self.cancel_btn = bar.add(ttk.Button(bar, text="Cancel run", command=self._cancel, state="disabled"))
+        self.open_btn = bar.add(ttk.Button(bar, text="Open output folder", command=self._open, state="disabled"))
+        self.sig_btn = bar.add(ttk.Button(bar, text="Review new signatures", command=self._review, state="disabled"))
+        bar.add(ttk.Button(bar, text="Close", command=self.destroy))
         self.text = tk.Text(body, wrap="word", height=18, font=("Consolas", 9))
         self.text.grid(row=8, column=0, columnspan=3, sticky="nsew")
         sb = ttk.Scrollbar(body, command=self.text.yview)
@@ -408,38 +406,60 @@ class SignatureReview(tk.Toplevel):
         self.rows = rows
         self.out_dir = Path(out_dir) if out_dir else None
         self.title("Review new signatures — decide once, saved as a rule")
-        self.geometry("1000x520")
+        self.default_size = fit_window(self, 1000, 560, 720, 420)
         keys = [""] + sorted(self.rules["features"])
         top = ttk.Frame(self, padding=10)
         top.pack(fill="both", expand=True)
-        ttk.Label(top, text="Har row ek aisa signature hai jo index ya rules se pehchana nahi gaya. Pehle 'Preview' se dekhein ki kaun si entities hain "
-                            "(red). Feature chunein (pakka na ho to khaali chhodein), scope chunein, apna naam likhein, Save karein.",
-                  wraplength=960).pack(anchor="w")
+        intro = ttk.Label(top, text="Har row ek aisa signature hai jo index ya rules se pehchana nahi gaya. Pehle 'Preview' se dekhein ki kaun "
+                                    "si entities hain (red). Feature chunein (pakka na ho to khaali chhodein), scope chunein, apna naam "
+                                    "likhein, Save karein.", wraplength=960)
+        intro.pack(side="top", anchor="w")
+        top.bind("<Configure>", lambda e: intro.configure(wraplength=max(200, e.width - 24)), add="+")
+        # The form is packed at the bottom before the table, so the table gives up space first and Preview, Feature,
+        # Scope, Decided by and Save stay visible at the default size (validation F6); the table scrolls instead.
+        form = ttk.Frame(top)
+        form.pack(side="bottom", fill="x", pady=(6, 0))
+        self.form_row = row1 = FlowRow(form, gap=6)
+        row1.pack(side="top", fill="x")
+        row1.add(ttk.Button(row1, text="Preview", command=self._preview))
+        pair = ttk.Frame(row1)
+        ttk.Label(pair, text="Feature:").pack(side="left")
+        self.feat = ttk.Combobox(pair, values=keys, state="readonly", width=16)
+        self.feat.pack(side="left", padx=4)
+        row1.add(pair, gap_before=12)
+        pair = ttk.Frame(row1)
+        ttk.Label(pair, text="Scope:").pack(side="left")
+        self.scope = ttk.Combobox(pair, values=["drawing", "template"], state="readonly", width=9)
+        self.scope.set("drawing")
+        self.scope.pack(side="left", padx=4)
+        row1.add(pair, gap_before=12)
+        row1.add(ttk.Button(row1, text="Set for selected", command=self._set))
+        row2 = ttk.Frame(form)
+        row2.pack(side="top", fill="x", pady=(6, 0))
+        self.save_btn = ttk.Button(row2, text="Save to rule library", command=self._save, style="Accent.TButton")
+        self.save_btn.pack(side="right")
+        ttk.Label(row2, text="Decided by:").pack(side="left")
+        self.by = ttk.Entry(row2, width=18)
+        self.by.pack(side="left", padx=4)
+        table = ttk.Frame(top)
+        table.pack(side="top", fill="both", expand=True, pady=(6, 0))
         cols = ("count", "type", "layer", "aci", "linetype", "pattern/block", "plates", "feature", "scope")
-        self.tree = ttk.Treeview(top, columns=cols, show="headings", height=14)
+        self.tree = ttk.Treeview(table, columns=cols, show="headings", height=6)
         for c in cols:
             self.tree.heading(c, text=c)
-            self.tree.column(c, width={"layer": 120, "feature": 130, "plates": 160}.get(c, 80))
+            self.tree.column(c, width={"layer": 120, "feature": 130, "plates": 160}.get(c, 80), minwidth=50)
         for i, r in enumerate(rows):
             self.tree.insert("", "end", iid=str(i), values=(r["count"], r["type"], r["layer"], r["aci"], r["lt_class"],
                                                            r.get("pattern") or r.get("block") or "", ", ".join(r.get("plates", {})),
                                                            r.get("feature", ""), r.get("scope", "drawing")))
-        self.tree.pack(fill="both", expand=True, pady=6)
-        form = ttk.Frame(top)
-        form.pack(fill="x")
-        ttk.Button(form, text="Preview", command=self._preview).pack(side="left")
-        ttk.Label(form, text="  Feature:").pack(side="left")
-        self.feat = ttk.Combobox(form, values=keys, state="readonly", width=16)
-        self.feat.pack(side="left", padx=4)
-        ttk.Label(form, text="Scope:").pack(side="left")
-        self.scope = ttk.Combobox(form, values=["drawing", "template"], state="readonly", width=9)
-        self.scope.set("drawing")
-        self.scope.pack(side="left", padx=4)
-        ttk.Button(form, text="Set for selected", command=self._set).pack(side="left")
-        ttk.Label(form, text="   Decided by:").pack(side="left")
-        self.by = ttk.Entry(form, width=18)
-        self.by.pack(side="left", padx=4)
-        ttk.Button(form, text="Save to rule library", command=self._save, style="Accent.TButton").pack(side="right")
+        ys = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        xs = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
 
     def _preview(self):
         sel = self.tree.selection()
