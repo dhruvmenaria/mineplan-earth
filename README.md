@@ -2,6 +2,27 @@
 
 **Dhruv Menaria**
 
+### IBM mining plan — deterministic engine (no AI) — EXPERIMENTAL
+
+Status: experimental and template-specific. It is a separate button / command; the existing
+converter is unchanged and nothing is routed through the engine silently. Engine 1.2.0 was run end to
+end on four real drawings (ML 242/2009, Mitra, SHIVSHANKAR, updated.dxf) — results and limits in
+`ibm_engine/REVIEW_RESPONSE.md`. 03-2020, SHRI NATH and Rampal have not been run.
+
+Button **IBM mining plan (all plates)**, `IBM Export (drop DXF here).cmd`, or
+`cli.py ibm-export plan.dxf out_folder`. Every run gets its own `out_folder/jobs/<job id>/`;
+`CURRENT.json` points to the last successful job and moves only after all checks finished
+(a failed or cancelled run never replaces it). Outputs: one KMZ per plate, the combined all-year KMZ,
+WGS 84 shapefiles, `QA_REPORT.md` with four separate statuses (files complete / checks passed /
+professional review required / submission suitability — not assessed), lease and coordinate evidence,
+`DWG_CORRECTIONS.md` and `traceability.csv` (one row for every modelspace handle). The lease is chosen
+from the printed coordinates (or reported as not established), plates are aligned with bounded,
+cancellable matching, and coordinate labels are parsed with the same parser as the existing converter.
+Unknown symbols are never guessed. Drawings above 150 MB are processed in **batched mode** (streamed index whose
+memory does not depend on entity size, plates in batches, same output bytes as a single pass on every drawing
+compared; one plate is still converted whole): `ibm_engine/LARGE_FILES.md`.
+Details: `ibm_engine/README.md`.
+
 Version 0.23.0 adds bounded grouped AI review and a real accuracy-measurement workflow.
 
 - **Connected groups:** candidates must share plate, original CAD layer, full style

@@ -125,6 +125,72 @@ def _match_control_points(boundary, survey_points):
     return best
 
 
+_DEGREE_VARIANTS = (("Â°", "°"), ("�", "°"), ("º", "°"), ("%%D", "°"), ("˚", "°"))
+_N_PREFIXED = re.compile(r"\bN\s*(\d{1,2})\s*°\s*(\d{1,2})\s*['’′]\s*(\d+(?:\.\d+)?)")
+_E_PREFIXED = re.compile(r"\bE\s*(\d{1,3})\s*°\s*(\d{1,2})\s*['’′]\s*(\d+(?:\.\d+)?)")
+_UNPREFIXED = re.compile(r"(\d{1,3})\s*°\s*(\d{1,2})\s*['’′]\s*((?:\d+(?:\.\d*)?)|(?:\.\d+))\s*[\"”″]?")
+# 'N27 12 24.95 / E73 52 29.34': hemisphere letter + space-separated D M S, no degree sign.
+_N_SPACED = re.compile(r"\bN\s*(\d{1,2})\s+(\d{1,2})\s+(\d{1,2}(?:\.\d+)?)\b")
+_E_SPACED = re.compile(r"\bE\s*(\d{1,3})\s+(\d{1,2})\s+(\d{1,2}(?:\.\d+)?)\b")
+INDIA_LAT_RANGE = (8.0, 38.0)
+INDIA_LON_RANGE = (68.0, 98.0)
+
+
+def coordinate_labels(entries, *, spaced_dms=False, lat_range=INDIA_LAT_RANGE, lon_range=INDIA_LON_RANGE):
+    """Every latitude/longitude pair written in drawing text, with its source.
+
+    entries: iterable of (x, y, text) or (x, y, text, handle[, height]).
+    Formats: 'N24°44'3.52" E73°48'34.45"'; two unprefixed DMS values (latitude first), also over
+    two MTEXT lines; degree-sign encoding variants (Â°, �, º, %%d, ˚); with spaced_dms=True also
+    'N27 12 24.95 / E73 52 29.34'. Values must be valid DMS and inside the regional ranges.
+    Returns one dict per label (duplicates kept, so callers can see repeated or conflicting labels):
+    lat, lon, x, y, handle, height, raw, format, precision_m (from the printed seconds decimals).
+    Parsing only: identity (which corner) and calibration are decided by the caller."""
+    out = []
+    for item in entries:
+        x, y, value = item[0], item[1], item[2]
+        handle = item[3] if len(item) > 3 else None
+        height = item[4] if len(item) > 4 else None
+        text = str(value).upper()
+        for bad, good in _DEGREE_VARIANTS:
+            text = text.replace(bad, good)
+        north, east = _N_PREFIXED.search(text), _E_PREFIXED.search(text)
+        fmt = "N/E prefixed DMS"
+        if north and east:
+            latitude = tuple(north.group(i) for i in range(1, 4))
+            longitude = tuple(east.group(i) for i in range(1, 4))
+        else:
+            values = _UNPREFIXED.findall(text)
+            if len(values) == 2:
+                latitude, longitude = values[0], values[1]
+                fmt = "unprefixed DMS pair (latitude first)"
+            elif spaced_dms and _N_SPACED.search(text) and _E_SPACED.search(text):
+                latitude = _N_SPACED.search(text).groups()
+                longitude = _E_SPACED.search(text).groups()
+                fmt = "N/E prefixed D M S without degree sign"
+            else:
+                continue
+        try:
+            latitude = tuple(float(v) for v in latitude)
+            longitude = tuple(float(v) for v in longitude)
+        except ValueError:
+            continue
+        if not (0 <= latitude[0] <= 90 and 0 <= longitude[0] <= 180
+                and 0 <= latitude[1] < 60 and 0 <= longitude[1] < 60
+                and 0 <= latitude[2] < 60 and 0 <= longitude[2] < 60):
+            continue
+        lat = latitude[0] + latitude[1] / 60 + latitude[2] / 3600
+        lon = longitude[0] + longitude[1] / 60 + longitude[2] / 3600
+        if not (lat_range[0] <= lat <= lat_range[1] and lon_range[0] <= lon <= lon_range[1]):
+            continue
+        # printed resolution of the coarser of the two seconds values (as written, before float conversion)
+        raw_secs = re.findall(r"['’′]\s*((?:\d+(?:\.\d*)?)|(?:\.\d+))", text)[:2] or [str(latitude[2]), str(longitude[2])]
+        digits = min(len(t.partition(".")[2]) for t in raw_secs)
+        out.append({"lat": lat, "lon": lon, "x": float(x), "y": float(y), "handle": handle, "height": height,
+                    "raw": " ".join(str(value).split()), "format": fmt, "precision_m": 30.92 * 10 ** -digits})
+    return out
+
+
 def _gps_coordinates(texts):
     """Return unique embedded coordinates in drawing/entity order.
 
@@ -132,38 +198,15 @@ def _gps_coordinates(texts):
     without N/E prefixes. AutoCAD exports may also replace the degree symbol
     with the Unicode replacement character. Accept that format only when the
     first DMS value is a valid latitude and the second is a valid longitude.
+    (Thin wrapper over coordinate_labels, which the IBM engine shares.)
     """
     pairs = []
     seen = set()
-    for _, _, value in texts:
-        text = value.upper().replace("Â°", "°").replace("�", "°").replace("º", "°")
-        north = re.search(r"\bN\s*(\d{1,2})\s*°\s*(\d{1,2})\s*['’′]\s*(\d+(?:\.\d+)?)", text)
-        east = re.search(r"\bE\s*(\d{1,3})\s*°\s*(\d{1,2})\s*['’′]\s*(\d+(?:\.\d+)?)", text)
-        if north and east:
-            latitude = tuple(float(north.group(i)) for i in range(1, 4))
-            longitude = tuple(float(east.group(i)) for i in range(1, 4))
-        else:
-            # Examples: 27° 08'1.6"\n73° 22' 41.57" and 27° 08'.03".
-            values = re.findall(
-                r"(\d{1,3})\s*°\s*(\d{1,2})\s*['’′]\s*"
-                r"((?:\d+(?:\.\d*)?)|(?:\.\d+))\s*[\"”″]?",
-                text)
-            if len(values) != 2:
-                continue
-            latitude = tuple(float(part) for part in values[0])
-            longitude = tuple(float(part) for part in values[1])
-        if not (0 <= latitude[0] <= 90 and 0 <= longitude[0] <= 180
-                and 0 <= latitude[1] < 60 and 0 <= longitude[1] < 60
-                and 0 <= latitude[2] < 60 and 0 <= longitude[2] < 60):
-            continue
-        lat = latitude[0] + latitude[1] / 60 + latitude[2] / 3600
-        lon = longitude[0] + longitude[1] / 60 + longitude[2] / 3600
-        if not (8 <= lat <= 38 and 68 <= lon <= 98):
-            continue
-        key = (round(lat, 8), round(lon, 8))
+    for label in coordinate_labels(texts):
+        key = (round(label["lat"], 8), round(label["lon"], 8))
         if key not in seen:
             seen.add(key)
-            pairs.append((lon, lat))
+            pairs.append((label["lon"], label["lat"]))
     return pairs
 
 

@@ -1,0 +1,495 @@
+{
+  "single": {
+    "out": "C:\\Users\\Dhruv\\Documents\\Codex\\2026-10-13\\ju\\inspection\\claude_ibm_v52_20261201\\mode_exports\\03-2020_PLAN_\\single\\jobs\\20261201-142452-0789fe53-cf5a47-7afa\\output",
+    "hashes": {
+      "CONCEPTUAL_PLAN_SECTION/ML3-2020_CONCEPTUAL_PLAN_SECTION.kmz": "e51c50172246543b49568866922a2b251d7de99b92affd2f6a447f13a4b1e7f4",
+      "FINANCIAL_ASSURANCE_AREA_PLAN/ML3-2020_FINANCIAL_ASSURANCE_AREA_PLAN.kmz": "cf59cc315c2ca646f7cc72dd1cc8c17c8c98f7f2e3fce27a982400fd1b6e7095",
+      "MINE_LAY_OUT_PLAN_SECTION/ML3-2020_MINE_LAY_OUT_PLAN_SECTION.kmz": "5b503e260b9d83fdfac915870c6328ee92406630c72ef7f4c991d8343476d08a",
+      "PROGRESSIVE_CLOSURE_PLAN_SECTION/ML3-2020_PROGRESSIVE_CLOSURE_PLAN_SECTION.kmz": "80ac4ea9ef0ff72bc667791d9207a2af764759090b4ae4e4a29810374458c40d",
+      "PROPOSED_ALL_YEAR_COMBINED/ML3-2020_PROPOSED_ALL_YEAR_COMBINED.kmz": "aa28aeb9302452dc92d2f17bd3f77970303bcfaace61c5caeb464ac9d97e5119",
+      "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION.kmz": "3744318ad8603f4250c8f4d3c5dc82236949f517609508cab7c0025fd3804652",
+      "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION.kmz": "f5902bb6906d6f9ea694c572978f0af5a438e7db19675c6c555e250d0caca423",
+      "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION.kmz": "c1e555e03604b1bd71db21cd78fab8762dbf91f67470e46012a0955cb551a7e8",
+      "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION.kmz": "f4f894cb1f33d508945d3962b807e69f6331caec970e7157c014c0a03c621169",
+      "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION.kmz": "b47b7cbda9f2012f4b4b6d55971cbce260930c49c72c112c5efddc6b0769f5af",
+      "SHAPEFILES/Dump_Year1.zip": "3c70083bbccad53363dab4434f6fa55673c99fb0d907854637ef3783b963050a",
+      "SHAPEFILES/Dump_Year2.zip": "86f65ac98939801462d3ad0a416e6cd06f73008c13c9f89dbef36ef320230ebb",
+      "SHAPEFILES/Dump_Year3.zip": "846306cd133b2b42297b5b65c9e09160bd518ed9715097b225efa23eb29ede88",
+      "SHAPEFILES/Dump_Year4.zip": "7ed63e60ac522e3453d487a5afc0d799dba243c04f79eb062565cb54b7bf5aa5",
+      "SHAPEFILES/Dump_Year5.zip": "58478a1e2fb724a23fb5145926941ebd987265c0215397945596b37573c3f78a",
+      "SHAPEFILES/Lease_Boundary.zip": "018ee049b241125b00e776048d25bbb794782f75defa3647ecc400e58ec24287",
+      "SHAPEFILES/Lease_Pillars.zip": "b49a969741b7c54a60e6a53783401af9a801f86d65c8de6d21d7bee54891b908",
+      "SHAPEFILES/Working_Year1.zip": "222eb968700ca21b7d080c48eff5bb60c58de0eccaabfd5bc9321713e350fe6e",
+      "SHAPEFILES/Working_Year2.zip": "4363758a697a8470430ad3032c247c4f234ee08fdc3f8b21a2fd005b8f622c2f",
+      "SHAPEFILES/Working_Year3.zip": "e86dd2d9f8e159aaf2f0b2b3d2c7f4b857d50ade113e2b83087b4bc86f8e2f58",
+      "SHAPEFILES/Working_Year4.zip": "ff5a59b7c10baf86a70d6f681735c95939fbaff8bcf011b74817d69f75e6f21f",
+      "SHAPEFILES/Working_Year5.zip": "248cf0f3a68346385bf652837760136ea466a9ea3d99930be5b7795670071d9a",
+      "SURFACE_GEOLOGICAL_PLAN_SECTION/ML3-2020_SURFACE_GEOLOGICAL_PLAN_SECTION.kmz": "9c6bb750777915fcdac212ba6330ea06aaab75e6deff70d5c9ab0f23fc10c736",
+      "SURFACE_PLAN/ML3-2020_SURFACE_PLAN.kmz": "d16895f337a331c9db1971161c4384720c4e891037ed7361ec0497dd1b0c9fb1",
+      "traceability.csv": "32c0ee8b1d830fb6f564be830d7c0a9bceae145687963eeba7cd8fe66427cfd2"
+    },
+    "verdict": "RED",
+    "statuses": {
+      "files": {
+        "complete": true,
+        "plates_requested": 11,
+        "plates_exported": 11,
+        "not_exported": {}
+      },
+      "checks": {
+        "passed": true,
+        "failed": []
+      },
+      "review": {
+        "required": true,
+        "items": 259,
+        "why": "Professional (QP) review is always required; the engine checks internal consistency only."
+      },
+      "submission": {
+        "assessed": false,
+        "profile": "ibm-kmz-draft v0.1",
+        "profile_checks_ok": true,
+        "note": "Suitability for submission is NOT assessed: the destination profile is a draft not verified against the portal."
+      }
+    },
+    "seconds": 15.14,
+    "runtime": {
+      "seconds_to_reports": 15.0,
+      "steps": [
+        [
+          "Step 1 — reading and auditing the DXF",
+          0.01
+        ],
+        [
+          "Step 2 — finding plates",
+          1.06
+        ],
+        [
+          "Step 2 — lease boundary: candidates, coordinate labels, evid",
+          1.47
+        ],
+        [
+          "Step 3 — cutting map regions",
+          1.86
+        ],
+        [
+          "Step 5 — pillar letters and coordinate labels",
+          1.86
+        ],
+        [
+          "Step 4 — reading the legends",
+          1.86
+        ],
+        [
+          "Step 3 — map regions and the source ledger",
+          2.8
+        ],
+        [
+          "Step 6 — georeferencing",
+          3.14
+        ],
+        [
+          "Steps 7–9 — SURFACE PLAN",
+          3.14
+        ],
+        [
+          "Steps 7–9 — SURFACE GEOLOGICAL PLAN & SECTION",
+          3.91
+        ],
+        [
+          "Steps 7–9 — PROPOSED FIRST YEAR WORKING PLAN & SECTION",
+          4.08
+        ],
+        [
+          "Steps 7–9 — PROPOSED SECOND YEAR WORKING PLAN & SECTION",
+          4.18
+        ],
+        [
+          "Steps 7–9 — PROPOSED THIRD YEAR WORKING PLAN & SECTION",
+          4.31
+        ],
+        [
+          "Steps 7–9 — PROPOSED FOURTH YEAR WORKING PLAN & SECTION",
+          4.48
+        ],
+        [
+          "Steps 7–9 — PROPOSED FIFTH YEAR WORKING PLAN & SECTION",
+          4.74
+        ],
+        [
+          "Steps 7–9 — MINE LAY OUT PLAN & SECTION",
+          4.97
+        ],
+        [
+          "Steps 7–9 — PROGRESSIVE CLOSURE PLAN & SECTION",
+          5.33
+        ],
+        [
+          "Steps 7–9 — CONCEPTUAL PLAN & SECTION",
+          5.6
+        ],
+        [
+          "Steps 7–9 — FINANCIAL ASSURANCE AREA PLAN",
+          5.97
+        ]
+      ],
+      "peak_rss_mb": 264.2,
+      "input_mb": 7.67,
+      "entities": 8546
+    }
+  },
+  "batched": {
+    "out": "C:\\Users\\Dhruv\\Documents\\Codex\\2026-10-13\\ju\\inspection\\claude_ibm_v52_20261201\\mode_exports\\03-2020_PLAN_\\batched\\jobs\\20261201-142507-0789fe53-c9d63a-0576\\output",
+    "hashes": {
+      "CONCEPTUAL_PLAN_SECTION/ML3-2020_CONCEPTUAL_PLAN_SECTION.kmz": "e51c50172246543b49568866922a2b251d7de99b92affd2f6a447f13a4b1e7f4",
+      "FINANCIAL_ASSURANCE_AREA_PLAN/ML3-2020_FINANCIAL_ASSURANCE_AREA_PLAN.kmz": "cf59cc315c2ca646f7cc72dd1cc8c17c8c98f7f2e3fce27a982400fd1b6e7095",
+      "MINE_LAY_OUT_PLAN_SECTION/ML3-2020_MINE_LAY_OUT_PLAN_SECTION.kmz": "5b503e260b9d83fdfac915870c6328ee92406630c72ef7f4c991d8343476d08a",
+      "PROGRESSIVE_CLOSURE_PLAN_SECTION/ML3-2020_PROGRESSIVE_CLOSURE_PLAN_SECTION.kmz": "80ac4ea9ef0ff72bc667791d9207a2af764759090b4ae4e4a29810374458c40d",
+      "PROPOSED_ALL_YEAR_COMBINED/ML3-2020_PROPOSED_ALL_YEAR_COMBINED.kmz": "aa28aeb9302452dc92d2f17bd3f77970303bcfaace61c5caeb464ac9d97e5119",
+      "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION.kmz": "3744318ad8603f4250c8f4d3c5dc82236949f517609508cab7c0025fd3804652",
+      "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION.kmz": "f5902bb6906d6f9ea694c572978f0af5a438e7db19675c6c555e250d0caca423",
+      "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION.kmz": "c1e555e03604b1bd71db21cd78fab8762dbf91f67470e46012a0955cb551a7e8",
+      "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION.kmz": "f4f894cb1f33d508945d3962b807e69f6331caec970e7157c014c0a03c621169",
+      "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION/ML3-2020_PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION.kmz": "b47b7cbda9f2012f4b4b6d55971cbce260930c49c72c112c5efddc6b0769f5af",
+      "SHAPEFILES/Dump_Year1.zip": "3c70083bbccad53363dab4434f6fa55673c99fb0d907854637ef3783b963050a",
+      "SHAPEFILES/Dump_Year2.zip": "86f65ac98939801462d3ad0a416e6cd06f73008c13c9f89dbef36ef320230ebb",
+      "SHAPEFILES/Dump_Year3.zip": "846306cd133b2b42297b5b65c9e09160bd518ed9715097b225efa23eb29ede88",
+      "SHAPEFILES/Dump_Year4.zip": "7ed63e60ac522e3453d487a5afc0d799dba243c04f79eb062565cb54b7bf5aa5",
+      "SHAPEFILES/Dump_Year5.zip": "58478a1e2fb724a23fb5145926941ebd987265c0215397945596b37573c3f78a",
+      "SHAPEFILES/Lease_Boundary.zip": "018ee049b241125b00e776048d25bbb794782f75defa3647ecc400e58ec24287",
+      "SHAPEFILES/Lease_Pillars.zip": "b49a969741b7c54a60e6a53783401af9a801f86d65c8de6d21d7bee54891b908",
+      "SHAPEFILES/Working_Year1.zip": "222eb968700ca21b7d080c48eff5bb60c58de0eccaabfd5bc9321713e350fe6e",
+      "SHAPEFILES/Working_Year2.zip": "4363758a697a8470430ad3032c247c4f234ee08fdc3f8b21a2fd005b8f622c2f",
+      "SHAPEFILES/Working_Year3.zip": "e86dd2d9f8e159aaf2f0b2b3d2c7f4b857d50ade113e2b83087b4bc86f8e2f58",
+      "SHAPEFILES/Working_Year4.zip": "ff5a59b7c10baf86a70d6f681735c95939fbaff8bcf011b74817d69f75e6f21f",
+      "SHAPEFILES/Working_Year5.zip": "248cf0f3a68346385bf652837760136ea466a9ea3d99930be5b7795670071d9a",
+      "SURFACE_GEOLOGICAL_PLAN_SECTION/ML3-2020_SURFACE_GEOLOGICAL_PLAN_SECTION.kmz": "9c6bb750777915fcdac212ba6330ea06aaab75e6deff70d5c9ab0f23fc10c736",
+      "SURFACE_PLAN/ML3-2020_SURFACE_PLAN.kmz": "d16895f337a331c9db1971161c4384720c4e891037ed7361ec0497dd1b0c9fb1",
+      "traceability.csv": "32c0ee8b1d830fb6f564be830d7c0a9bceae145687963eeba7cd8fe66427cfd2"
+    },
+    "verdict": "RED",
+    "statuses": {
+      "files": {
+        "complete": true,
+        "plates_requested": 11,
+        "plates_exported": 11,
+        "not_exported": {}
+      },
+      "checks": {
+        "passed": true,
+        "failed": []
+      },
+      "review": {
+        "required": true,
+        "items": 262,
+        "why": "Professional (QP) review is always required; the engine checks internal consistency only."
+      },
+      "submission": {
+        "assessed": false,
+        "note": "Suitability for submission is NOT assessed: the destination profile is a draft not verified against the portal."
+      }
+    },
+    "seconds": 19.2,
+    "runtime": {
+      "mode": "batched",
+      "stages": [
+        {
+          "stage": "1-2 stream index + block extents",
+          "seconds": 0.5,
+          "rss_before_mb": 247.0,
+          "rss_after_mb": 256.8,
+          "stage_peak_mb": 261.0,
+          "process_peak_mb": 278.0,
+          "private_after_mb": 606.0,
+          "stage_private_peak_mb": 611.9,
+          "process_private_peak_mb": 627.9,
+          "facts": {
+            "bytes read": 8044710,
+            "entities indexed": 8546,
+            "largest entity MB": 0.28
+          }
+        },
+        {
+          "stage": "3 global analysis on the skeleton",
+          "seconds": 0.83,
+          "rss_before_mb": 256.8,
+          "rss_after_mb": 257.2,
+          "stage_peak_mb": 257.7,
+          "process_peak_mb": 278.0,
+          "private_after_mb": 606.3,
+          "stage_private_peak_mb": 607.0,
+          "process_private_peak_mb": 627.9,
+          "facts": {
+            "skeleton entities": 2995,
+            "skeleton source MB": 1.44,
+            "skeleton file MB": 1.88,
+            "compact POLYLINEs": 0,
+            "block definitions kept": "3 of 22"
+          }
+        },
+        {
+          "stage": "4A batch 1/3: index and map regions (6 plates)",
+          "seconds": 1.33,
+          "rss_before_mb": 257.3,
+          "rss_after_mb": 258.4,
+          "stage_peak_mb": 258.4,
+          "process_peak_mb": 278.0,
+          "private_after_mb": 606.9,
+          "stage_private_peak_mb": 607.0,
+          "process_private_peak_mb": 627.9,
+          "facts": {
+            "subset entities": 4209,
+            "subset source MB": 3.65,
+            "block definitions kept": "11 of 22"
+          }
+        },
+        {
+          "stage": "4A batch 2/3: index and map regions (2 plates)",
+          "seconds": 0.6,
+          "rss_before_mb": 258.4,
+          "rss_after_mb": 258.6,
+          "stage_peak_mb": 259.4,
+          "process_peak_mb": 278.0,
+          "private_after_mb": 607.1,
+          "stage_private_peak_mb": 608.0,
+          "process_private_peak_mb": 627.9,
+          "facts": {
+            "subset entities": 1433,
+            "subset source MB": 1.36,
+            "block definitions kept": "7 of 22"
+          }
+        },
+        {
+          "stage": "4A batch 3/3: index and map regions (3 plates)",
+          "seconds": 0.76,
+          "rss_before_mb": 258.6,
+          "rss_after_mb": 258.6,
+          "stage_peak_mb": 258.8,
+          "process_peak_mb": 278.0,
+          "private_after_mb": 607.1,
+          "stage_private_peak_mb": 607.4,
+          "process_private_peak_mb": 627.9,
+          "facts": {
+            "subset entities": 2462,
+            "subset source MB": 1.76,
+            "block definitions kept": "8 of 22"
+          }
+        },
+        {
+          "stage": "4B batch 1/3: classify, build, write, check",
+          "seconds": 7.66,
+          "rss_before_mb": 258.6,
+          "rss_after_mb": 286.9,
+          "stage_peak_mb": 301.3,
+          "process_peak_mb": 303.1,
+          "private_after_mb": 636.6,
+          "stage_private_peak_mb": 650.0,
+          "process_private_peak_mb": 653.5,
+          "facts": {
+            "subset entities": 4209,
+            "subset source MB": 3.65
+          }
+        },
+        {
+          "stage": "4B batch 2/3: classify, build, write, check",
+          "seconds": 3.13,
+          "rss_before_mb": 286.9,
+          "rss_after_mb": 283.0,
+          "stage_peak_mb": 297.2,
+          "process_peak_mb": 303.1,
+          "private_after_mb": 631.3,
+          "stage_private_peak_mb": 645.9,
+          "process_private_peak_mb": 653.5,
+          "facts": {
+            "subset entities": 1433,
+            "subset source MB": 1.36
+          }
+        },
+        {
+          "stage": "4B batch 3/3: classify, build, write, check",
+          "seconds": 3.62,
+          "rss_before_mb": 283.0,
+          "rss_after_mb": 284.9,
+          "stage_peak_mb": 295.2,
+          "process_peak_mb": 303.1,
+          "private_after_mb": 633.5,
+          "stage_private_peak_mb": 643.3,
+          "process_private_peak_mb": 653.5,
+          "facts": {
+            "subset entities": 2462,
+            "subset source MB": 1.76
+          }
+        },
+        {
+          "stage": "5 merge",
+          "seconds": 0.34,
+          "rss_before_mb": 284.9,
+          "rss_after_mb": 287.6,
+          "stage_peak_mb": 287.6,
+          "process_peak_mb": 303.1,
+          "private_after_mb": 636.5,
+          "stage_private_peak_mb": 636.5,
+          "process_private_peak_mb": 653.5,
+          "facts": {}
+        }
+      ],
+      "peak_rss_mb": 303.1,
+      "input_mb": 7.67,
+      "entities": 8546,
+      "batches": [
+        {
+          "id": 1,
+          "plates": [
+            "SURFACE_PLAN",
+            "PROPOSED_FIRST_YEAR_WORKING_PLAN_SECTION",
+            "PROPOSED_SECOND_YEAR_WORKING_PLAN_SECTION",
+            "PROPOSED_THIRD_YEAR_WORKING_PLAN_SECTION",
+            "PROPOSED_FOURTH_YEAR_WORKING_PLAN_SECTION",
+            "PROPOSED_FIFTH_YEAR_WORKING_PLAN_SECTION"
+          ],
+          "source_mb": 3.65,
+          "subset_mb": 3.65,
+          "entities": 4209,
+          "over_budget": true,
+          "combined": true,
+          "shp": "full"
+        },
+        {
+          "id": 2,
+          "plates": [
+            "SURFACE_GEOLOGICAL_PLAN_SECTION",
+            "MINE_LAY_OUT_PLAN_SECTION"
+          ],
+          "source_mb": 1.36,
+          "subset_mb": 1.36,
+          "entities": 1433,
+          "over_budget": false,
+          "combined": false,
+          "shp": null
+        },
+        {
+          "id": 3,
+          "plates": [
+            "PROGRESSIVE_CLOSURE_PLAN_SECTION",
+            "CONCEPTUAL_PLAN_SECTION",
+            "FINANCIAL_ASSURANCE_AREA_PLAN"
+          ],
+          "source_mb": 1.76,
+          "subset_mb": 1.76,
+          "entities": 2462,
+          "over_budget": false,
+          "combined": false,
+          "shp": null
+        }
+      ],
+      "index": {
+        "file_mb": 7.7,
+        "file_bytes": 8044710,
+        "entities": 8546,
+        "paper_space_entities_not_indexed": 0,
+        "sections_mb": {
+          "HEADER": 0.01,
+          "CLASSES": 0.0,
+          "TABLES": 0.04,
+          "BLOCKS": 0.35,
+          "ENTITIES": 6.88,
+          "after ENTITIES (OBJECTS …)": 0.39
+        },
+        "parse_failures": 0,
+        "unmeasured": {},
+        "measured_by": {
+          "ezdxf (record <= cap)": 98,
+          "streamed": 8448
+        },
+        "blocks": 22,
+        "largest_entity_mb": 0.28,
+        "largest_entities": [
+          {
+            "handle": "31F11",
+            "type": "LWPOLYLINE",
+            "mb": 0.28,
+            "vertices": 6213
+          },
+          {
+            "handle": "25015",
+            "type": "LWPOLYLINE",
+            "mb": 0.28,
+            "vertices": 6213
+          },
+          {
+            "handle": "2A060",
+            "type": "LWPOLYLINE",
+            "mb": 0.24,
+            "vertices": 5156
+          },
+          {
+            "handle": "2A1F3",
+            "type": "LWPOLYLINE",
+            "mb": 0.21,
+            "vertices": 4513
+          },
+          {
+            "handle": "2CC66",
+            "type": "LWPOLYLINE",
+            "mb": 0.18,
+            "vertices": 4045
+          },
+          {
+            "handle": "2C28E",
+            "type": "LWPOLYLINE",
+            "mb": 0.18,
+            "vertices": 4045
+          },
+          {
+            "handle": "2A612",
+            "type": "LWPOLYLINE",
+            "mb": 0.18,
+            "vertices": 4045
+          },
+          {
+            "handle": "2D842",
+            "type": "LWPOLYLINE",
+            "mb": 0.18,
+            "vertices": 4045
+          },
+          {
+            "handle": "30E11",
+            "type": "LWPOLYLINE",
+            "mb": 0.18,
+            "vertices": 3932
+          },
+          {
+            "handle": "2F6E6",
+            "type": "LWPOLYLINE",
+            "mb": 0.18,
+            "vertices": 3926
+          }
+        ],
+        "scan_s": 0.42,
+        "blocks_s": 0.0,
+        "scan_mb_per_s": 18.3,
+        "types": {
+          "LWPOLYLINE": 4159,
+          "LINE": 2444,
+          "MTEXT": 900,
+          "TEXT": 441,
+          "HATCH": 304,
+          "SPLINE": 224,
+          "INSERT": 33,
+          "POLYLINE": 23,
+          "CIRCLE": 9,
+          "POINT": 9
+        }
+      }
+    }
+  },
+  "comparison": {
+    "identical": true,
+    "single_count": 25,
+    "batched_count": 25,
+    "missing": [],
+    "extra": [],
+    "different": []
+  },
+  "total_seconds": 34.35
+}

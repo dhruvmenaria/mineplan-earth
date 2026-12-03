@@ -354,6 +354,9 @@ class App(tk.Tk):
         self.submission_button.pack(side="left")
         ttk.Button(bottom, text="Grouped large export", command=self._export_grouped,
                    style="Soft.TButton").pack(side="left", padx=5)
+        self.ibm_button = ttk.Button(bottom, text="IBM mining plan (all plates)", command=self._ibm_plan,
+                                     style="Soft.TButton")
+        self.ibm_button.pack(side="left", padx=5)
         self.open_button = ttk.Button(bottom, text="Open last export", command=self._open_export, state="disabled")
         self.open_button.pack(side="left", padx=8)
         self.cancel_button = ttk.Button(bottom, text="Cancel", command=self._cancel,
@@ -695,6 +698,21 @@ class App(tk.Tk):
             self.status.set("Grouped export ready: " + result["output"])
         self._run(lambda token, log, progress: grouped_export.export(
             options, folder, government=government, cancel=token, log=log, progress=progress), done)
+
+    def _ibm_plan(self):
+        """Deterministic IBM mining-plan engine: every plate, combined KMZ, shapefiles, QA report."""
+        from ibm_dialog import IBMDialog
+        dlg = getattr(self, "_ibm_dialog", None)
+        try:
+            if dlg is not None and dlg.winfo_exists():     # one IBM window: bring it back instead of opening a second
+                dlg.deiconify()
+                dlg.lift()
+                dlg.focus_set()
+                return dlg
+        except tk.TclError:
+            pass
+        self._ibm_dialog = IBMDialog(self)
+        return self._ibm_dialog
 
     def _create_large_subset(self, source, output, selected):
         def done(result):
@@ -1733,7 +1751,7 @@ class App(tk.Tk):
         self.progressbar["value"] = 0
         for button in [self.browse_button, self.scan_button, self.demo_button,
                        self.preview_button, self.export_button, self.submission_button,
-                       self.plan_button, self.review_button, self.control_button]:
+                       self.plan_button, self.review_button, self.control_button, self.ibm_button]:
             button.configure(state="disabled")
         self.file_entry.configure(state="disabled")
         self.cancel_button.configure(state="normal")
@@ -1753,7 +1771,7 @@ class App(tk.Tk):
         self.busy = False
         self.verify_panel.set_busy(False)
         for button in [self.browse_button, self.scan_button, self.demo_button,
-                       self.preview_button, self.export_button]:
+                       self.preview_button, self.export_button, self.ibm_button]:
             button.configure(state="normal")
         self.review_button.configure(
             state="normal" if self.scanned_path else "disabled")
@@ -1769,25 +1787,35 @@ class App(tk.Tk):
         try:
             while True:
                 event, data = self.events.get_nowait()
-                if event == "log":
-                    self._log(data)
-                elif event == "progress":
-                    self.progressbar["value"] = max(0, min(1, data[0]))
-                    self.status.set(data[1])
-                elif event == "done":
-                    self._finish()
-                    data[0](data[1])
-                elif event == "cancelled":
-                    self._finish()
-                    self.status.set("Cancelled.")
-                elif event == "error":
-                    self._finish()
-                    self._log(data[1])
-                    self.status.set("Could not complete. See Activity for details.")
-                    messagebox.showerror(f"MinePlan Earth {converter.APP_VERSION}", data[0])
+                try:
+                    self._handle_event(event, data)
+                except Exception:
+                    # a failing result callback (e.g. on a window closed during the run) must never stop this loop:
+                    # the app would stay on "Working..." for every later operation
+                    self._log(traceback.format_exc())
+                    self.status.set("Finished, but the result could not be shown in its window. See Activity.")
         except queue.Empty:
             pass
-        self.after(100, self._poll)
+        finally:
+            self.after(100, self._poll)
+
+    def _handle_event(self, event, data):
+        if event == "log":
+            self._log(data)
+        elif event == "progress":
+            self.progressbar["value"] = max(0, min(1, data[0]))
+            self.status.set(data[1])
+        elif event == "done":
+            self._finish()
+            data[0](data[1])
+        elif event == "cancelled":
+            self._finish()
+            self.status.set("Cancelled.")
+        elif event == "error":
+            self._finish()
+            self._log(data[1])
+            self.status.set("Could not complete. See Activity for details.")
+            messagebox.showerror(f"MinePlan Earth {converter.APP_VERSION}", data[0])
 
     def _cancel(self):
         if self.token:

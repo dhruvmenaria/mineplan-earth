@@ -1,0 +1,539 @@
+{
+ "template": "default",
+ "description": "Rule library seeded from ML 242/2009 (Anda Ram drafting style). Copy this file per drafting template; add decisions with `cli.py ibm-rule-add`. Nothing here is mine-specific: no handles, no coordinates.",
+ "version": 1,
+ "features": {
+  "LEASE": {
+   "role": "fixed",
+   "label_re": "^LEASE\\s*BOUNDARY",
+   "names": [
+    "LEASE BOUNDARY"
+   ]
+  },
+  "BARRIER": {
+   "role": "fixed",
+   "label_re": "^7\\.?5\\s*M?\\.?\\s*(STATUTORY|SAFETY)?\\s*BARRIER|STATUTORY\\s*BARRIER",
+   "names": [
+    "7.5M. STATUTORY BARRIER",
+    "7.5 STATUTORY BARRIER"
+   ]
+  },
+  "CONTOUR": {
+   "role": "existing",
+   "label_re": "^CONTOUR",
+   "names": [
+    "CONTOUR"
+   ]
+  },
+  "BM": {
+   "role": "existing",
+   "label_re": "^BENCH\\s*MARK|^B\\.?\\s*M\\.?$|^T\\.?B\\.?M",
+   "names": [
+    "BENCH MARK"
+   ],
+   "geom": "point"
+  },
+  "SURVEY": {
+   "role": "existing",
+   "label_re": "SURVEY\\s*STATION",
+   "names": [
+    "SURVEY STATION"
+   ],
+   "geom": "point"
+  },
+  "GRID": {
+   "role": "excluded",
+   "label_re": "^GRID",
+   "names": [
+    "GRID LINE"
+   ]
+  },
+  "GEOCOORD": {
+   "role": "excluded",
+   "label_re": "GEO.?CO.?ORDINATE",
+   "names": [
+    "GEO-COORDINATES"
+   ]
+  },
+  "GOVT": {
+   "role": "existing",
+   "label_re": "GOVT\\.?\\s*LAND|GOVERNMENT\\s*LAND",
+   "names": [
+    "GOVT. LAND"
+   ]
+  },
+  "PIT": {
+   "role": "existing",
+   "label_re": "^EXIST(ING)?\\.?\\s*(PIT|QUARRY|WORKING)",
+   "names": [
+    "EXIST. PIT"
+   ]
+  },
+  "ROAD": {
+   "role": "existing",
+   "label_re": "^(EXIST(ING)?\\.?\\s*)?ROAD\\s*/\\s*RASTA|^RASTA|^(EXIST(ING)?\\.?\\s*)?(CART\\s*TRACK|KACHA|ROAD)$",
+   "names": [
+    "ROAD/RASTA"
+   ]
+  },
+  "XDUMP": {
+   "role": "existing",
+   "label_re": "^EXIST(ING)?\\.?\\s*(DUMP|O\\.?B\\.?\\s*DUMP|WASTE)",
+   "names": [
+    "EXIST. DUMP",
+    "EXIST DUMP",
+    "EXIST.DUMP"
+   ]
+  },
+  "DIP": {
+   "role": "existing",
+   "label_re": "DIP\\s*/?\\s*STRIKE|STRIKE\\s*/?\\s*DIP",
+   "names": [
+    "DIP/STRIKE"
+   ],
+   "geom": "point"
+  },
+  "SECTION": {
+   "role": "proposed",
+   "label_re": "^SECTION\\s*LINE",
+   "names": [
+    "SECTION LINE"
+   ]
+  },
+  "UPL": {
+   "role": "fixed",
+   "label_re": "ULTIMATE\\s*PIT\\s*LIMIT|U\\.?P\\.?L",
+   "names": [
+    "ULTIMATE PIT LIMIT"
+   ]
+  },
+  "BOREHOLE": {
+   "role": "proposed",
+   "label_re": "BORE\\s*HOLE",
+   "names": [
+    "PROPOSED BORE HOLE"
+   ],
+   "geom": "point"
+  },
+  "LSBODY": {
+   "role": "existing",
+   "label_re": "STONE\\s*BODY|ORE\\s*BODY|MINERAL\\s*BODY",
+   "names": [
+    "LIMESTONE BODY"
+   ]
+  },
+  "SOIL": {
+   "role": "existing",
+   "label_re": "^(TOP\\s*)?SOIL$",
+   "names": [
+    "SOIL"
+   ]
+  },
+  "LIMESTONE": {
+   "role": "existing",
+   "label_re": "^LIME\\s*STONE(?!\\s*BODY)",
+   "names": [
+    "LIME STONE (BURNING)"
+   ]
+  },
+  "FENCE": {
+   "role": "proposed",
+   "label_re": "FENC",
+   "names": [
+    "PROPOSED FENCING",
+    "FENCING"
+   ]
+  },
+  "LS": {
+   "role": "proposed",
+   "label_re": "LABOU?R\\s*SHED|REST\\s*SHELTER",
+   "names": [
+    "PROP. LABOUR SHED"
+   ]
+  },
+  "MSY": {
+   "role": "proposed",
+   "label_re": "STACK\\s*YARD|STOCK\\s*YARD",
+   "names": [
+    "PROP. MINERAL STACK YARD"
+   ]
+  },
+  "REJECT": {
+   "role": "year",
+   "label_re": "MINERAL\\s*REJECT|SUB.?GRADE|REJECT\\s*DUMP|WASTE\\s*DUMP|O\\.?B\\.?\\s*DUMP",
+   "names": [
+    "PROP. MINERAL REJECT",
+    "PROP MINERAL REJECT"
+   ]
+  },
+  "PLANT": {
+   "role": "year",
+   "label_re": "PLANTATION",
+   "names": [
+    "PROP. PLANTATION",
+    "PLANTATION",
+    "PROP. FIVE YEAR PLANTATION"
+   ]
+  },
+  "WALL": {
+   "role": "proposed",
+   "label_re": "RETAINING\\s*WALL",
+   "names": [
+    "PROP. RETAINING WALL",
+    "RETAINING WALL"
+   ]
+  },
+  "OFFICE": {
+   "role": "proposed",
+   "label_re": "OFFICE",
+   "names": [
+    "PROP. OFFICE",
+    "PROP OFFICE",
+    "EXIST. OFFICE"
+   ]
+  },
+  "PROPROAD": {
+   "role": "proposed",
+   "label_re": "^PROP(OSED)?\\.?\\s*ROAD$",
+   "names": [
+    "PROP. ROAD",
+    "PROP.  ROAD"
+   ]
+  },
+  "TANK": {
+   "role": "proposed",
+   "label_re": "SETTLING\\s*TANK|SETTING\\s*TANK",
+   "names": [
+    "PROPOSED SETTING TANK"
+   ]
+  },
+  "GARLAND": {
+   "role": "proposed",
+   "label_re": "GARLAND\\s*DRAIN",
+   "names": [
+    "PROP. GARLAND DRAIN"
+   ]
+  },
+  "HAUL": {
+   "role": "proposed",
+   "label_re": "HAUL(AGE)?\\s*ROAD",
+   "names": [
+    "PROP. HAULAGE ROAD"
+   ]
+  },
+  "WORKING": {
+   "role": "year",
+   "label_re": "YEAR\\s*WISE\\s*(WORKING|DEVELOPMENT)|YEARWISE\\s*WORKING",
+   "names": [
+    "PROP. YEAR WISE WORKING"
+   ]
+  },
+  "YWPL": {
+   "role": "year",
+   "label_re": "YEAR\\s*WISE\\s*PIT\\s*LIMIT",
+   "names": [
+    "PROP. YEAR WISE PIT LIMIT"
+   ]
+  },
+  "FYPL": {
+   "role": "fixed",
+   "label_re": "FIVE\\s*YEAR\\s*PIT\\s*LIMIT|\\d\\s*YEAR\\s*PIT\\s*LIMIT",
+   "names": [
+    "FIVE YEAR PIT LIMIT"
+   ]
+  },
+  "WATER": {
+   "role": "proposed",
+   "label_re": "WATER\\s*(RESERVOIR|BODY|POND)|RESERVOIR",
+   "names": [
+    "WATER RESERVOIR AREA"
+   ]
+  },
+  "BACKFILL": {
+   "role": "year",
+   "label_re": "BACK\\s*FILL",
+   "names": [
+    "BACKFILLED AREA"
+   ]
+  },
+  "FOREST": {
+   "role": "existing",
+   "label_re": "FOREST",
+   "names": [
+    "FOREST BOUNDARY"
+   ]
+  },
+  "BUFFER": {
+   "role": "fixed",
+   "label_re": "(60|500)\\s*M\\.?\\s*(BUFFER|ZONE)|BUFFER\\s*ZONE|SAFETY\\s*ZONE",
+   "names": [
+    "BUFFER ZONE"
+   ]
+  }
+ },
+ "existing_roles": [
+  "existing"
+ ],
+ "year_roles": [
+  "year"
+ ],
+ "structural": {
+  "tree_crown_aci": [
+   3
+  ],
+  "tree_trunk_aci": [
+   15
+  ],
+  "dump_hatch_patterns": [
+   "AR-B88",
+   "AR-BRSTD",
+   "BRICK"
+  ],
+  "wall_hatch_patterns": [
+   "ANSI31"
+  ],
+  "msy_hatch_patterns": [
+   "HONEY"
+  ],
+  "year_index_re": "YEAR\\s*WISE|YEARWISE|YEAR\\s*-?\\s*WISE",
+  "default_year_colours": {
+   "5": 1,
+   "4": 2,
+   "200": 3,
+   "3": 4,
+   "230": 5
+  },
+  "pillar_name_re": "^([A-Z]{1,2}|[A-Z]{1,3}-?\\d{1,3})$",
+  "plate_title_re": "PLAN",
+  "legend_heading_re": "^\\s*(INDEX|LEGEND|LEGENDS|REFERENCES?|CONVENTIONAL\\s*SIGNS|SYMBOLS|GEOLOGICAL\\s*INDEX)\\s*:?\\s*$",
+  "frame_min_size": 300,
+  "exclude_block_re": "GRID",
+  "exclude_text_re": "^\\s*\\d+\\s*[EN]\\s*$",
+  "map_buffer_m": {
+   "default": 12,
+   "environment": 600
+  },
+  "_map_buffer_note": "map region = lease + this many metres (per plate kind), inside the frame, minus index blocks and title; a mapping file can set plates.<title>.map_buffer_m",
+  "omit_entity_types": [
+   "RAY",
+   "XLINE"
+  ],
+  "_omit_note": "profile policy: infinite construction lines cannot be placed on a map; they are recorded as excluded (and listed when inside a block), never silently dropped"
+ },
+ "layer_keywords": {
+  "LEASE": "LEASE|LEASE_BDY",
+  "BARRIER": "BARRIER|7_?5",
+  "PIT": "^O?QUARRY$|^OUARRY$|EXIST.*PIT|PIT_EXIST",
+  "XDUMP": "EXIST.*DUMP|DUMP_EXIST",
+  "CONTOUR": "CONTOUR",
+  "ROAD": "^ROADS?$|RASTA",
+  "FENCE": "FENC",
+  "GARLAND": "GARLAND|DRAIN",
+  "UPL": "ULTIMATE|UPL",
+  "SECTION": "SECTION",
+  "PLANT": "PLANT|TREE"
+ },
+ "block_keywords": {
+  "GRID": "GRID",
+  "OFFICE": "OFFICE",
+  "LS": "(\\bLS$|LABOU?R|SHED)",
+  "PLANT": "TREE|PLANT",
+  "SURVEY": "SURVEY|STATION",
+  "BM": "BENCH|\\bBM\\b"
+ },
+ "signature_rules": [
+  {
+   "id": "SEC-ISO",
+   "feature": "SECTION",
+   "when": {
+    "type": [
+     "LINE"
+    ],
+    "aci": [
+     7,
+     256
+    ],
+    "linetype_re": "^ACAD_ISO1"
+   },
+   "conf": "HIGH",
+   "why": "black ISO-dashed LINE = SECTION LINE swatch"
+  },
+  {
+   "id": "SEC-CONT",
+   "feature": "SECTION",
+   "when": {
+    "type": [
+     "LINE"
+    ],
+    "aci": [
+     7,
+     256
+    ],
+    "dashed": false,
+    "min_length": 100
+   },
+   "conf": "MEDIUM",
+   "why": "long straight black LINE crossing the lease; ends carry section letters"
+  },
+  {
+   "id": "BAR-RED",
+   "feature": "BARRIER",
+   "when": {
+    "type": [
+     "POLYLINE",
+     "LWPOLYLINE"
+    ],
+    "aci": [
+     1
+    ],
+    "dashed": true,
+    "min_length": 400
+   },
+   "conf": "HIGH",
+   "why": "red dashed offset ring of the lease"
+  },
+  {
+   "id": "FYPL-RING",
+   "feature": "FYPL",
+   "when": {
+    "type": [
+     "POLYLINE",
+     "LWPOLYLINE"
+    ],
+    "aci": [
+     6
+    ],
+    "dashed": true,
+    "min_length": 300
+   },
+   "conf": "MEDIUM",
+   "why": "magenta dashed ring = FIVE YEAR PIT LIMIT swatch of the layout plate"
+  },
+  {
+   "id": "PIT-LAYER",
+   "feature": "PIT",
+   "when": {
+    "layer_re": "^O?QUARRY$|^OUARRY$"
+   },
+   "conf": "HIGH",
+   "why": "layer OUARRY + BENCH linetype = EXIST. PIT swatch"
+  },
+  {
+   "id": "XDUMP-23",
+   "feature": "XDUMP",
+   "when": {
+    "type": [
+     "LINE",
+     "LWPOLYLINE",
+     "POLYLINE",
+     "SPLINE"
+    ],
+    "aci": [
+     23
+    ]
+   },
+   "conf": "HIGH",
+   "why": "brown outline / slope ticks = EXIST. DUMP swatch"
+  },
+  {
+   "id": "BORE-208",
+   "feature": "BOREHOLE",
+   "when": {
+    "type": [
+     "HATCH"
+    ],
+    "aci": [
+     208
+    ],
+    "hatch_pattern": [
+     "SOLID"
+    ],
+    "near_text_re": "^PBH",
+    "near_m": 8
+   },
+   "conf": "MEDIUM",
+   "colour_may_differ": true,
+   "why": "solid circle with PBH label; swatch colour differs"
+  }
+ ],
+ "label_patterns": [
+  {
+   "re": "^PIT\\s*-?\\s*\\d+$",
+   "feature": "PIT",
+   "kind": "pitname"
+  },
+  {
+   "re": "^PBH-?\\s*\\d+$",
+   "feature": "BOREHOLE"
+  },
+  {
+   "re": "^\\d+\\s*°$",
+   "feature": "DIP"
+  },
+  {
+   "re": "^\\s*(?:(?:VIII|VII|VI|IX|IV|X|V|III|II|I)|\\d{1,2}|FIRST|SECOND|THIRD|FOURTH|FIFTH)\\s*(?:ST|ND|RD|TH)?\\.?\\s*(?:YR|YRS|YEAR|YEARS)\\.?\\s*$|^\\s*(?:YR|YEAR)\\.?\\s*[-:]?\\s*(?:VIII|VII|VI|IX|IV|X|V|III|II|I|\\d{1,2})\\s*$",
+   "feature": "PLANT",
+   "kind": "year_block"
+  },
+  {
+   "re": "PROP\\.?\\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)\\s+YEAR\\s+MINERAL",
+   "feature": "REJECT",
+   "kind": "year_reject"
+  },
+  {
+   "re": "AREA\\s*OF\\s*MINERAL\\s*REJECT",
+   "feature": "REJECT"
+  },
+  {
+   "re": "MINERAL\\s*REJECT",
+   "feature": "REJECT"
+  },
+  {
+   "re": "^M\\.?\\s*S\\.?\\s*Y\\.?$",
+   "feature": "MSY"
+  },
+  {
+   "re": "^S\\.?\\s*T\\.?$",
+   "feature": "TANK"
+  },
+  {
+   "re": "^L\\.?\\s*S\\.?$",
+   "feature": "LS"
+  },
+  {
+   "re": "^MRL\\.?\\s*-?\\s*\\d+",
+   "feature": "WATER"
+  },
+  {
+   "re": "^dump(-\\s*\\d+)?$",
+   "feature": "XDUMP"
+  },
+  {
+   "re": "^[A-Z]'?$",
+   "feature": "SECTION",
+   "kind": "section_end",
+   "aci": [
+    7,
+    256
+   ]
+  }
+ ],
+ "rl_text": {
+  "re": "^\\d{3,4}(\\.\\d+)?$",
+  "contour_aci": [
+   42
+  ],
+  "pit_aci": [
+   7,
+   256
+  ],
+  "dump_aci": [
+   23,
+   9
+  ],
+  "road_aci": [
+   8
+  ]
+ },
+ "decisions": []
+}

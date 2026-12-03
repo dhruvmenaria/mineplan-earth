@@ -22,6 +22,57 @@ def main():
     score=commands.add_parser('benchmark-score',help='Evaluate independently verified sample labels; never calls AI')
     score.add_argument('sample'); score.add_argument('output')
     score.add_argument('--training-source',action='append',default=[],help='Repeat for every drawing used to tune/train the classifier')
+    # ---- deterministic IBM mining-plan engine (no AI): DXF/DWG -> plate KMZs + combined KMZ + shapefiles + QA report
+    ibm = commands.add_parser("ibm-export", help="IBM mining plan: every plate to KMZ + combined KMZ + shapefiles + QA report (deterministic, no AI)")
+    ibm.add_argument("input")
+    ibm.add_argument("output", help="New output folder")
+    ibm.add_argument("--mapping", help="Optional overrides (start from mapping_draft.json of an earlier run)")
+    ibm.add_argument("--rules", help="Rule library of the drafting template (default: ibm_engine/rules/default_template.json)")
+    ibm.add_argument("--dwg-converter", default="")
+    ibm.add_argument("--no-overlays", action="store_true", help="Skip the PNG overlays (faster)")
+    ibm.add_argument("--overwrite", action="store_true", help="Accepted for compatibility; every run gets its own jobs/<id> folder")
+    ibm.add_argument("--mode", choices=("auto", "batched", "single"), default="auto",
+                     help="auto = batched (bounded memory) above 150 MB, single pass below; batched / single force one")
+    ibm.add_argument("--batch-mb", type=float, default=None, help="Source MB per batch in batched mode (default 60)")
+    ibm.add_argument("--strict-batches", action="store_true",
+                     help="Batched mode: never group plates beyond --batch-mb (no combined KMZ, no year shapefiles)")
+    ibm.add_argument("--no-tiles", action="store_true",
+                     help="Batched mode: load each batch whole instead of reading its geometry in tiles (more memory)")
+    ibm.add_argument("--tile-mb", type=float, default=None, help="Batched mode: source MB per extraction tile (default 16)")
+    prb = commands.add_parser("ibm-large-probe", help="Batched mode stage by stage on a large DXF: time, memory, plates, batch plan")
+    prb.add_argument("input")
+    prb.add_argument("output", help="Folder for PROBE_REPORT.md and probe.json")
+    prb.add_argument("--until", choices=("index", "global", "plan", "passA"), default="plan")
+    prb.add_argument("--batch-mb", type=float, default=None)
+    prb.add_argument("--strict-batches", action="store_true")
+    prb.add_argument("--no-tiles", action="store_true")
+    prb.add_argument("--tile-mb", type=float, default=None)
+    prb.add_argument("--mapping", default=None)
+    pre = commands.add_parser("ibm-preflight", help="Check the drawing against the drafting standard; lists DWG fixes by handle (no KMZ written)")
+    pre.add_argument("input")
+    pre.add_argument("--out", help="Folder for DWG_CORRECTIONS.md (default: next to the input)")
+    pre.add_argument("--mapping")
+    pre.add_argument("--rules")
+    pre.add_argument("--dwg-converter", default="")
+    draft = commands.add_parser("ibm-draft-mapping", help="Write what the engine detects (plates, pillars, year colours) as an editable mapping file")
+    draft.add_argument("input")
+    draft.add_argument("output", help="New .json file")
+    draft.add_argument("--rules")
+    draft.add_argument("--dwg-converter", default="")
+    radd = commands.add_parser("ibm-rule-add", help="Save decided signatures (new_signatures.json with 'feature' filled) into the rule library")
+    radd.add_argument("signatures")
+    radd.add_argument("--by", required=True, help="Who decided (saved with the date)")
+    radd.add_argument("--rules", help="Rule library to extend (default: the package default template)")
+    radd.add_argument("--scope", choices=["drawing", "template"], default="drawing",
+                      help="drawing (default): only this drawing (by SHA-256); template: every drawing of this drafting style")
+    gold = commands.add_parser("ibm-golden", help="Compare an output KMZ with an IBM-approved KMZ (found / missing / extra / geometry error)")
+    gold.add_argument("output_kmz")
+    gold.add_argument("approved_kmz")
+    gold.add_argument("--tolerance-m", type=float, default=0.5)
+    det = commands.add_parser("ibm-determinism", help="Run twice and prove the outputs are byte-identical")
+    det.add_argument("input")
+    det.add_argument("--rules")
+    det.add_argument("--mapping")
     scope = argparse.ArgumentParser(add_help=False)
     scope.add_argument("input")
     scope.add_argument("--source-crs", required=True)
@@ -52,6 +103,8 @@ def main():
     verify.add_argument("--report", help="Save all findings to a new .json file")
     args = parser.parse_args()
     try:
+        if args.command.startswith("ibm-"):
+            return ibm_command(args, parser)
         if args.command == "demo":
             print(converter.create_demo(args.directory).resolve())
         elif args.command == "scan":
@@ -107,6 +160,104 @@ def main():
                               "summary": result["report"]["mineplan_earth"]}, indent=2))
     except Exception as exc:
         parser.exit(1, f"{args.command.capitalize()} failed: {exc}\n")
+
+
+def ibm_params(args, **extra):
+    """Engine parameters from the ibm-export / ibm-large-probe options (unset options keep the defaults)."""
+    import dataclasses
+    from ibm_engine.params import DEFAULT
+    kw = dict(batched_combined=not args.strict_batches, tile_extraction=not getattr(args, "no_tiles", False), **extra)
+    if getattr(args, "batch_mb", None):
+        kw["batch_mb"] = args.batch_mb
+    if getattr(args, "tile_mb", None):
+        kw["tile_mb"] = args.tile_mb
+    return dataclasses.replace(DEFAULT, **kw)
+
+
+def ibm_command(args, parser):
+    import sys
+    import tempfile
+    for stream in (sys.stdout, sys.stderr):        # Windows pipes default to cp1252: never crash on ✓ 🔴 –
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    from ibm_engine import golden, pipeline, rulebook
+    from ibm_engine.dwg_input import as_dxf
+    if args.command == "ibm-export":
+        out = Path(args.output)                    # results go to <out>/jobs/<job id>/; nothing existing is replaced
+        try:
+            with as_dxf(args.input, args.dwg_converter) as dxf:
+                import dataclasses
+                from ibm_engine.params import DEFAULT
+                prm = ibm_params(args, batched_mode=args.mode)
+                R = pipeline.run(dxf, out, mapping=pipeline.load_mapping(args.mapping), rules=args.rules, overlays=not args.no_overlays,
+                                 params=prm)
+        except Exception as exc:
+            job = Path(getattr(exc, "job_dir", "") or out)
+            notes = [p for p in ("RUN_FAILED.md", "GEOREFERENCE_HELP.md", "mapping_to_fill.json") if (job / p).exists()]
+            raise RuntimeError(f"{exc}\nNothing was published (CURRENT.json unchanged). Read: "
+                               + ", ".join(str((job / p).resolve()) for p in notes)) from exc
+        res = Path(R["out"])
+        published = R.get("published", True)
+        print(json.dumps({"verdict": R["verdict"], "published": published, "job_status": R.get("job_status", "succeeded"),
+                          "statuses": R.get("statuses"), "job": R["job_id"], "output": str(res.resolve()),
+                          "report": str((res / "QA_REPORT.md").resolve()),
+                          "current": str((out / pipeline.CURRENT).resolve()) if published else None,
+                          "not_published_because": R.get("tool_failures") or None,
+                          "plates": len(R["kmz"]), "combined": bool(R.get("combined")), "mode": R.get("mode", "single-pass"),
+                          "seconds": R["seconds"]}, indent=2))
+        if not published:
+            return 4                                # incomplete: an output could not be generated; CURRENT.json unchanged
+        return {"GREEN": 0, "YELLOW": 0, "RED": 3}[R["verdict"]]
+    if args.command == "ibm-large-probe":
+        import dataclasses
+        from ibm_engine import large
+        from ibm_engine.params import DEFAULT
+        prm = ibm_params(args)
+        t0 = [__import__("time").monotonic()]
+
+        def lg(m):
+            print(f'{__import__("time").monotonic() - t0[0]:8.1f}s  {m}', flush=True)
+        rep = large.probe(args.input, args.output, until=args.until, params=prm, mapping=args.mapping, log=lg)
+        print(json.dumps({k: rep.get(k) for k in ("status", "error", "seconds", "process_peak_mb")} | {"report": str(Path(args.output) / "PROBE_REPORT.md")}, indent=2))
+        return 0 if rep["status"] == "completed" else 4
+    if args.command == "ibm-preflight":
+        from ibm_engine.features import Builder
+        from ibm_engine.report import collect_issues, write_dwg_corrections
+        with as_dxf(args.input, args.dwg_converter) as dxf:
+            D, C = pipeline.analyse(dxf, pipeline.load_mapping(args.mapping), args.rules)
+            issues = collect_issues(D, C, None, Builder(D, C))
+        out = Path(args.out) if args.out else Path(args.input).parent
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{Path(args.input).stem}_DWG_CORRECTIONS.md"
+        write_dwg_corrections(D, C, issues, path)
+        red = sum(1 for i in issues if i["flag"] == "🔴")
+        print(f"{len(issues)} item(s) to fix ({red} 🔴). List: {path.resolve()}")
+        return 3 if red else 0
+    if args.command == "ibm-draft-mapping":
+        if Path(args.output).exists():
+            parser.error("Choose a new .json filename.")
+        with as_dxf(args.input, args.dwg_converter) as dxf:
+            D, _ = pipeline.analyse(dxf, None, args.rules)
+        pipeline.write_mapping_draft(D, args.output)
+        print(Path(args.output).resolve())
+        return 0
+    if args.command == "ibm-rule-add":
+        rules = args.rules or str(pipeline.RULES_DIR / "default_template.json")
+        added, skipped = rulebook.add_from_file(rules, args.signatures, args.by, scope=args.scope)
+        print(f"{added} rule(s) added to {rules}; {skipped} signature(s) still undecided.")
+        return 0
+    if args.command == "ibm-golden":
+        res = golden.compare(args.output_kmz, args.approved_kmz, args.tolerance_m)
+        print(golden.format_report(res))
+        return 0 if res["missing"] == 0 and res["geometry_error"] == 0 else 2
+    if args.command == "ibm-determinism":
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            res = pipeline.determinism_check(args.input, a, b, mapping=pipeline.load_mapping(args.mapping), rules=args.rules, log=lambda s: None)
+        print(json.dumps(res, indent=2))
+        return 0 if res["ok"] else 2
+    parser.error("unknown command")
 
 
 if __name__ == "__main__":
