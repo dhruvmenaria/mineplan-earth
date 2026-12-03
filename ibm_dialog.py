@@ -273,7 +273,9 @@ class IBMDialog(tk.Toplevel):
         def done(res):
             state["done"] = True
             red = [i for i in res["issues"] if i["flag"] == "🔴"]
+            from ibm_engine.pipeline import preflight_scope_lines
             L = [("🔴 " if red else "🟡 " if res["issues"] else "🟢 ") + f'{len(res["issues"])} item(s) to fix, {len(red)} red.',
+                 *preflight_scope_lines(len(red)),
                  f'Full list: {res["path"]}',
                  f'Mode: {res["mode"]}' + (f' ({len(res["batches"])} batches)' if res.get("batches") else "")
                  + f'; {res["seconds"]} s; process peak memory '

@@ -309,6 +309,8 @@ def test_app_preflight_writes_under_the_output_folder_in_the_chosen_mode(app, pl
     assert sorted(os.listdir(src_dir)) == listing                    # nothing written beside the drawing
     shown = d.text.get("1.0", "end")
     assert "Mode: batched" in shown and str(runs[-1]) in shown
+    assert "not clearance for export" in shown and "Checked only by a conversion" in shown      # review: scope visible
+    assert meta["checks"]["deferred_to_export"]
     d.destroy()
 
 

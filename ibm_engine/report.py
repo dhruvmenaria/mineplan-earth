@@ -383,8 +383,9 @@ def issue_order(i):
 KIND_LABEL = {"source": "DWG / source", "output": "tool / output", "review": "QP review"}
 
 
-def write_dwg_corrections(D, C, issues, out_md, R=None):
-    L = [f"# DWG corrections — {D.mine.get('mine_name', '')}\n",
+def write_dwg_corrections(D, C, issues, out_md, R=None, preamble=""):
+    """preamble: markdown placed right after the title (a pre-flight's scope)."""
+    L = [f"# DWG corrections — {D.mine.get('mine_name', '')}\n" + preamble,
          "Ye list CAD/drafting wale ke liye hai. Har line mein: kya galat hai, kahan hai (plate, handle, layer), aur kya karna hai.\n",
          "Handle dhoondhne ke liye AutoCAD mein: `SELECT` → command line par `(handent \"HANDLE\")` ya QSELECT. "
          "Sab theek karke DXF dobara export karein aur tool phir chalayein.\n"]

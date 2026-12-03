@@ -100,6 +100,11 @@ or its feature is a point feature).
   with the export's index, calibration, plates, batches and tiles, and no KMZ is written. Whole-drawing items
   (layer use, pillar and index blocks, financial years) are counted over every batch and listed once.
   With strict batches, year plates in different batches are not compared with each other, and the list says so.
+  **Scope:** pre-flight runs the drafting and classification checks only. Checks that need written output —
+  closed outlines invalid in the drawing itself (self-intersections), KMZ read-back / written / round-trip,
+  conservation, projection and area (lease area vs title block), extra lease-boundary objects, year working areas,
+  shapefiles — run only when the drawing is converted. So zero 🔴 items in a pre-flight are not clearance for
+  export; the window, the CLI, the top of the corrections list and `PREFLIGHT.json` (`checks`) say so.
 * **Drag a DXF/DWG onto** `IBM Export (drop DXF here).cmd`.
 * **CLI**
 

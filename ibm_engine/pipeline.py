@@ -590,11 +590,53 @@ def _signature_preview(D, C, hits, png, row):
 
 
 PREFLIGHT = "preflight"
+# What a pre-flight checks and what only a conversion can check (it needs the written KMZ / shapefiles). Shown in the
+# result, PREFLIGHT.json, the corrections list, the CLI and the window, so that zero 🔴 items in a pre-flight are not taken
+# for clearance for export (independent review of 3 December 2026: the 1.75 GB pre-flight listed no 🔴 item, the
+# export 12 invalid outlines).
+PREFLIGHT_CHECKS = {
+    "run": [
+        "plates, plate kinds, map margins and regions (steps 1-9)",
+        "pillar letters vs printed coordinates, pillar fit, plate alignment and copies of the reference plate",
+        "index reading and classification: entities and texts not identified, features missing from a plate's index, "
+        "map colour vs index swatch, zero-length entities, area written on a plate vs the drawn ring",
+        "drafting standard: layer use, pillar and index blocks, allowed layers, duplicates, symbol names across plates, "
+        "index entries, plate numbering, year plates and financial years",
+        "plates that cannot be converted, unsupported or unreadable entities",
+    ],
+    "deferred_to_export": [
+        "closed outlines that are invalid in the drawing itself (self-intersections), found when outlines are written",
+        "KMZ read-back, written-KMZ and round-trip checks of every plate and the combined KMZ",
+        "conservation (every entity accounted for), entities outside every plate frame or without an extent",
+        "projection and area checks, including the lease area against the title block",
+        "objects drawn as lease boundary besides the selected lease ring",
+        "year working areas (derived from lines, unassigned area, year working not recognised)",
+        "shapefile read-back and features outside the lease",
+    ],
+    "note": "A pre-flight runs the drafting and classification checks only, so zero 🔴 items here are not clearance "
+            "for export. The checks deferred to export run only when the drawing is converted (2. Convert all plates / "
+            "ibm-export) and are listed in its QA_REPORT.md. Coverage is not accuracy; QP review is still required.",
+}
+
+
+def preflight_scope_lines(red):
+    """The pre-flight's scope in two lines, for the CLI and the window."""
+    return [f"Scope: drafting and classification checks only; {red} 🔴 here is not clearance for export.",
+            "Checked only by a conversion (2. Convert all plates / ibm-export; QA_REPORT.md): "
+            + "; ".join(PREFLIGHT_CHECKS["deferred_to_export"]) + "."]
+
+
+def preflight_scope_markdown():
+    """The scope paragraph at the top of a pre-flight's corrections list."""
+    return ("\n> **Pre-flight scope.** " + PREFLIGHT_CHECKS["note"] + "\n>\n> Checked here: "
+            + "; ".join(PREFLIGHT_CHECKS["run"]) + ".\n>\n> Checked only by a conversion:\n"
+            + "".join(f"> * {item}\n" for item in PREFLIGHT_CHECKS["deferred_to_export"]))
 
 
 def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None):
     """Pre-flight check (steps 1-9 and the drafting checks; no KMZ) into its own new folder
     <out_root>/preflight/<id>/: <drawing>_DWG_CORRECTIONS.md and PREFLIGHT.json (status, mode, stage reached).
+    Output checks need a conversion; the result, the record and the list say which (PREFLIGHT_CHECKS).
 
     The drawing's folder is never written to, and earlier pre-flight folders are kept (validation report F8).
     The mode follows the same rule as conversion (params.batched_mode: auto = batched above batched_above_mb):
@@ -612,7 +654,8 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     job.mkdir(parents=True)                           # a new, unique folder: never reuses or replaces one
     path = job / f"{chosen.stem}_DWG_CORRECTIONS.md"
     meta = {"preflight_id": pid, "status": "running", "engine": ENGINE_VERSION, "source": os.path.abspath(str(chosen)),
-            "input_mb": round(size_mb, 2), "mode": "batched" if batched else "single-pass", "started": _now(), "finished": None}
+            "input_mb": round(size_mb, 2), "mode": "batched" if batched else "single-pass", "started": _now(), "finished": None,
+            "checks": PREFLIGHT_CHECKS}
     _atomic_json(job / "PREFLIGHT.json", meta)
     step = {"name": "reading the drawing"}
     try:
@@ -623,6 +666,7 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
             issues, scope = res["issues"], res["plates"]
             from .report import whole_drawing_corrections
             path.write_text(f"# DWG corrections — {chosen.name} (batched pre-flight — whole drawing, then one section per batch)\n"
+                            + preflight_scope_markdown()
                             + whole_drawing_corrections(res["whole"])
                             + "".join(f"\n\n<!-- batch {b}: plates {', '.join(pl)} -->\n\n" + text
                                       for b, pl, text in res["corrections"]),
@@ -635,7 +679,7 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
             try:
                 step["name"] = "drafting checks"
                 issues = collect_issues(D, C, None, Builder(D, C, params))
-                write_dwg_corrections(D, C, issues, path)
+                write_dwg_corrections(D, C, issues, path, preamble=preflight_scope_markdown())
                 scope = plate_scope(D)
             finally:
                 C.close()
@@ -659,7 +703,8 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
                 items=len(issues), red=red, plates=scope)
     _atomic_json(job / "PREFLIGHT.json", meta)
     return {"issues": issues, "path": str(path), "dir": str(job), "plates": scope, "mode": meta["mode"],
-            "seconds": meta["seconds"], "peak_rss_mb": meta.get("peak_rss_mb"), "batches": meta.get("batches")}
+            "seconds": meta["seconds"], "peak_rss_mb": meta.get("peak_rss_mb"), "batches": meta.get("batches"),
+            "checks": PREFLIGHT_CHECKS}
 
 
 def plate_scope(D):

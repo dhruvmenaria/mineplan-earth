@@ -83,6 +83,11 @@ corrections list and `PREFLIGHT.json` in `out_root/preflight/<id>/`. The tempora
 success, failure and cancellation. Each batch reports only its own share of the whole-drawing facts (entities on
 layer 0, pillar and index blocks, financial-year text); they are added up and the items are listed once.
 
+A pre-flight does not run the output checks (see `PREFLIGHT_CHECKS` in `pipeline.py`): on the 1.75 GB drawing it
+listed no 🔴 item, while the full export listed 12 closed outlines that are invalid in the drawing itself. The
+window, the CLI, the corrections list and `PREFLIGHT.json` say that zero 🔴 items in a pre-flight are not clearance
+for export.
+
 ## Stage-by-stage probe
 
 ```

@@ -247,6 +247,8 @@ def ibm_command(args, parser):
         print("Plates (kind, map margin around the lease, map region):")
         for r in res["plates"]:
             print("  " + pipeline.plate_scope_line(r))
+        for line in pipeline.preflight_scope_lines(red):
+            print(line)
         print(f"{len(issues)} item(s) to fix ({red} 🔴). List: {Path(res['path']).resolve()}")
         return 3 if red else 0
     if args.command == "ibm-draft-mapping":

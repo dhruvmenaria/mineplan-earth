@@ -131,5 +131,24 @@ def test_cli_preflight_accepts_the_mode_it_recommends(plan, tmp_path):
                        encoding="utf-8", errors="replace", timeout=600)
     assert p.returncode in (0, 3), p.stdout[-2000:] + p.stderr[-3000:]
     assert "Mode: batched" in p.stdout and "process peak memory" in p.stdout
+    assert "not clearance for export" in p.stdout and "Checked only by a conversion" in p.stdout
     listed = Path(p.stdout.rsplit("List: ", 1)[1].strip())
     assert listed.is_file() and listed.parent.parent == tmp_path / "o" / "preflight"
+
+
+@pytest.mark.parametrize("mode", ["single", "batched"])
+def test_preflight_says_which_checks_it_ran_and_which_only_a_conversion_runs(plan, tmp_path, mode):
+    """Independent review of 3 December 2026: the 1.75 GB pre-flight listed no 🔴 item while the export listed 12 invalid
+    outlines, because output checks run only during a conversion. A pre-flight now says so in its result, its record,
+    its corrections list, the CLI and the window, so no 🔴 in a pre-flight cannot be read as clearance for export."""
+    res = preflight(plan, tmp_path / "o", params=dataclasses.replace(DEFAULT, batched_mode=mode, batch_mb=0.001), **Q)
+    checks = res["checks"]
+    assert checks["run"] and checks["deferred_to_export"] and "not clearance for export" in checks["note"]
+    deferred = " ".join(checks["deferred_to_export"]).lower()
+    for word in ("self-intersect", "read-back", "conservation", "round-trip", "projection", "area", "shapefile", "year working"):
+        assert word in deferred, word
+    meta = json.loads((Path(res["dir"]) / "PREFLIGHT.json").read_text(encoding="utf-8"))
+    assert meta["checks"] == checks
+    text = Path(res["path"]).read_text(encoding="utf-8")
+    assert "not clearance for export" in text and text.index("not clearance for export") < text.index("| Flag |")
+    assert all(item in text for item in checks["deferred_to_export"])
