@@ -267,36 +267,99 @@ def _run_manifest(folder):
 
 
 # ------------------------------------------------------------------ classification: the sampling frame
-def read_frame(source):
-    """Every classified object of a delivered export, one row per (plate, handle):
-    engine output folder or traceability.csv, or a legacy KML/KMZ with ExtendedData."""
+POPULATIONS = {
+    "exported": "objects delivered in the export (map features, their labels and UNRESOLVED objects kept on the map)",
+    "not-exported": "source objects the export left out on purpose (sheet furniture, outside the map, excluded)",
+}
+PILLAR_FOLDER = "LEASE BOUNDARY (pillar placemark)"
+
+
+def _left_out(folder):
+    """traceability.csv's kmz_folder for an object that was not written: blank, or '— (excluded)' /
+    '— (not converted)'."""
+    folder = (folder or "").strip()
+    return not folder or folder[0] in "\u2014-"
+
+
+def read_frame(source, population="exported"):
+    """The classified objects of one population of an export, one row per (plate, handle): an engine output
+    folder (traceability.csv + the delivered KMZs) or a legacy KML/KMZ with ExtendedData.
+
+    "exported": objects the traceability file records as written AND that the delivered KMZ/KML really holds
+    (by source handle; a pillar letter carried by its pillar placemark by that placemark's name). "not-exported":
+    objects recorded as left out (sheet furniture, outside the map, excluded). They are separate measures, never
+    blended: a sample of one says nothing about the other. Objects recorded as written but not found in the
+    delivered files belong to neither and are counted."""
+    if population not in POPULATIONS:
+        raise ValueError(f"Population must be one of {sorted(POPULATIONS)}.")
     source = Path(source)
     if source.is_dir():
         if not (source / "traceability.csv").is_file():
             raise ValueError(f"{source}: no traceability.csv (give an engine job's output folder or a legacy KML/KMZ)")
         source = source / "traceability.csv"
     if source.suffix.lower() == ".csv":
-        return _engine_frame(source)
+        return _engine_frame(source, population)
     if source.suffix.lower() in (".kml", ".kmz"):
+        if population != "exported":
+            raise ValueError("A legacy KML/KMZ holds only delivered objects; the objects it left out cannot be sampled from it.")
         return _legacy_frame(source)
     raise ValueError(f"{source}: expected an engine output folder, traceability.csv, or a .kml/.kmz export")
 
 
-def _engine_frame(path):
+def _delivered(folder):
+    """(source handles of the placemarks in the KMZ/KML files under `folder`, names of its pillar placemarks).
+    A pillar placemark's own handles are the printed coordinate texts, not delivered objects: not counted."""
+    files = sorted(q for q in Path(folder).rglob("*") if q.suffix.lower() in (".kmz", ".kml"))
+    if not files:
+        raise ValueError(f"{folder}: no KMZ/KML beside traceability.csv, so which objects were delivered cannot be "
+                         "verified; give the engine job's whole output folder")
+    handles, pillars = set(), set()
+    for f in files:
+        for pm in iter_placemarks(f):
+            if "printed on plate" in pm["description"]:
+                pillars.add(_norm(pm["name"]))
+            else:
+                handles.update(pm["handles"])
+    return handles, pillars, [str(f) for f in files]
+
+
+def _engine_frame(path, population):
     fields, rows, _ = _read_csv(path)
-    need = {"dxf_file", "plate", "handle", "entity", "layer", "resolved_feature"}
+    need = {"dxf_file", "plate", "handle", "entity", "layer", "resolved_feature", "kmz_folder"}
     if not need <= set(fields):
         raise ValueError(f"{path.name}: not an engine traceability file (missing {sorted(need - set(fields))})")
+    handles, pillars, files = _delivered(path.parent)
     by_key = collections.OrderedDict()
     for r in rows:
         predicted = r["resolved_feature"].strip()
         by_key.setdefault((r["plate"], r["handle"].upper()), []).append(
             {"dxf_file": r["dxf_file"], "plate": r["plate"], "handle": r["handle"].upper(), "entity": r["entity"],
              "layer": r["layer"], "predicted": predicted, "abstained": _norm(predicted) in ABSTAIN,
-             "confidence": r.get("confidence", ""), "step": r.get("cascade_step", "")})
-    out = [rs[0] for rs in by_key.values() if len(rs) == 1]
+             "confidence": r.get("confidence", ""), "step": r.get("cascade_step", ""),
+             "folder": r["kmz_folder"].strip(), "text": (r.get("reason") or "").split(" \u2014 ")[0].strip()})
+    part = collections.Counter()
+    out = []
+    for rs in by_key.values():
+        if len(rs) > 1:
+            part["ambiguous_identity"] += 1
+            continue
+        r = rs[0]
+        if _left_out(r["folder"]):
+            kind = "not_exported"
+        elif r["folder"] == PILLAR_FOLDER:
+            carried = _norm(r["text"]) in pillars if r["entity"] in ("TEXT", "MTEXT") else bool(pillars)
+            kind = "exported" if carried else "recorded_exported_not_found"
+        else:
+            kind = "exported" if r["handle"] in handles else "recorded_exported_not_found"
+        part[kind] += 1
+        if kind == population.replace("-", "_"):
+            out.append(r)
     info = {"kind": "engine traceability", "path": str(path), "sha256": _sha256(path), "rows": len(out),
-            "ambiguous_identities_excluded": sum(1 for rs in by_key.values() if len(rs) > 1)}
+            "population": population, "population_meaning": POPULATIONS[population],
+            "partition": {k: part.get(k, 0) for k in ("exported", "not_exported", "recorded_exported_not_found",
+                                                       "ambiguous_identity")},
+            "delivered_files": len(files), "ambiguous_identities_excluded": part.get("ambiguous_identity", 0),
+            "category_choices": sorted({rs[0]["predicted"] for rs in by_key.values() if not rs[0]["abstained"]})}
     info.update(_run_manifest(path.parent))
     return info, out
 
@@ -322,11 +385,13 @@ def _legacy_frame(path):
             continue
         out.append(rows[0])
     return ({"kind": "legacy KML", "path": str(path), "sha256": _sha256(path), "rows": len(out),
-             "ambiguous_identities_excluded": ambiguous}, out)
+             "population": "exported", "population_meaning": POPULATIONS["exported"],
+             "ambiguous_identities_excluded": ambiguous,
+             "category_choices": sorted({r["predicted"] for r in out if not r["abstained"]})}, out)
 
 
 # ------------------------------------------------------------------ classification: sample
-def create_class_sample(source, output, *, total=150, min_per_category=3, seed=17):
+def create_class_sample(source, output, *, total=150, min_per_category=3, seed=17, population="exported"):
     """Blind, stratified random sample of a delivered export's classified objects. Writes <name>.json (the
     private manifest with the tool's categories — not for the labeller), <name>.labels.csv (blind) and
     <name>.INSTRUCTIONS.txt. Returns the manifest."""
@@ -335,9 +400,9 @@ def create_class_sample(source, output, *, total=150, min_per_category=3, seed=1
     if min_per_category < 0:
         raise ValueError("The minimum per category cannot be negative.")
     output, labels, instructions = _new_paths(output)
-    frame, rows = read_frame(source)
+    frame, rows = read_frame(source, population)
     if not rows:
-        raise ValueError("The export has no classified objects to sample.")
+        raise ValueError(f"The export has no objects in the population {population!r} to sample.")
     strata = collections.defaultdict(list)
     for r in rows:
         strata["UNRESOLVED" if r["abstained"] else r["predicted"]].append(r)
@@ -357,9 +422,9 @@ def create_class_sample(source, output, *, total=150, min_per_category=3, seed=1
                         "entity": r["entity"], "layer": r["layer"], "stratum": r["stratum"],
                         "predicted": r["predicted"], "abstained": r["abstained"], "confidence": r["confidence"],
                         "step": r["step"], "weight": r["weight"]})
-    choices = sorted({r["predicted"] for r in rows if not r["abstained"]})
+    choices = frame["category_choices"]
     manifest = {"schema": SAMPLE_SCHEMA, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "frame": frame, "seed": seed, "requested_total": total, "min_per_category": min_per_category,
+                "population": population, "frame": frame, "seed": seed, "requested_total": total, "min_per_category": min_per_category,
                 "strata": table, "labels_csv": labels.name, "instructions_txt": instructions.name,
                 "category_choices": choices, "samples": samples,
                 "note": "PRIVATE: this file holds the tool's categories. Do not give it to the person labelling."}
@@ -383,12 +448,15 @@ def _label_instructions(m):
         "",
         f"Drawing: {', '.join(drawing)}",
         f"Objects to label: {len(m['samples'])} (file {m['labels_csv']})",
+        f"These are {POPULATIONS[m.get('population', 'exported')]}.",
         "",
         "1. Open the SOURCE DRAWING (AutoCAD or another CAD viewer) and its legend / index. Find each object by its",
         "   handle (e.g. AutoCAD: SELECT, or (handent \"B089\") at the command line) on the plate named in the row.",
         "2. In reference_category write the category this object SHOULD have in the export, using the names below",
         "   exactly. Text that names a feature takes the feature name followed by \" (label)\".",
         "   Use OTHER: <what it is> when no listed name fits, and UNSURE when you cannot decide (UNSURE is not scored).",
+        "   SHEET = not part of the map (legend, title block, section, notes, frame); OUTSIDE = outside the map area;",
+        "   EXCLUDED = nothing to draw (for example a zero-length line).",
         "3. Write your name in verified_by and the date in verified_on (rows without a name are not scored).",
         "   evidence: what you relied on (legend swatch, layer, field knowledge, lease deed ...).",
         "",
@@ -435,7 +503,7 @@ def score_classification(manifest_path, *, labels_path=None, predictions=None):
     current = {}
     pred_info = {"source": "recorded in the sample manifest", "frame": m["frame"]}
     if predictions is not None:
-        info, prow = read_frame(predictions)
+        info, prow = read_frame(predictions, m.get("population", "exported"))
         a, b = m["frame"].get("input_sha256"), info.get("input_sha256")
         if not a or not b or a != b:
             raise ValueError("Cannot confirm that the new output was made from the same drawing (input SHA-256 "
@@ -468,6 +536,8 @@ def score_classification(manifest_path, *, labels_path=None, predictions=None):
     res.update({
         "status": ("awaiting_independent_reference_labels" if not scored else
                    "partial_reference_sample" if len(scored) + len(unsure) < n_all else "measured_on_verified_rows"),
+        "population": m.get("population", "exported"),
+        "population_meaning": POPULATIONS[m.get("population", "exported")],
         "sample_manifest": str(manifest_path), "labels_csv": str(labels_path), "labels_encoding": encoding,
         "predictions": pred_info, "sampled": n_all, "scored": len(scored),
         "reference_unsure": len(unsure), "unlabelled_or_unsigned": len(unsigned),
@@ -775,6 +845,7 @@ def _horizontal_stats(rows):
 # ------------------------------------------------------------------ reports
 def class_markdown(r):
     L = ["# Classification accuracy against independent reference labels", "",
+         f"Population: **{r['population']}** — {r['population_meaning']}. Other populations are measured separately.", "",
          f"Status: **{r['status']}** — {r['scored']} of {r['sampled']} sampled objects scored "
          f"({r['reference_unsure']} marked UNSURE by the reviewer, {r['unlabelled_or_unsigned']} without a label or signature).", ""]
     if not r["scored"]:
@@ -861,6 +932,8 @@ def main(argv=None):
     a.add_argument("--total", type=int, default=150)
     a.add_argument("--min-per-category", type=int, default=3)
     a.add_argument("--seed", type=int, default=17)
+    a.add_argument("--population", choices=sorted(POPULATIONS), default="exported",
+                   help="exported: objects delivered in the export (default); not-exported: objects left out on purpose")
     b = sub.add_parser("class-score", help="score the tool's categories against signed reference labels")
     b.add_argument("sample", help="the sample manifest (.json)")
     b.add_argument("--labels", help="filled labels CSV (default: the one beside the manifest)")
@@ -878,9 +951,10 @@ def main(argv=None):
     try:
         if args.cmd == "class-sample":
             m = create_class_sample(args.source, args.output, total=args.total,
-                                    min_per_category=args.min_per_category, seed=args.seed)
+                                    min_per_category=args.min_per_category, seed=args.seed,
+                                    population=args.population)
             out = Path(args.output).with_suffix(".json")
-            print(f"{len(m['samples'])} objects from {m['frame']['rows']} in {len(m['strata'])} categories.\n"
+            print(f"{len(m['samples'])} objects from {m['frame']['rows']} ({m['population']}) in {len(m['strata'])} categories.\n"
                   f"  give the reviewer: {out.with_name(m['labels_csv'])} and {out.with_name(m['instructions_txt'])}\n"
                   f"  keep private:      {out}")
         elif args.cmd == "class-score":

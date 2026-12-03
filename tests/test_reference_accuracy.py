@@ -19,14 +19,26 @@ LON0, LAT0 = 73.889731, 27.209447
 
 
 # ------------------------------------------------------------------ helpers
-def _trace(folder, rows, input_sha="a" * 64):
+LEFT_OUT = ("SHEET", "OUTSIDE", "EXCLUDED")
+
+
+def _trace(folder, rows, input_sha="a" * 64, not_written=()):
+    """An engine output folder: traceability.csv, and a KMZ holding every object recorded as written. Sheet
+    furniture, outside and excluded objects are recorded as not converted and left out of the KMZ, as the engine
+    does; handles in `not_written` are recorded as written but missing from the KMZ."""
     folder.mkdir(parents=True, exist_ok=True)
+    pms = []
     with (folder / "traceability.csv").open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(TRACE_HEADER)
         for plate, handle, feature, conf in rows:
-            w.writerow(["plan.dxf", plate, "3", "L1", handle, "LWPOLYLINE", "7", "", "Continuous", feature, feature,
+            kmz_folder = "— (not converted)" if feature in LEFT_OUT else feature
+            w.writerow(["plan.dxf", plate, "3", "L1", handle, "LWPOLYLINE", "7", "", "Continuous", feature, kmz_folder,
                         "", "2", conf, "why"])
+            if feature not in LEFT_OUT and handle not in not_written:
+                pms.append(_pm(feature, [("Source", f"DXF handle {handle}, LWPOLYLINE, layer &quot;L1&quot;")],
+                               _pt(LON0, LAT0)))
+    _kmz(folder / "SURFACE_PLAN" / "plan.kmz", pms)
     (folder / "run_manifest.json").write_text(json.dumps({"input_sha256": input_sha, "rules_sha256": "r1",
                                                           "engine": "test"}), encoding="utf-8")
     return folder
@@ -110,7 +122,7 @@ def test_sample_is_blind_stratified_shuffled_and_repeatable(tmp_path):
                                                 ("SHEET", 1, "")]))
     m = RA.create_class_sample(src, tmp_path / "s1", total=50, min_per_category=3, seed=5)
     assert {k: v["sampled"] for k, v in m["strata"].items()} == \
-        {"CONTOUR": 42, "LEASE BOUNDARY": 4, "EXIST. WELL": 3, "UNRESOLVED": 3, "SHEET": 1}
+        {"CONTOUR": 43, "LEASE BOUNDARY": 4, "EXIST. WELL": 3, "UNRESOLVED": 3}    # SHEET was not exported
     labels = (tmp_path / "s1.labels.csv").read_text(encoding="utf-8-sig")
     header = labels.splitlines()[0].split(",")
     assert header == RA.LABEL_FIELDS
@@ -123,6 +135,43 @@ def test_sample_is_blind_stratified_shuffled_and_repeatable(tmp_path):
     assert "UNSURE" in (tmp_path / "s1.INSTRUCTIONS.txt").read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="never replaced"):
         RA.create_class_sample(src, tmp_path / "s1", total=50)
+
+
+def test_only_delivered_objects_are_sampled_and_left_out_objects_are_a_separate_population(tmp_path):
+    """Review A1: sheet furniture, outside and excluded objects are not part of the exported map."""
+    rows = _frame_rows([("CONTOUR", 6, "HIGH"), ("SHEET", 8, ""), ("OUTSIDE", 2, ""), ("EXCLUDED", 2, "")])
+    missing = rows[0][1]                                  # recorded as written, but not in the delivered KMZ
+    out = _trace(tmp_path / "out", rows, not_written={missing})
+    with (out / "traceability.csv").open("a", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        for h, letter in (("AAA1", "C1"), ("AAA2", "C9")):          # pillar letters carried by pillar placemarks
+            w.writerow(["plan.dxf", "SURFACE PLAN", "3", "PILLAR", h, "TEXT", "7", "", "", "PILLARTXT (label)",
+                        "LEASE BOUNDARY (pillar placemark)", "", "", "HIGH",
+                        f"{letter} — pillar letter — carried by the pillar placemark"])
+    _kmz(out / "PILLARS" / "p.kmz", [_pm("C1", [("Pillar", "C1"), ("Source", "printed on plate &quot;X&quot; beside "
+                                                 "pillar &quot;C1&quot; (text handle BBB1): 27°")], _pt(LON0, LAT0))])
+    info, frame = RA.read_frame(out)
+    assert sorted(r["predicted"] for r in frame) == ["CONTOUR"] * 5 + ["PILLARTXT (label)"]
+    assert info["partition"] == {"exported": 6, "not_exported": 12, "recorded_exported_not_found": 2,
+                                 "ambiguous_identity": 0}                       # the missing contour and C9
+    assert missing not in {r["handle"] for r in frame}
+    _, left = RA.read_frame(out, "not-exported")
+    assert sorted({r["predicted"] for r in left}) == ["EXCLUDED", "OUTSIDE", "SHEET"] and len(left) == 12
+    m = RA.create_class_sample(out, tmp_path / "s", total=6, min_per_category=1)
+    assert set(m["strata"]) == {"CONTOUR", "PILLARTXT (label)"} and m["population"] == "exported"
+    assert "SHEET" in m["category_choices"]             # a delivered object may still really be sheet furniture
+    m2 = RA.create_class_sample(out, tmp_path / "n", total=6, min_per_category=1, population="not-exported")
+    assert set(m2["strata"]) == {"SHEET", "OUTSIDE", "EXCLUDED"}
+    assert "left out" in (tmp_path / "n.INSTRUCTIONS.txt").read_text(encoding="utf-8")
+    r = RA.score_classification(tmp_path / "n.json")
+    assert r["population"] == "not-exported" and "not-exported" in RA.class_markdown(r)
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "traceability.csv").write_bytes((out / "traceability.csv").read_bytes())
+    with pytest.raises(ValueError, match="cannot be verified"):
+        RA.read_frame(bare)
+    with pytest.raises(ValueError, match="legacy"):
+        RA.read_frame(_kmz(tmp_path / "legacy.kmz", []), "not-exported")
 
 
 def test_drawing_text_cannot_run_as_a_spreadsheet_formula(tmp_path):
