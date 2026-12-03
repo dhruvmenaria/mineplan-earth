@@ -131,3 +131,37 @@ def test_the_completeness_check_refuses_a_letter_whose_pillar_is_not_written():
     assert not r["ok"] and r["lost_text"] == ["A2"]
     assert r["pillar_letters"] == {"carried": 1, "no_placemark": [], "claimed_not_written": ["A2"]}
     assert checks.conservation(D, C, {"P": []}, pillars={"P": ["A", "Z"]})["P"]["ok"]
+
+
+def test_a_point_on_a_corner_is_carried_only_by_a_written_pillar_placemark(tmp_path):
+    """A POINT on a lease corner (PILLARPT) is not drawn; it is carried only when a pillar placemark is at that corner."""
+    dxf = S.make_plan(str(tmp_path / "p.dxf"))
+    doc = ezdxf.readfile(dxf)
+    msp = doc.modelspace()
+    corner_d = S.LEASE[3]
+    label = min((m for m in msp.query("MTEXT") if m.dxf.get("color") == 1),
+                key=lambda m: math.dist((m.dxf.insert.x, m.dxf.insert.y), corner_d))
+    msp.delete_entity(label)                              # corner D has no printed coordinate, so no pillar placemark
+    a = msp.add_point((900 + S.LEASE[0][0], S.LEASE[0][1])).dxf.handle
+    d = msp.add_point((900 + corner_d[0], corner_d[1])).dxf.handle
+    doc.saveas(dxf)
+    R = run(dxf, tmp_path / "out", **QUIET)
+    rows = {r["handle"]: r for r in _trace(R)}
+    assert rows[a]["resolved_feature"] == "PILLARPT" and rows[a]["kmz_folder"] == "LEASE BOUNDARY (pillar placemark)", rows[a]
+    assert 'carried by the pillar placemark "A"' in rows[a]["reason"], rows[a]["reason"]
+    assert rows[d]["resolved_feature"] == "PILLARPT" and rows[d]["kmz_folder"] == "— (no pillar placemark)", rows[d]
+    assert "no pillar placemark at this corner" in rows[d]["reason"] and "carried" not in rows[d]["reason"], rows[d]["reason"]
+    c = _conservation_ok(R)
+    pts = sorted((c[pk]["pillar_points"] for pk in R["kmz"]), key=lambda v: -v["carried"])
+    assert pts[0] == {"carried": 1, "no_placemark": [d], "claimed_not_written": []}, pts      # the year-I plate
+    assert all(v == {"carried": 0, "no_placemark": [], "claimed_not_written": []} for v in pts[1:]), pts
+
+
+def test_the_completeness_check_refuses_a_point_whose_pillar_is_not_written():
+    D = types.SimpleNamespace(entities=[types.SimpleNamespace(dxf=types.SimpleNamespace(handle="P1"))],
+                              ledger={"P1": {"plate": "P", "disposition": "map"}}, plates={"P": {}})
+    C = types.SimpleNamespace(items={"P": [{"h": "P1", "feat": "PILLARPT", "carried_by": "Z"}]}, labels={"P": []})
+    r = checks.conservation(D, C, {"P": []}, pillars={"P": ["A"]})["P"]
+    assert not r["ok"] and r["lost"] == ["P1"]
+    assert r["pillar_points"] == {"carried": 0, "no_placemark": [], "claimed_not_written": ["P1"]}
+    assert checks.conservation(D, C, {"P": []}, pillars={"P": ["Z"]})["P"]["ok"]

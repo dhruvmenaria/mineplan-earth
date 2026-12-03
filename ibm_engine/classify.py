@@ -368,6 +368,23 @@ class Classifier:
         self._to_store(S, it)
         self.pre_decisions.setdefault(pk, []).append((hkey(it["h"]), col))
 
+    def corner_pillars(self, pk):
+        """-> {corner index of the plate's lease ring: name of the pillar placemark written at that corner}. Pillar
+        placemarks are written at the printed coordinates (features.pillar_pms); a placemark belongs to the corner
+        nearest to it on this plate, if that corner is within the pillar-letter distance."""
+        D = self.D
+        lv = D.plates[pk]["lease_ring"]
+        lim = self.P.pillar_letter_to_vertex_m * D.unit_to_m_inv
+        out = {}
+        for name, s in getattr(D, "supplied", {}).items():
+            if s.get("utm") is None or not lv:
+                continue
+            q = D.from_utm(pk, s["utm"])
+            d, i = min((math.dist(q, v), i) for i, v in enumerate(lv))
+            if d < lim:
+                out.setdefault(i, name)
+        return out
+
     # ------------------------------------------------------------------ classify one plate
     def classify(self, pk):
         D, P = self.D, self.P
@@ -564,6 +581,7 @@ class Classifier:
                 hatch_feat.setdefault(it["aci"], it)
 
         # ---- phase B1: structural rules
+        corner_pms = None
         for it in items:
             if it["feat"]:
                 continue
@@ -573,9 +591,19 @@ class Classifier:
                 continue
             if t == "POINT":
                 pt = it["geoms"][0][1][0]
-                dv = min(math.dist(pt, v) for v in lv)
+                dv, vi = min((math.dist(pt, v), i) for i, v in enumerate(lv))
                 if dv < 0.5 * u:
-                    setf(it, "PILLARPT", "5", "HIGH", f"point on a lease corner ({dv * D.unit_to_m:.2f} m) — carried by the pillar placemark")
+                    if corner_pms is None:
+                        corner_pms = self.corner_pillars(pk)
+                    name = corner_pms.get(vi)
+                    if name:
+                        setf(it, "PILLARPT", "5", "HIGH", f'point on a lease corner ({dv * D.unit_to_m:.2f} m) — carried by the pillar placemark "{name}"')
+                        it["carried_by"] = name
+                    else:
+                        setf(it, "PILLARPT", "5", "HIGH", f"point on lease corner {vi + 1} ({dv * D.unit_to_m:.2f} m) — no pillar "
+                                                          "placemark at this corner (no printed coordinate there)")
+                        it["no_placemark"] = True
+                        D.decide(3, pk, f"Point {h} on lease corner {vi + 1}: no pillar placemark at this corner — not shown in the export", handle=h)
                     continue
             if survey_pts and t in ("LWPOLYLINE", "POINT", "CIRCLE") and min(sp.distance(shp) for sp in survey_pts) < P.survey_symbol_m * u \
                     and shp.length < 20 * u and self.in_any_legend("SURVEY"):

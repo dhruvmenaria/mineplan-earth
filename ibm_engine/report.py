@@ -55,7 +55,8 @@ def traceability_rows(D, C, R):
             rows.append([base, p["title"], p["plate_no"], it["layer"], it["h"], it["t"], it["aci"],
                          f'#{it["tc"]:06X}' if it.get("tc") is not None else "", it["lt"],
                          C.fname(pk, f)[0] if f not in NOT_FEATURES else f,
-                         folder_of.get((pk, it["h"]), "LEASE BOUNDARY (pillar placemark)" if f == "PILLARPT" else ("— (excluded)" if f == "EXCLUDED" else "")),
+                         folder_of.get((pk, it["h"]), ("— (no pillar placemark)" if it.get("no_placemark") else "LEASE BOUNDARY (pillar placemark)")
+                                       if f == "PILLARPT" else ("— (excluded)" if f == "EXCLUDED" else "")),
                          ROMAN.get(it["year"], "") if it["year"] else "", it["step"], it["conf"], it["note"]])
         for l in C.labels[pk]:
             f = l["feat"]
