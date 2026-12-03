@@ -1,0 +1,902 @@
+"""Accuracy of a delivered export against independently verified references (handoff of 3 December 2026).
+
+Coverage is not accuracy, and the checks an export runs on itself are not accuracy either: control residuals and
+leave-one-out check points on the coordinates printed on the drawing, the KMZ round trip, golden comparisons with a
+previous output. They show that the output agrees with the drawing. This module measures the delivered output
+against references that came from somewhere else, and says plainly when there are none.
+
+Classification
+    class-sample  draws a blind sample of exported objects from an engine output (traceability.csv) or a legacy
+                  KML/KMZ, stratified by the category the tool gave so that rare categories are sampled too, in a
+                  random order. The labels CSV shows the source drawing, plate, handle, entity type and layer —
+                  never the tool's category. A qualified person opens the source drawing and its legend, writes
+                  the category each object should have in the export and signs each row.
+    class-score   compares the tool's category with those labels: accuracy (weighted back to the whole export),
+                  per-category precision with Wilson 95 % intervals, estimated recall, abstentions, a confusion
+                  table and accuracy by the tool's own confidence. Rows without a label or a signature are not
+                  scored; "UNSURE" is counted, never treated as truth.
+
+Coordinates
+    coord-template  writes an empty checkpoint CSV with the columns explained.
+    coord-score     finds each checkpoint's source handle in the delivered KMZ/KML (no nearest-feature guessing)
+                    and reports east / north / horizontal error per point, RMSE, bias, maximum and — from 20
+                    points — the NSSDA 95 % horizontal accuracy. A checkpoint whose value equals a coordinate
+                    printed on the drawing is not independent (the calibration used it): it is listed apart and
+                    left out of every statistic. A tolerance is applied only when a reviewer approved it.
+
+Nothing here reads or changes the source drawing, and nothing invents a reference.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import csv
+import hashlib
+import io
+import json
+import math
+import random
+import re
+import statistics
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pyproj import CRS, Geod, Transformer
+
+import coordinate_controls as cc
+
+SAMPLE_SCHEMA = "mineplan-reference-classification-sample/1"
+GEOD = Geod(ellps="WGS84")
+Z95 = 1.959964
+ABSTAIN = {"UNRESOLVED", "UNRESOLVED (LABEL)", "UNCLASSIFIED - REVIEW", ""}
+REFERENCE_UNSURE = {"UNSURE", "ABSTAIN", "UNRESOLVED", "UNRESOLVED (LABEL)", "UNCLASSIFIED - REVIEW", "?"}
+LABEL_FIELDS = ["sample_id", "dxf_file", "plate", "handle", "entity", "layer",
+                "reference_category", "verified_by", "verified_on", "evidence", "note"]
+CHECKPOINT_FIELDS = ["point_id", "handle", "vertex", "latitude", "longitude", "easting", "northing", "crs",
+                     "method", "precision_m", "observed_on", "verified_by", "at_calibration_control",
+                     "description", "note"]
+PRINTED_SAME_M = 0.05          # a reference this close to a printed coordinate is that printed coordinate
+NSSDA_MIN_POINTS = 20          # FGDC NSSDA: at least 20 check points
+FEW_SAMPLES = 10
+
+
+# ------------------------------------------------------------------ small helpers
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _norm(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip().upper()
+
+
+def wilson(k, n, z=Z95):
+    """Wilson score interval for k successes in n trials (None when n is 0)."""
+    if not n:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (max(0.0, c - h), min(1.0, c + h))
+
+
+def _pct(x, digits=1):
+    return None if x is None else round(100 * x, digits)
+
+
+def _read_csv(path):
+    """Rows of a CSV saved by a person: UTF-8 (with or without BOM), else the Windows code page Excel uses."""
+    raw = Path(path).read_bytes()
+    try:
+        text, encoding = raw.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        text, encoding = raw.decode("cp1252"), "cp1252"
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    rows = [{(k or "").strip(): (v if isinstance(v, str) else "") for k, v in row.items()} for row in reader]
+    return reader.fieldnames or [], rows, encoding
+
+
+def _cell(value):
+    """A value from the drawing written to a CSV a person opens in Excel: text that Excel would run as a formula
+    (=, +, -, @ first) gets a leading apostrophe."""
+    value = "" if value is None else str(value)
+    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+
+
+def _excel_number(value, original):
+    """True when a hex handle such as 1E5 came back as the number Excel turned it into (1.00E+05, 100000)."""
+    if not re.fullmatch(r"\d+E\d+", original or "", re.I):
+        return False
+    try:
+        return float(value) == float(original)
+    except ValueError:
+        return False
+
+
+def _new_paths(output):
+    output = Path(output)
+    if output.suffix.lower() != ".json":
+        output = output.with_suffix(".json")
+    labels = output.with_name(output.stem + ".labels.csv")
+    instructions = output.with_name(output.stem + ".INSTRUCTIONS.txt")
+    taken = [p for p in (output, labels, instructions) if p.exists()]
+    if taken:
+        raise ValueError("Choose a new sample name; existing sample or reference files are never replaced: "
+                         + ", ".join(str(p) for p in taken))
+    return output, labels, instructions
+
+
+# ------------------------------------------------------------------ reading delivered outputs
+_HANDLE_PATTERNS = (re.compile(r"DXF (?:text )?handle ([0-9A-F]+)\b"),
+                    re.compile(r"DXF handles ([0-9A-F]+(?:, [0-9A-F]+)*) \("),
+                    re.compile(r"\(text handle ([0-9A-F]+(?:, [0-9A-F]+)*)\)"))
+
+
+def _handles_in(description, fields):
+    found = []
+    if fields.get("entity_handle"):
+        found.append(fields["entity_handle"].strip().upper())
+    for rx in _HANDLE_PATTERNS:
+        for m in rx.finditer(description or ""):
+            found.extend(h.strip().upper() for h in m.group(1).split(","))
+    return list(dict.fromkeys(found))
+
+
+def _desc_value(description, key):
+    m = re.search(r"<b>" + re.escape(key) + r"</b></td><td>\s*([^<]*)", description or "")
+    return m.group(1).strip() if m else None
+
+
+def _coords(text):
+    out = []
+    for token in (text or "").split():
+        parts = token.split(",")
+        if len(parts) >= 2:
+            lon, lat = float(parts[0]), float(parts[1])
+            if math.isfinite(lon) and math.isfinite(lat):
+                out.append((lon, lat))
+    return out
+
+
+def _open_kml(path):
+    path = Path(path)
+    if path.suffix.lower() == ".kmz":
+        z = zipfile.ZipFile(path)
+        names = [n for n in z.namelist() if n.lower().endswith(".kml")]
+        if not names:
+            z.close()
+            raise ValueError(f"{path.name}: no KML document in the archive")
+        name = "doc.kml" if "doc.kml" in names else names[0]
+        return z, z.open(name)
+    if path.suffix.lower() == ".kml":
+        return None, open(path, "rb")
+    raise ValueError(f"{path.name}: not a .kml or .kmz file")
+
+
+def iter_placemarks(path):
+    """Placemarks of a KML/KMZ, read as a stream: dicts with name, description, fields (ExtendedData), handles and
+    geometries [(kind, [rings of (lon, lat)])]. A document type declaration is refused, as in verify_geometry."""
+    holder, fh = _open_kml(path)
+    try:
+        head = fh.read(4096)
+        if b"<!DOCTYPE" in head.upper():
+            raise ValueError(f"{Path(path).name}: document type declarations are not supported")
+        stream = io.BufferedReader(_Prefixed(head, fh))
+        stack = []
+        for ev, el in ET.iterparse(stream, events=("start", "end")):
+            if ev == "start":
+                stack.append(el)
+                continue
+            stack.pop()
+            if el.tag.rsplit("}", 1)[-1] != "Placemark":
+                continue
+            ns = el.tag[:-len("Placemark")]
+            fields = {d.get("name", ""): (d.findtext(ns + "value") or "").strip()
+                      for d in el.iter(ns + "Data")}
+            desc = el.findtext(ns + "description") or ""
+            geoms = []
+            for g in el.iter():
+                tag = g.tag.rsplit("}", 1)[-1]
+                if tag in ("Point", "LineString"):
+                    geoms.append((tag, [_coords(g.findtext(ns + "coordinates"))]))
+                elif tag == "Polygon":
+                    rings = [_coords(c.text) for c in g.iter(ns + "coordinates")]
+                    geoms.append((tag, rings))
+            yield {"name": (el.findtext(ns + "name") or "").strip(), "description": desc, "fields": fields,
+                   "handles": _handles_in(desc, fields), "geometries": geoms, "file": str(path)}
+            if stack:
+                stack[-1].remove(el)
+            el.clear()
+    finally:
+        fh.close()
+        if holder is not None:
+            holder.close()
+
+
+class _Prefixed(io.RawIOBase):
+    """A raw stream that first returns bytes already read (the DOCTYPE peek), then the rest of the file."""
+
+    def __init__(self, head, fh):
+        self.head, self.fh = head, fh
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if self.head:
+            n = min(len(buffer), len(self.head))
+            buffer[:n] = self.head[:n]
+            self.head = self.head[n:]
+            return n
+        data = self.fh.read(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+
+def _output_files(paths):
+    files = []
+    for p in map(Path, paths):
+        if p.is_dir():
+            files += sorted(q for q in p.rglob("*") if q.suffix.lower() in (".kmz", ".kml"))
+        elif p.is_file():
+            files.append(p)
+        else:
+            raise ValueError(f"{p}: not found")
+    if not files:
+        raise ValueError("No KMZ or KML file found in the given output.")
+    return files
+
+
+def _run_manifest(folder):
+    p = Path(folder) / "run_manifest.json"
+    if not p.is_file():
+        return {}
+    try:
+        m = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {"input_sha256": m.get("input_sha256"), "engine": m.get("engine"), "rules_sha256": m.get("rules_sha256"),
+            "config_sha256": m.get("config_sha256"), "input": m.get("input")}
+
+
+# ------------------------------------------------------------------ classification: the sampling frame
+def read_frame(source):
+    """Every classified object of a delivered export, one row per (plate, handle):
+    engine output folder or traceability.csv, or a legacy KML/KMZ with ExtendedData."""
+    source = Path(source)
+    if source.is_dir():
+        if not (source / "traceability.csv").is_file():
+            raise ValueError(f"{source}: no traceability.csv (give an engine job's output folder or a legacy KML/KMZ)")
+        source = source / "traceability.csv"
+    if source.suffix.lower() == ".csv":
+        return _engine_frame(source)
+    if source.suffix.lower() in (".kml", ".kmz"):
+        return _legacy_frame(source)
+    raise ValueError(f"{source}: expected an engine output folder, traceability.csv, or a .kml/.kmz export")
+
+
+def _engine_frame(path):
+    fields, rows, _ = _read_csv(path)
+    need = {"dxf_file", "plate", "handle", "entity", "layer", "resolved_feature"}
+    if not need <= set(fields):
+        raise ValueError(f"{path.name}: not an engine traceability file (missing {sorted(need - set(fields))})")
+    by_key = collections.OrderedDict()
+    for r in rows:
+        predicted = r["resolved_feature"].strip()
+        by_key.setdefault((r["plate"], r["handle"].upper()), []).append(
+            {"dxf_file": r["dxf_file"], "plate": r["plate"], "handle": r["handle"].upper(), "entity": r["entity"],
+             "layer": r["layer"], "predicted": predicted, "abstained": _norm(predicted) in ABSTAIN,
+             "confidence": r.get("confidence", ""), "step": r.get("cascade_step", "")})
+    out = [rs[0] for rs in by_key.values() if len(rs) == 1]
+    info = {"kind": "engine traceability", "path": str(path), "sha256": _sha256(path), "rows": len(out),
+            "ambiguous_identities_excluded": sum(1 for rs in by_key.values() if len(rs) > 1)}
+    info.update(_run_manifest(path.parent))
+    return info, out
+
+
+def _legacy_frame(path):
+    by_key = collections.OrderedDict()
+    for pm in iter_placemarks(path):
+        f = pm["fields"]
+        h = (f.get("entity_handle") or "").strip().upper()
+        if not h:
+            continue
+        review = str(f.get("feature_role_review_required", "")).strip().lower() in ("true", "1", "yes")
+        cat = (f.get("semantic_category") or "").strip()
+        row = {"dxf_file": "", "plate": path.stem, "handle": h, "entity": f.get("entity_type", ""),
+               "layer": f.get("original_cad_layer") or f.get("cad_layer", ""), "predicted": cat or "UNCLASSIFIED - REVIEW",
+               "abstained": review or _norm(cat) in ABSTAIN, "confidence": f.get("classification_confidence", ""),
+               "step": f.get("classification_method", "")}
+        by_key.setdefault((path.stem, h), []).append(row)
+    out, ambiguous = [], 0
+    for rows in by_key.values():
+        if len({(r["predicted"], r["abstained"]) for r in rows}) > 1:
+            ambiguous += 1                    # one source object exported with two categories: no single prediction
+            continue
+        out.append(rows[0])
+    return ({"kind": "legacy KML", "path": str(path), "sha256": _sha256(path), "rows": len(out),
+             "ambiguous_identities_excluded": ambiguous}, out)
+
+
+# ------------------------------------------------------------------ classification: sample
+def create_class_sample(source, output, *, total=150, min_per_category=3, seed=17):
+    """Blind, stratified random sample of a delivered export's classified objects. Writes <name>.json (the
+    private manifest with the tool's categories — not for the labeller), <name>.labels.csv (blind) and
+    <name>.INSTRUCTIONS.txt. Returns the manifest."""
+    if not 1 <= total <= 5000:
+        raise ValueError("The sample size must be between 1 and 5000.")
+    if min_per_category < 0:
+        raise ValueError("The minimum per category cannot be negative.")
+    output, labels, instructions = _new_paths(output)
+    frame, rows = read_frame(source)
+    if not rows:
+        raise ValueError("The export has no classified objects to sample.")
+    strata = collections.defaultdict(list)
+    for r in rows:
+        strata["UNRESOLVED" if r["abstained"] else r["predicted"]].append(r)
+    rng = random.Random(seed)
+    N = len(rows)
+    chosen, table = [], {}
+    for name in sorted(strata):
+        members = sorted(strata[name], key=lambda r: (r["plate"], r["handle"]))
+        n = min(len(members), max(min_per_category, round(total * len(members) / N)))
+        picked = rng.sample(members, n) if n else []
+        table[name] = {"population": len(members), "sampled": n}
+        chosen += [dict(r, stratum=name, weight=len(members) / n) for r in picked]
+    rng.shuffle(chosen)                       # the order must not reveal the stratum (= the tool's category)
+    samples = []
+    for i, r in enumerate(chosen, 1):
+        samples.append({"sample_id": f"S{i:04d}", "dxf_file": r["dxf_file"], "plate": r["plate"], "handle": r["handle"],
+                        "entity": r["entity"], "layer": r["layer"], "stratum": r["stratum"],
+                        "predicted": r["predicted"], "abstained": r["abstained"], "confidence": r["confidence"],
+                        "step": r["step"], "weight": r["weight"]})
+    choices = sorted({r["predicted"] for r in rows if not r["abstained"]})
+    manifest = {"schema": SAMPLE_SCHEMA, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "frame": frame, "seed": seed, "requested_total": total, "min_per_category": min_per_category,
+                "strata": table, "labels_csv": labels.name, "instructions_txt": instructions.name,
+                "category_choices": choices, "samples": samples,
+                "note": "PRIVATE: this file holds the tool's categories. Do not give it to the person labelling."}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with labels.open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=LABEL_FIELDS)
+        w.writeheader()
+        for s in samples:
+            w.writerow({k: _cell(s.get(k, "")) for k in LABEL_FIELDS})
+    instructions.write_text(_label_instructions(manifest), encoding="utf-8")
+    tmp = output.with_name(output.name + ".tmp")
+    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(output)
+    return manifest
+
+
+def _label_instructions(m):
+    drawing = sorted({s["dxf_file"] for s in m["samples"] if s["dxf_file"]}) or ["(see plate / file names)"]
+    lines = [
+        "REFERENCE LABELS FOR CLASSIFICATION ACCURACY — instructions for the reviewer",
+        "",
+        f"Drawing: {', '.join(drawing)}",
+        f"Objects to label: {len(m['samples'])} (file {m['labels_csv']})",
+        "",
+        "1. Open the SOURCE DRAWING (AutoCAD or another CAD viewer) and its legend / index. Find each object by its",
+        "   handle (e.g. AutoCAD: SELECT, or (handent \"B089\") at the command line) on the plate named in the row.",
+        "2. In reference_category write the category this object SHOULD have in the export, using the names below",
+        "   exactly. Text that names a feature takes the feature name followed by \" (label)\".",
+        "   Use OTHER: <what it is> when no listed name fits, and UNSURE when you cannot decide (UNSURE is not scored).",
+        "3. Write your name in verified_by and the date in verified_on (rows without a name are not scored).",
+        "   evidence: what you relied on (legend swatch, layer, field knowledge, lease deed ...).",
+        "",
+        "Keep the labels independent: do NOT open the exported KMZ, traceability.csv, QA report or the sample",
+        f"manifest ({Path(m['labels_csv']).name.replace('.labels.csv', '.json')}) while labelling — they show the tool's answer.",
+        "Do not change sample_id or handle. If you open the CSV in Excel, import the handle column as Text",
+        "(Excel turns handles such as 1E5 into numbers).",
+        "",
+        "Category names used in this export:",
+    ]
+    lines += [f"  {c}" for c in m["category_choices"]]
+    lines += ["", "Labels used to write or tune the rule library cannot measure it afterwards: keep this sample out",
+              "of rule development."]
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ classification: score
+def score_classification(manifest_path, *, labels_path=None, predictions=None):
+    """Score the tool's categories against the signed reference labels of a sample made by create_class_sample.
+    predictions: optional newer engine output / traceability.csv / legacy KML of the SAME drawing, scored on the
+    same objects with the same design weights."""
+    manifest_path = Path(manifest_path)
+    m = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if m.get("schema") != SAMPLE_SCHEMA:
+        raise ValueError(f"{manifest_path.name} is not a classification sample manifest ({SAMPLE_SCHEMA}).")
+    labels_path = Path(labels_path) if labels_path else manifest_path.with_name(m["labels_csv"])
+    fields, rows, encoding = _read_csv(labels_path)
+    missing = [f for f in ("sample_id", "handle", "reference_category", "verified_by") if f not in fields]
+    if missing:
+        raise ValueError(f"{labels_path.name}: missing column(s) {missing}")
+    samples = {s["sample_id"]: s for s in m["samples"]}
+    labels = {}
+    for r in rows:
+        sid = r["sample_id"].strip()
+        if sid not in samples:
+            raise ValueError(f"{labels_path.name}: unknown sample {sid!r} — the file does not belong to this sample")
+        if sid in labels:
+            raise ValueError(f"{labels_path.name}: sample {sid} appears twice")
+        want, got = samples[sid]["handle"], r["handle"].strip().lstrip("'").upper()
+        if got != want and not _excel_number(got, want):
+            raise ValueError(f"{labels_path.name}: {sid} shows handle {got!r}, the sample has {want!r} — "
+                             "rows or identity columns were changed; labels cannot be trusted to the right object")
+        labels[sid] = r
+    current = {}
+    pred_info = {"source": "recorded in the sample manifest", "frame": m["frame"]}
+    if predictions is not None:
+        info, prow = read_frame(predictions)
+        a, b = m["frame"].get("input_sha256"), info.get("input_sha256")
+        if not a or not b or a != b:
+            raise ValueError("Cannot confirm that the new output was made from the same drawing (input SHA-256 "
+                             f"{a or 'unknown'} vs {b or 'unknown'}); reference labels belong to one drawing.")
+        current = {(r["plate"], r["handle"]): r for r in prow}
+        pred_info = {"source": "re-scored from a newer output", "frame": info}
+
+    scored, unsure, unsigned = [], [], []
+    for sid, s in samples.items():
+        r = labels.get(sid, {})
+        ref, who = (r.get("reference_category") or "").strip(), (r.get("verified_by") or "").strip()
+        if not ref or not who:
+            unsigned.append(sid)
+            continue
+        if _norm(ref) in REFERENCE_UNSURE:
+            unsure.append(sid)
+            continue
+        if predictions is not None:
+            now = current.get((s["plate"], s["handle"]))
+            pred, abst = (now["predicted"], now["abstained"]) if now else ("(not in this output)", True)
+            conf = now["confidence"] if now else ""
+        else:
+            pred, abst, conf = s["predicted"], s["abstained"], s["confidence"]
+        correct = (not abst) and not _norm(ref).startswith("OTHER:") and _norm(pred) == _norm(ref)
+        scored.append({"sample_id": sid, "plate": s["plate"], "handle": s["handle"], "stratum": s["stratum"],
+                       "reference": ref, "predicted": pred, "abstained": abst, "confidence": conf,
+                       "correct": correct, "verified_by": who, "verified_on": (r.get("verified_on") or "").strip()})
+    res = _class_statistics(m, scored)
+    n_all = len(samples)
+    res.update({
+        "status": ("awaiting_independent_reference_labels" if not scored else
+                   "partial_reference_sample" if len(scored) + len(unsure) < n_all else "measured_on_verified_rows"),
+        "sample_manifest": str(manifest_path), "labels_csv": str(labels_path), "labels_encoding": encoding,
+        "predictions": pred_info, "sampled": n_all, "scored": len(scored),
+        "reference_unsure": len(unsure), "unlabelled_or_unsigned": len(unsigned),
+        "verifiers": sorted({r["verified_by"] for r in scored}), "results": scored,
+        "holdout_note": "Valid only if these labels were not used to write or tune the rule library; that cannot be "
+                        "checked here. Rules SHA-256 at sampling: " + str(m["frame"].get("rules_sha256") or "unknown")
+                        + (", at scoring: " + str(pred_info["frame"].get("rules_sha256") or "unknown") if predictions is not None else ""),
+        "scope": "Classification of sampled exported objects of one drawing. Does not measure coordinates, objects the "
+                 "export omitted entirely, or suitability for submission; not IBM approval.",
+    })
+    return res
+
+
+def _class_statistics(m, scored):
+    """Estimates weighted back to the export: within each stratum (the tool's category at sampling) every scored
+    object stands for population / scored objects of that stratum."""
+    strata = m["strata"]
+    by_stratum = collections.defaultdict(list)
+    for r in scored:
+        by_stratum[r["stratum"]].append(r)
+    weight = {h: strata[h]["population"] / len(rs) for h, rs in by_stratum.items()}
+    covered = sum(strata[h]["population"] for h in by_stratum)
+    total_pop = sum(v["population"] for v in strata.values())
+    if not scored:
+        return {"population": total_pop, "population_covered_by_labels": 0, "accuracy_percent": None,
+                "accuracy_interval_percent": None, "precision_among_assigned_percent": None,
+                "abstention_percent": None, "per_category": {}, "by_confidence": {}, "confusion": {},
+                "strata_without_labels": sorted(strata)}
+    acc = sum(strata[h]["population"] * sum(r["correct"] for r in rs) / len(rs) for h, rs in by_stratum.items()) / covered
+    lo = hi = 0.0
+    for h, rs in by_stratum.items():
+        w = strata[h]["population"] / covered
+        a, b = wilson(sum(r["correct"] for r in rs), len(rs))
+        lo, hi = lo + w * a, hi + w * b
+    W = lambda r: weight[r["stratum"]]          # noqa: E731
+    assigned = [r for r in scored if not r["abstained"]]
+    sw = sum(W(r) for r in scored)
+    per = {}
+    cats = sorted({r["predicted"] for r in assigned} | {r["reference"] for r in scored})
+    for c in cats:
+        pred_c = [r for r in assigned if _norm(r["predicted"]) == _norm(c)]
+        ref_c = [r for r in scored if _norm(r["reference"]) == _norm(c)]
+        tp_w = sum(W(r) for r in pred_c if r["correct"])
+        k = sum(r["correct"] for r in pred_c)
+        ci = wilson(k, len(pred_c))
+        rec_tp = sum(W(r) for r in ref_c if r["correct"])
+        per[c] = {"predicted_samples": len(pred_c), "correct": k,
+                  "precision_percent": _pct(tp_w / sum(W(r) for r in pred_c)) if pred_c else None,
+                  "precision_interval_percent": [_pct(ci[0]), _pct(ci[1])] if ci else None,
+                  "reference_samples": len(ref_c),
+                  "recall_percent": _pct(rec_tp / sum(W(r) for r in ref_c)) if ref_c else None,
+                  "few_samples": len(pred_c) < FEW_SAMPLES or len(ref_c) < FEW_SAMPLES}
+    by_conf = {}
+    for conf in sorted({r["confidence"] or "(none)" for r in scored}):
+        rs = [r for r in scored if (r["confidence"] or "(none)") == conf]
+        by_conf[conf] = {"samples": len(rs), "accuracy_percent": _pct(sum(W(r) for r in rs if r["correct"]) / sum(W(r) for r in rs))}
+    confusion = collections.defaultdict(collections.Counter)
+    for r in scored:
+        confusion[r["predicted"]][r["reference"]] += 1
+    return {"population": total_pop, "population_covered_by_labels": covered,
+            "accuracy_percent": _pct(acc), "accuracy_interval_percent": [_pct(lo), _pct(hi)],
+            "accuracy_interval_method": "conservative: population-weighted sum of per-category Wilson 95 % intervals",
+            "precision_among_assigned_percent": _pct(sum(W(r) for r in assigned if r["correct"]) / sum(W(r) for r in assigned)) if assigned else None,
+            "abstention_percent": _pct(sum(W(r) for r in scored if r["abstained"]) / sw),
+            "per_category": per, "by_confidence": by_conf,
+            "confusion": {p: dict(c) for p, c in sorted(confusion.items())},
+            "strata_without_labels": sorted(set(strata) - set(by_stratum))}
+
+
+# ------------------------------------------------------------------ coordinates: checkpoints
+def write_checkpoint_template(path):
+    path = Path(path)
+    if path.exists():
+        raise ValueError(f"{path} exists; reference files are never replaced.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8-sig", newline="") as fh:
+        csv.DictWriter(fh, fieldnames=CHECKPOINT_FIELDS).writeheader()
+    path.with_name(path.stem + ".INSTRUCTIONS.txt").write_text("\n".join([
+        "INDEPENDENT COORDINATE CHECKPOINTS — one row per surveyed point",
+        "",
+        "point_id      your name for the point (unique)",
+        "handle        DXF handle of the drawing object at that point (pillar block, boundary polyline, survey",
+        "              station, borehole ...). Required: the point is found in the export by this handle, never by",
+        "              the nearest feature. Format the column as Text in Excel (handles such as 1E5 become numbers).",
+        "vertex        optional: vertex number (1 = first) of that object's geometry in the export; blank = nearest",
+        "              vertex, which is refused when two vertices are similarly close",
+        "latitude, longitude   WGS 84, decimal degrees or DMS (27°12'34.5\"N), or instead:",
+        "easting, northing, crs   projected coordinates and their EPSG code (e.g. EPSG:32643)",
+        "method        how the point was measured: DGPS, RTK GNSS, total station ... (required)",
+        "precision_m   the survey's stated precision in metres",
+        "observed_on   survey date;  verified_by  who checked this row (required)",
+        "at_calibration_control  yes if the point is a pillar / corner whose PRINTED coordinate the conversion fitted",
+        "              to (a field measurement there is still independent of the printed value, but shows the fit,",
+        "              not the map in between); no for any other feature; blank = unknown",
+        "",
+        "Not independent, and therefore not accepted as checkpoints: coordinates copied from the drawing, from the",
+        "exported KMZ, from Google Earth imagery, or from the lease deed when the drawing prints the same values.",
+        "A reference equal to a coordinate printed on the drawing is detected and left out of the statistics.",
+    ]) + "\n", encoding="utf-8")
+    return path
+
+
+def _parse_checkpoint(r):
+    """-> (point dict, None) or (None, reason)."""
+    pid = (r.get("point_id") or "").strip()
+    if not pid:
+        return None, "no point_id"
+    h = (r.get("handle") or "").strip().lstrip("'").upper()
+    if not h:
+        return None, "no handle: the point cannot be identified in the export (nearest-feature matching is not used)"
+    if not re.fullmatch(r"[0-9A-F]+", h):
+        return None, f"handle {h!r} is not a DXF handle (Excel may have turned it into a number)"
+    vertex = (r.get("vertex") or "").strip()
+    if vertex and not (vertex.isdigit() and int(vertex) >= 1):
+        return None, f"vertex {vertex!r} is not a whole number from 1"
+    try:
+        if (r.get("latitude") or "").strip() or (r.get("longitude") or "").strip():
+            lat, _ = cc.parse_angle(r.get("latitude", ""), "latitude")
+            lon, _ = cc.parse_angle(r.get("longitude", ""), "longitude")
+            given = "latitude/longitude (WGS 84)"
+        elif (r.get("easting") or "").strip():
+            crs = CRS.from_user_input((r.get("crs") or "").strip())
+            lon, lat = Transformer.from_crs(crs, 4326, always_xy=True).transform(
+                float(r.get("easting", "")), float(r.get("northing", "")), errcheck=True)
+            given = f"easting/northing ({crs.to_string()})"
+        else:
+            return None, "no position (latitude/longitude or easting/northing/crs)"
+    except Exception as exc:                   # noqa: BLE001 — any unreadable position is reported for that row
+        return None, f"position not readable: {exc}"
+    prec = (r.get("precision_m") or "").strip()
+    try:
+        prec = float(prec) if prec else None
+    except ValueError:
+        return None, f"precision_m {prec!r} is not a number"
+    at = (r.get("at_calibration_control") or "").strip().lower()
+    return {"point_id": pid, "handle": h, "vertex": int(vertex) if vertex else None, "lat": lat, "lon": lon,
+            "position_given_as": given, "method": (r.get("method") or "").strip(), "precision_m": prec,
+            "observed_on": (r.get("observed_on") or "").strip(), "verified_by": (r.get("verified_by") or "").strip(),
+            "at_control": True if at in ("yes", "y", "true", "1") else False if at in ("no", "n", "false", "0") else None,
+            "description": (r.get("description") or "").strip()}, None
+
+
+def _vertices(kind, rings):
+    if kind == "Point":
+        return [rings[0][0]] if rings and rings[0] else []
+    if kind == "Polygon":
+        ring = rings[0] if rings else []
+        return ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring
+    return rings[0] if rings else []
+
+
+def _all_vertices(kind, rings):
+    """Every vertex, holes included (for the nearest-vertex match; vertex numbers count the outer ring only)."""
+    if kind != "Polygon":
+        return _vertices(kind, rings)
+    return [v for ring in rings for v in (ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring)]
+
+
+def _error(ref, out):
+    """Error of the output position relative to the reference: (east m, north m, horizontal m)."""
+    az, _, d = GEOD.inv(ref[0], ref[1], out[0], out[1])
+    return d * math.sin(math.radians(az)), d * math.cos(math.radians(az)), d
+
+
+def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_approved_by=None,
+                      printed_same_m=PRINTED_SAME_M):
+    """Compare independent checkpoints with the delivered KMZ/KML (engine output folder, files)."""
+    files = _output_files(outputs)
+    fields, rows, encoding = _read_csv(checkpoints_csv)
+    missing = [f for f in ("point_id", "handle", "method", "verified_by") if f not in fields]
+    if missing:
+        raise ValueError(f"{Path(checkpoints_csv).name}: missing column(s) {missing}")
+    points, rejected, seen = [], [], set()
+    for i, r in enumerate(rows, 2):
+        p, why = _parse_checkpoint(r)
+        if p and p["point_id"] in seen:
+            p, why = None, f"point_id {p['point_id']!r} appears twice"
+        if p is None:
+            rejected.append({"row": i, "point_id": (r.get("point_id") or "").strip(), "reason": why})
+            continue
+        seen.add(p["point_id"])
+        points.append(p)
+    wanted = {p["handle"] for p in points}
+    geoms, printed = collections.defaultdict(dict), []
+    file_hashes = {}
+    for f in files:
+        file_hashes[str(f)] = _sha256(f)
+        for pm in iter_placemarks(f):
+            d = pm["description"]
+            if "printed on plate" in d:
+                lat, lon = _desc_value(d, "Latitude"), _desc_value(d, "Longitude")
+                try:
+                    printed.append({"name": _desc_value(d, "Pillar") or pm["name"], "lat": float(lat.split()[0]),
+                                    "lon": float(lon.split()[0]), "file": f.name})
+                except (AttributeError, ValueError, IndexError):
+                    pass
+            if "[DERIVED]" in pm["name"] or pm["name"].endswith("hatch pattern"):
+                continue                       # derived areas and hatch pattern lines are not source positions
+            for h in pm["handles"]:
+                if h in wanted:
+                    for kind, rings in pm["geometries"]:
+                        key = (kind, tuple((round(x, 9), round(y, 9)) for x, y in _vertices(kind, rings)))
+                        geoms[h].setdefault(key, {"kind": kind, "vertices": _vertices(kind, rings),
+                                                  "all_vertices": _all_vertices(kind, rings), "files": set()})["files"].add(f.name)
+    printed_unique = list({(round(c["lat"], 8), round(c["lon"], 8)): c for c in printed}.values())
+
+    results = []
+    for p in points:
+        ref = (p["lon"], p["lat"])
+        row = dict(p, status="", output_lon=None, output_lat=None, error_east_m=None, error_north_m=None, error_m=None,
+                   match=None, independence="")
+        same = [c for c in printed_unique if GEOD.inv(p["lon"], p["lat"], c["lon"], c["lat"])[2] <= printed_same_m]
+        row["independence"] = (f"NOT independent: equals the coordinate printed for {same[0]['name']} (used by the calibration)"
+                               if same else "at a calibration control" if p["at_control"] else
+                               "away from calibration controls" if p["at_control"] is False else "relation to controls not stated")
+        cands = list(geoms.get(p["handle"], {}).values())
+        if not cands:
+            row["status"] = "not in output"
+        elif p["vertex"] is not None:
+            lines = [c for c in cands if c["kind"] != "Point"]
+            if not lines:
+                row["status"] = "a vertex was given, but this handle is exported only as a point"
+            elif len(lines) > 1:
+                row["status"] = f"ambiguous identity: {len(lines)} line/polygon geometries carry this handle"
+            elif p["vertex"] > len(lines[0]["vertices"]):
+                row["status"] = f"vertex {p['vertex']} not found: the geometry has {len(lines[0]['vertices'])} vertices"
+            else:
+                row.update(status="scored", match=f"vertex {p['vertex']}", out=lines[0]["vertices"][p["vertex"] - 1])
+        else:
+            pts = [c for c in cands if c["kind"] == "Point"]
+            if len(cands) == 1 and len(pts) == 1:
+                row.update(status="scored", match="point", out=pts[0]["vertices"][0])
+            else:
+                verts = list({(round(x, 9), round(y, 9)): (x, y) for c in cands for x, y in c["all_vertices"]}.values())
+                ds = sorted((GEOD.inv(ref[0], ref[1], v[0], v[1])[2], v) for v in verts)
+                if not ds:
+                    row["status"] = "no vertices in the output geometry"
+                elif len(ds) > 1 and ds[1][0] <= 2 * ds[0][0]:
+                    row["status"] = (f"ambiguous vertex: nearest {ds[0][0]:.2f} m, next {ds[1][0]:.2f} m — "
+                                     "give the vertex number")
+                else:
+                    row.update(status="scored", match=f"nearest vertex (next {ds[1][0]:.1f} m)" if len(ds) > 1 else "only vertex",
+                               out=ds[0][1])
+        if row["status"] == "scored":
+            out = row.pop("out")
+            de, dn, d = _error(ref, out)
+            row.update(output_lon=out[0], output_lat=out[1], error_east_m=de, error_north_m=dn, error_m=d)
+        if not row["method"] or not row["verified_by"]:
+            row["independence"] = "unverified: method or verified_by missing"
+        results.append(row)
+
+    usable = [r for r in results if r["status"] == "scored" and not r["independence"].startswith(("NOT", "unverified"))]
+    away = [r for r in usable if r["at_control"] is False]
+    at = [r for r in usable if r["at_control"] is True]
+    tol = None
+    if tolerance_m is not None:
+        if not (tolerance_approved_by or "").strip():
+            tol = {"applied": False, "reason": "a tolerance is applied only when the reviewer who approved it is named"}
+        else:
+            within = [r for r in usable if r["error_m"] <= tolerance_m]
+            tol = {"applied": True, "tolerance_m": tolerance_m, "approved_by": tolerance_approved_by.strip(),
+                   "points_within": len(within), "points": len(usable),
+                   "every_point_within": bool(usable) and len(within) == len(usable)}
+    return {
+        "status": ("no_independent_checkpoints" if not usable else
+                   f"measured_on_{len(usable)}_independent_points"),
+        "checkpoints_csv": str(checkpoints_csv), "checkpoints_encoding": encoding,
+        "outputs": file_hashes, "input": _run_manifest(Path(outputs[0])) if Path(outputs[0]).is_dir() else {},
+        "rows": len(rows), "rejected_rows": rejected,
+        "printed_coordinates_found": len(printed_unique),
+        "statistics_all_independent": _horizontal_stats(usable),
+        "statistics_away_from_controls": _horizontal_stats(away),
+        "statistics_at_controls": _horizontal_stats(at),
+        "tolerance": tol, "points": results,
+        "reference_precision_m_max": max((r["precision_m"] for r in usable if r["precision_m"] is not None), default=None),
+        "scope": "Horizontal position of the delivered export at independently surveyed points. Not classification, "
+                 "not completeness, not IBM approval. Agreement with coordinates printed on the drawing is not "
+                 "accuracy and is excluded.",
+    }
+
+
+def _horizontal_stats(rows):
+    n = len(rows)
+    if not n:
+        return {"points": 0}
+    e = [r["error_east_m"] for r in rows]
+    nn = [r["error_north_m"] for r in rows]
+    d = [r["error_m"] for r in rows]
+    rx, ry = math.sqrt(sum(x * x for x in e) / n), math.sqrt(sum(y * y for y in nn) / n)
+    out = {"points": n, "rmse_m": math.sqrt(sum(x * x for x in d) / n), "rmse_east_m": rx, "rmse_north_m": ry,
+           "mean_east_m": sum(e) / n, "mean_north_m": sum(nn) / n, "median_m": statistics.median(d),
+           "max_m": max(d), "worst_point": rows[d.index(max(d))]["point_id"]}
+    if n < NSSDA_MIN_POINTS:
+        out["nssda_95_m"] = None
+        out["nssda_note"] = f"not computed: NSSDA needs at least {NSSDA_MIN_POINTS} independent points ({n} here)"
+    elif min(rx, ry) / max(rx, ry, 1e-12) < 0.6:
+        out["nssda_95_m"] = None
+        out["nssda_note"] = "not computed: east and north RMSE differ too much (ratio below 0.6) for the NSSDA formula"
+    else:
+        out["nssda_95_m"] = 2.4477 * 0.5 * (rx + ry)
+        out["nssda_note"] = "FGDC NSSDA horizontal accuracy at 95 % confidence"
+    return out
+
+
+# ------------------------------------------------------------------ reports
+def class_markdown(r):
+    L = ["# Classification accuracy against independent reference labels", "",
+         f"Status: **{r['status']}** — {r['scored']} of {r['sampled']} sampled objects scored "
+         f"({r['reference_unsure']} marked UNSURE by the reviewer, {r['unlabelled_or_unsigned']} without a label or signature).", ""]
+    if not r["scored"]:
+        L += ["No signed reference labels yet, so **classification accuracy is not measured**. Coverage (how many "
+              "objects received a category) is not accuracy.", ""]
+    else:
+        lo, hi = r["accuracy_interval_percent"]
+        L += [f"* Accuracy, weighted to the export: **{r['accuracy_percent']} %** (95 % interval {lo}–{hi} %, "
+              f"{r['accuracy_interval_method']}); covers {r['population_covered_by_labels']} of {r['population']} objects.",
+              f"* Precision among objects the tool assigned: {r['precision_among_assigned_percent']} %; "
+              f"abstentions (UNRESOLVED): {r['abstention_percent']} %.",
+              f"* Reviewers: {', '.join(r['verifiers'])}. Predictions: {r['predictions']['source']}.", "",
+              "| Category | Tool said (samples) | Correct | Precision | 95 % interval | Reference (samples) | Recall (est.) |",
+              "|---|---|---|---|---|---|---|"]
+        for c, v in r["per_category"].items():
+            ci = f"{v['precision_interval_percent'][0]}–{v['precision_interval_percent'][1]} %" if v["precision_interval_percent"] else "—"
+            L.append(f"| {c}{' ⚠ few' if v['few_samples'] else ''} | {v['predicted_samples']} | {v['correct']} | "
+                     f"{v['precision_percent'] if v['precision_percent'] is not None else '—'} | {ci} | "
+                     f"{v['reference_samples']} | {v['recall_percent'] if v['recall_percent'] is not None else '—'} |")
+        L += ["", "| Tool confidence | Samples | Accuracy |", "|---|---|---|"]
+        L += [f"| {k} | {v['samples']} | {v['accuracy_percent']} % |" for k, v in r["by_confidence"].items()]
+        if r["strata_without_labels"]:
+            L += ["", "Categories with no scored sample (not covered by the estimate): " + ", ".join(r["strata_without_labels"])]
+    L += ["", r["holdout_note"], "", r["scope"], ""]
+    return "\n".join(L)
+
+
+def coord_markdown(r):
+    L = ["# Coordinate accuracy against independent checkpoints", "", f"Status: **{r['status']}**", "",
+         f"Checkpoint rows: {r['rows']} ({len(r['rejected_rows'])} rejected). Coordinates printed on the drawing found "
+         f"in the export: {r['printed_coordinates_found']}.", ""]
+    s = r["statistics_all_independent"]
+    if not s["points"]:
+        L += ["No independent checkpoint could be scored, so **geographic accuracy is not measured**. Control "
+              "residuals and leave-one-out checks on the printed coordinates show agreement with the drawing, not "
+              "accuracy on the ground.", ""]
+    else:
+        for title, k in (("All independent points", "statistics_all_independent"),
+                         ("Away from calibration controls", "statistics_away_from_controls"),
+                         ("At calibration controls", "statistics_at_controls")):
+            v = r[k]
+            if not v["points"]:
+                continue
+            L.append(f"* {title}: {v['points']} point(s); RMSE {v['rmse_m']:.3f} m (E {v['rmse_east_m']:.3f}, "
+                     f"N {v['rmse_north_m']:.3f}); bias E {v['mean_east_m']:+.3f} m, N {v['mean_north_m']:+.3f} m; "
+                     f"max {v['max_m']:.3f} m ({v['worst_point']}); NSSDA 95 %: "
+                     + (f"{v['nssda_95_m']:.3f} m" if v["nssda_95_m"] is not None else v["nssda_note"]))
+        t = r["tolerance"]
+        if t:
+            L.append("* Tolerance: " + (f"{t['tolerance_m']} m approved by {t['approved_by']}: {t['points_within']} of "
+                                        f"{t['points']} points within" if t["applied"] else t["reason"]))
+        L.append("")
+    L += ["| Point | Handle | Match | Status | Independence | Error E / N / horizontal (m) |", "|---|---|---|---|---|---|"]
+    for p in r["points"]:
+        err = (f"{p['error_east_m']:+.3f} / {p['error_north_m']:+.3f} / {p['error_m']:.3f}"
+               if p["error_m"] is not None else "—")
+        L.append(f"| {p['point_id']} | {p['handle']} | {p['match'] or '—'} | {p['status']} | {p['independence']} | {err} |")
+    for x in r["rejected_rows"]:
+        L.append(f"| {x['point_id'] or '(row ' + str(x['row']) + ')'} | — | — | rejected: {x['reason']} | — | — |")
+    L += ["", r["scope"], ""]
+    return "\n".join(L)
+
+
+def _write_report(result, out, markdown):
+    if not out:
+        print(json.dumps({k: v for k, v in result.items() if k not in ("results", "points")}, indent=1, default=str))
+        return
+    out = Path(out)
+    for p in (out.with_suffix(".json"), out.with_suffix(".md")):
+        if p.exists():
+            raise ValueError(f"{p} exists; choose a new report name.")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.with_suffix(".json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    out.with_suffix(".md").write_text(markdown(result), encoding="utf-8")
+    print(f"{result['status']}: wrote {out.with_suffix('.md')} and {out.with_suffix('.json')}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("class-sample", help="blind stratified sample of exported objects for reference labelling")
+    a.add_argument("source", help="engine job output folder, traceability.csv, or a legacy .kml/.kmz")
+    a.add_argument("output", help="new sample name (.json); .labels.csv and .INSTRUCTIONS.txt are written beside it")
+    a.add_argument("--total", type=int, default=150)
+    a.add_argument("--min-per-category", type=int, default=3)
+    a.add_argument("--seed", type=int, default=17)
+    b = sub.add_parser("class-score", help="score the tool's categories against signed reference labels")
+    b.add_argument("sample", help="the sample manifest (.json)")
+    b.add_argument("--labels", help="filled labels CSV (default: the one beside the manifest)")
+    b.add_argument("--predictions", help="newer output of the same drawing to score instead of the sampled one")
+    b.add_argument("--out", help="report name (.md and .json are written)")
+    c = sub.add_parser("coord-template", help="write an empty independent-checkpoint CSV with instructions")
+    c.add_argument("path")
+    d = sub.add_parser("coord-score", help="score the delivered KMZ/KML against independent checkpoints")
+    d.add_argument("outputs", nargs="+", help="engine job output folder, or KMZ/KML files")
+    d.add_argument("--checkpoints", required=True)
+    d.add_argument("--tolerance-m", type=float)
+    d.add_argument("--tolerance-approved-by")
+    d.add_argument("--out", help="report name (.md and .json are written)")
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "class-sample":
+            m = create_class_sample(args.source, args.output, total=args.total,
+                                    min_per_category=args.min_per_category, seed=args.seed)
+            out = Path(args.output).with_suffix(".json")
+            print(f"{len(m['samples'])} objects from {m['frame']['rows']} in {len(m['strata'])} categories.\n"
+                  f"  give the reviewer: {out.with_name(m['labels_csv'])} and {out.with_name(m['instructions_txt'])}\n"
+                  f"  keep private:      {out}")
+        elif args.cmd == "class-score":
+            _write_report(score_classification(args.sample, labels_path=args.labels, predictions=args.predictions),
+                          args.out, class_markdown)
+        elif args.cmd == "coord-template":
+            print(f"wrote {write_checkpoint_template(args.path)}")
+        else:
+            _write_report(score_coordinates(args.outputs, args.checkpoints, tolerance_m=args.tolerance_m,
+                                            tolerance_approved_by=args.tolerance_approved_by),
+                          args.out, coord_markdown)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

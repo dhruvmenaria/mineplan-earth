@@ -1,13 +1,21 @@
 """Optional terminal interface for repeatable local conversions."""
 import argparse
 import json
+import sys
 from pathlib import Path
 import converter
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["accuracy"]:            # its own sub-commands and options (reference_accuracy.py)
+        import reference_accuracy
+        return reference_accuracy.main(argv[1:])
     parser = argparse.ArgumentParser(description="MinePlan Earth: local DXF/DWG to KML/KMZ")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("accuracy", add_help=False,
+                        help="Accuracy against independent references: class-sample, class-score, coord-template, "
+                             "coord-score (see 'accuracy -h')")
     demo = commands.add_parser("demo", help="Generate a synthetic drawing, not a real survey")
     demo.add_argument("--directory", default="demo")
     scan = commands.add_parser("scan", help="List drawing layers")
@@ -108,7 +116,7 @@ def main():
     verify.add_argument("--submission-group", choices=converter.GOVERNMENT_FILENAMES,
                         help="Compare one government package member using its export rules")
     verify.add_argument("--report", help="Save all findings to a new .json file")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command.startswith("ibm-"):
             return ibm_command(args, parser)

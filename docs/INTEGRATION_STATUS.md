@@ -326,3 +326,76 @@ Review: `inspection/claude_validation_fixes_20261203/INDEPENDENT_REVIEW.md` (tip
 The 15-minute 1.75 GB pre-flight was not rerun for `3094c29`: it changes only what is written around the same items.
 
 Full suite after these fixes (`3094c29`, run alone): **417 passed, 2 skipped** (the same two: ML242 drawing and golden corpus) in 563 s (`full_suite_after_review_fixes.log`). Still open as listed above: cancellable whole-file reads, geographic accuracy (unmeasured), QP review.
+
+## Update — cancellable reads and accuracy against independent references (3 December 2026, on main `646b5e3`)
+
+Work in the `mineplan-earth` folder, committed on branch `feat/cancellable-reads-reference-accuracy` (from main `646b5e3`), not merged or pushed. Evidence: `inspection/cancellable_reads_20261203/` (scripts and logs) and `inspection/reference_accuracy_20261203/`. Survey drawings were only read.
+
+### Cancellable reads (`dxf_read.py`)
+
+A cancel used to wait for a whole `ezdxf.readfile` call. ezdxf reads in two stages of about equal length: reading the text into tags, then building entities. `dxf_read.readfile` and `recover_readfile` read the same document, but check the cancel before every 1 MiB of the file and after every 2,000 entities built. They also report progress at most every 5 s. About 3 % slower (Contour.dxf: 4.62 s against 4.47 s). A cancel is marked (`dxf_read.is_cancel`), so callers re-raise it instead of trying ezdxf's recovery read. Wired into:
+
+* the engine's single pass (`source.Drawing.read`, also its 1 MiB hash loop and recovery fallback);
+* the batched tiles (`large.extract_tiles`, plus a check every 200 entities while a tile is disposed and a progress line every 15 s);
+* the legacy converter (`cad_to_gis._load_dxf_document`, used for scanning and export);
+* plan detection, legend learning, the grouped export and the app's plan analysis.
+
+`tests/test_cancellable_reads.py` (9 tests) covers these cases:
+
+* a cancel requested the moment a read starts stops the engine pre-flight (single and batched) and the converter before ezdxf finishes the read;
+* a cancel starts no recovery read;
+* the reader reads what ezdxf reads;
+* it stops in either stage;
+* ezdxf's own reader is unaffected;
+* a damaged file still goes to recovery.
+
+The four caller tests failed before the wiring.
+
+Delay between the cancel request and the stop. Before = the rest of the `ezdxf.readfile` call (median of 3 reads); after = measured (`medium_read_cancel.py`):
+
+| Drawing | Read | Cancel at 25 % / 50 % / 75 % — before | after |
+|---|---|---|---|
+| Contour.dxf, 26.8 MB | 5.07 s | 3.80 / 2.53 / 1.27 s | 0.142 / 0.027 / 0.013 s |
+| Ram Karan fadak_cleaned.dxf, 16.7 MB | 3.11 s | 2.33 / 1.55 / 0.78 s | 0.063 / 0.053 / 0.015 s |
+| mitra mine.dxf, 11.0 MB | 1.72 s | 1.29 / 0.86 / 0.43 s | 0.067 / 0.002 / 0.030 s |
+
+The 1.75 GB drawing, batched pre-flight with defaults, run alone. "Before" is the code at `646b5e3` in a temporary worktree. "Noticed" is the first cancel check after the request. "Ended" is when the pre-flight returned, including closing the plate store and removing `batch_work`:
+
+| Cancel at | Stage | Before: noticed / ended | After: noticed / ended |
+|---|---|---|---|
+| 95 s | batch 1 pass A, reading its 117 MB batch file | +14.3 s / 111.3 s | **+0.04 s** / 96.8 s |
+| 300 s | batch 1 checks, reading 16 MB tiles (about 6 s each) | — / 302.4 s (this time the request landed near a tile boundary; the earlier baseline stopped at 308 s) | **+0.10 s** / 301.8 s (1.7 s of it clean-up after the cancel was noticed) |
+
+Every run ended with status `cancelled`, `batch_work` removed and the source unchanged. At 95 s the notice and end times come from separate runs with the same settings (`notice_*.log`, `before_/after_cancel_at_*.log`); at 300 s both new-code figures come from one run. About 1.7–2 s of every end time is clean-up, which a cancel cannot shorten.
+
+### Accuracy against independent references (`reference_accuracy.py`, `cli.py accuracy …`)
+
+It reads a **delivered** export: an engine job's `output` folder (`traceability.csv`, KMZs, `run_manifest.json`) or a legacy KML/KMZ. It never reads or changes the drawing, and never makes up a reference.
+
+* **Classification.** `class-sample` draws a blind sample, stratified by the tool's category and in random order. The labels CSV shows the drawing, plate, handle, entity type and layer, never the tool's category or confidence. The tool's answers stay in a private manifest. `class-score` then reports:
+  * accuracy weighted back to the export, with a conservative 95 % interval;
+  * per-category precision (Wilson 95 % interval) and estimated recall;
+  * abstentions, a confusion table and accuracy by the tool's own confidence.
+
+  Unsigned rows are not scored and `UNSURE` is never truth. Changed identity columns are refused. `--predictions` re-scores a later output of the same drawing (same input SHA-256) on the same labels.
+* **Coordinates.** `coord-template` writes an empty checkpoint CSV with instructions. `coord-score` finds each checkpoint by its source handle (never the nearest feature), as a point, a given vertex, or a nearest vertex that is refused when ambiguous. It reports:
+  * per-point east, north and horizontal error;
+  * RMSE, bias, median and maximum for all points, away from controls and at controls;
+  * the NSSDA 95 % figure from 20 points.
+
+  A checkpoint within 5 cm of a coordinate printed on the drawing is listed as not independent and left out of every statistic. A tolerance applies only with a named approver.
+* `tests/test_reference_accuracy.py`: synthetic exports and references, every expected figure worked out by hand.
+
+**Run on what exists: nothing could be measured.**
+
+* No signed classification labels exist: the 30-object legacy Mitra sample (`full_validation_20261203/legacy/reference_sample.labels.csv`) is still blank. Blind engine samples are now ready to label in `inspection/reference_accuracy_20261203/`: Mitra 274 objects, `updated.dxf` 277, BHAREWA 305 (150 requested; at least 3 for each of the 67–70 categories). Each has a labels CSV and instructions for the reviewer, and a private manifest. Scored now, each reports `awaiting_independent_reference_labels`.
+* No independent coordinate checkpoints exist. The engine's control fit and leave-one-out checks use the coordinates printed on the drawing (Mitra: RMS 0.083 m, worst check point 0.185 m). They show the drawing agrees with itself, not that it is right on the ground. `coord-score` on the three exports reports `no_independent_checkpoints`; it found the printed coordinates (Mitra 9, updated 4, BHAREWA 21; BHAREWA's 1.75 GB export read in 12 s). Guard check: Mitra's nine printed values, given as if they were checkpoints, were all refused as not independent. Their distances to the delivered lease vertices (0.031–0.154 m) equal the QA report's control residuals (0.031–0.153 m), so the reader finds the right vertices.
+* `Desktop/17-11/FINAL KMZ/*.kmz` are **not** an independent reference. Their descriptions are an earlier version of this engine's ("Resolved by cascade step", "Legend match confidence", source handles). Their SURFACE PLAN lease is POLYLINE handle 711DD, plate 3, 4.0020 ha: the lease of `updated.dxf` in the current export. They can show a regression against an earlier output, not accuracy.
+
+Needed to measure accuracy:
+
+1. a qualified reviewer fills and signs a blind labels CSV from the source drawing and its legend, without the KMZ;
+2. field-surveyed checkpoints (DGPS / RTK / total station) at identifiable drawing objects, preferably away from the lease pillars, with method and verifier. Coordinates copied from the drawing, the KMZ, imagery or a lease deed that prints the same values do not count;
+3. a tolerance approved by the reviewer, if a pass/fail statement is wanted.
+
+Full suite with these changes (run alone): **440 passed, 2 skipped** (the same two: ML242 drawing and golden corpus) in 571 s (`inspection/reference_accuracy_20261203/full_suite.log`). Still open: geographic and classification accuracy (unmeasured until the references above exist), QP review.

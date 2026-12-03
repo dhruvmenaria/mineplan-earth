@@ -1,0 +1,383 @@
+"""Accuracy against independent references (reference_accuracy.py), on synthetic exports and references whose
+answers are worked out by hand. No real reference exists in the repository; nothing here stands in for one."""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import zipfile
+from pathlib import Path
+
+import pytest
+from pyproj import Geod, Transformer
+
+import reference_accuracy as RA
+from ibm_engine.report import TRACE_HEADER
+
+GEOD = Geod(ellps="WGS84")
+LON0, LAT0 = 73.889731, 27.209447
+
+
+# ------------------------------------------------------------------ helpers
+def _trace(folder, rows, input_sha="a" * 64):
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "traceability.csv").open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(TRACE_HEADER)
+        for plate, handle, feature, conf in rows:
+            w.writerow(["plan.dxf", plate, "3", "L1", handle, "LWPOLYLINE", "7", "", "Continuous", feature, feature,
+                        "", "2", conf, "why"])
+    (folder / "run_manifest.json").write_text(json.dumps({"input_sha256": input_sha, "rules_sha256": "r1",
+                                                          "engine": "test"}), encoding="utf-8")
+    return folder
+
+
+def _frame_rows(spec):
+    """spec: [(feature, count, confidence)] -> rows with unique hex handles."""
+    rows, n = [], 0x100
+    for feature, count, conf in spec:
+        for _ in range(count):
+            rows.append(("SURFACE PLAN", f"{n:X}", feature, conf))
+            n += 1
+    return rows
+
+
+def _fill(labels_csv, answer, signer="QP Test"):
+    """answer(sample_row) -> reference category, or None to leave blank."""
+    with labels_csv.open(encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    for r in rows:
+        ref = answer(r)
+        if ref is not None:
+            r["reference_category"], r["verified_by"], r["verified_on"] = ref, signer, "2026-12-03"
+    with labels_csv.open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=RA.LABEL_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _desc(rows):
+    return "<![CDATA[" + RA_desc(rows) + "]]>"
+
+
+def RA_desc(rows):
+    return ('<table border="1">' + "".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>")
+
+
+def _pm(name, desc_rows, geom_xml):
+    return f"<Placemark><name>{name}</name><description>{_desc(desc_rows)}</description>{geom_xml}</Placemark>"
+
+
+def _pt(lon, lat):
+    return f"<Point><coordinates>{lon:.10f},{lat:.10f},0</coordinates></Point>"
+
+
+def _poly(ring):
+    s = " ".join(f"{x:.10f},{y:.10f},0" for x, y in ring + [ring[0]])
+    return f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{s}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
+
+
+def _kmz(path, placemarks):
+    kml = ('<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>t</name>'
+           "<Folder><name>F</name>" + "".join(placemarks) + "</Folder></Document></kml>")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("doc.kml", kml)
+    return path
+
+
+def _move(lon, lat, east, north):
+    d = math.hypot(east, north)
+    if d == 0:
+        return lon, lat
+    lon2, lat2, _ = GEOD.fwd(lon, lat, math.degrees(math.atan2(east, north)), d)
+    return lon2, lat2
+
+
+def _checkpoints(path, rows):
+    with path.open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=RA.CHECKPOINT_FIELDS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({"method": "DGPS", "verified_by": "Surveyor", **r})
+    return path
+
+
+# ------------------------------------------------------------------ classification: sample
+def test_sample_is_blind_stratified_shuffled_and_repeatable(tmp_path):
+    src = _trace(tmp_path / "out", _frame_rows([("CONTOUR", 200, "HIGH"), ("LEASE BOUNDARY", 20, "HIGH"),
+                                                ("EXIST. WELL", 5, "MEDIUM"), ("UNRESOLVED", 10, ""),
+                                                ("SHEET", 1, "")]))
+    m = RA.create_class_sample(src, tmp_path / "s1", total=50, min_per_category=3, seed=5)
+    assert {k: v["sampled"] for k, v in m["strata"].items()} == \
+        {"CONTOUR": 42, "LEASE BOUNDARY": 4, "EXIST. WELL": 3, "UNRESOLVED": 3, "SHEET": 1}
+    labels = (tmp_path / "s1.labels.csv").read_text(encoding="utf-8-sig")
+    header = labels.splitlines()[0].split(",")
+    assert header == RA.LABEL_FIELDS
+    for word in ("CONTOUR", "LEASE", "WELL", "UNRESOLVED", "SHEET", "HIGH", "MEDIUM"):
+        assert word not in labels                       # the tool's category and confidence are not shown
+    strata = [s["stratum"] for s in m["samples"]]
+    assert strata != sorted(strata)                     # the order does not give the category away
+    again = RA.create_class_sample(src, tmp_path / "s2", total=50, min_per_category=3, seed=5)
+    assert [s["handle"] for s in again["samples"]] == [s["handle"] for s in m["samples"]]
+    assert "UNSURE" in (tmp_path / "s1.INSTRUCTIONS.txt").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="never replaced"):
+        RA.create_class_sample(src, tmp_path / "s1", total=50)
+
+
+def test_drawing_text_cannot_run_as_a_spreadsheet_formula(tmp_path):
+    folder = tmp_path / "out"
+    _trace(folder, _frame_rows([("A", 3, "HIGH")]))
+    text = (folder / "traceability.csv").read_text(encoding="utf-8").replace(",L1,", ',"=HYPERLINK(""x"")",', 1)
+    (folder / "traceability.csv").write_text(text, encoding="utf-8")
+    RA.create_class_sample(folder, tmp_path / "s", total=3)
+    layers = [r["layer"] for r in csv.DictReader((tmp_path / "s.labels.csv").open(encoding="utf-8-sig"))]
+    assert "'=HYPERLINK(\"x\")" in layers and not any(v.startswith("=") for v in layers)
+
+
+def test_unlabelled_sample_measures_nothing(tmp_path):
+    src = _trace(tmp_path / "out", _frame_rows([("CONTOUR", 30, "HIGH"), ("ROAD", 5, "LOW")]))
+    RA.create_class_sample(src, tmp_path / "s", total=10)
+    r = RA.score_classification(tmp_path / "s.json")
+    assert r["status"] == "awaiting_independent_reference_labels"
+    assert r["accuracy_percent"] is None and r["scored"] == 0 and r["unlabelled_or_unsigned"] == r["sampled"]
+    assert "not measured" in RA.class_markdown(r)
+
+
+def test_scores_are_weighted_back_to_the_export(tmp_path):
+    src = _trace(tmp_path / "out", _frame_rows([("A", 100, "HIGH"), ("B", 10, "MEDIUM"), ("UNRESOLVED", 10, "")]))
+    m = RA.create_class_sample(src, tmp_path / "s", total=12, min_per_category=4, seed=1)
+    assert {k: v["sampled"] for k, v in m["strata"].items()} == {"A": 10, "B": 4, "UNRESOLVED": 4}
+    stratum = {s["sample_id"]: s["stratum"] for s in m["samples"]}
+    plan = {"A": ["A"] * 8 + ["B"] * 2, "B": ["B"] * 3 + ["A"], "UNRESOLVED": ["A", "A", "B", "UNSURE"]}
+    seen = {k: 0 for k in plan}
+
+    def answer(row):
+        h = stratum[row["sample_id"]]
+        seen[h] += 1
+        return plan[h][seen[h] - 1]
+    _fill(tmp_path / "s.labels.csv", answer)
+    r = RA.score_classification(tmp_path / "s.json")
+    assert r["status"] == "measured_on_verified_rows" and r["scored"] == 17 and r["reference_unsure"] == 1
+    # accuracy = (100 * 8/10 + 10 * 3/4 + 10 * 0/3) / 120
+    assert r["accuracy_percent"] == round(100 * 87.5 / 120, 1)
+    assert r["precision_among_assigned_percent"] == round(100 * 87.5 / 110, 1)
+    assert r["abstention_percent"] == round(100 * 10 / 120, 1)
+    A, B = r["per_category"]["A"], r["per_category"]["B"]
+    assert (A["predicted_samples"], A["correct"], A["precision_percent"]) == (10, 8, 80.0)
+    lo, hi = RA.wilson(8, 10)
+    assert A["precision_interval_percent"] == [round(100 * lo, 1), round(100 * hi, 1)]
+    assert abs(lo - 0.4902) < 1e-3 and abs(hi - 0.9433) < 1e-3          # Wilson 95 % for 8 of 10
+    # recall A: correct weight 8 x 10 over reference-A weight 8 x 10 + 1 x 2.5 + 2 x 10/3
+    assert A["recall_percent"] == round(100 * 80 / (80 + 2.5 + 20 / 3), 1)
+    assert B["recall_percent"] == round(100 * 7.5 / (20 + 7.5 + 10 / 3), 1)
+    assert r["confusion"]["UNRESOLVED"] == {"A": 2, "B": 1}
+    lo_all = (100 * RA.wilson(8, 10)[0] + 10 * RA.wilson(3, 4)[0] + 10 * RA.wilson(0, 3)[0]) / 120
+    assert r["accuracy_interval_percent"][0] == round(100 * lo_all, 1)
+    assert r["by_confidence"]["HIGH"] == {"samples": 10, "accuracy_percent": 80.0}
+
+
+def test_unsigned_rows_and_other_labels(tmp_path):
+    src = _trace(tmp_path / "out", _frame_rows([("A", 6, "HIGH")]))
+    m = RA.create_class_sample(src, tmp_path / "s", total=6)
+    ids = [s["sample_id"] for s in m["samples"]]
+    _fill(tmp_path / "s.labels.csv", lambda r: {ids[0]: "OTHER: a culvert", ids[1]: "a"}.get(r["sample_id"]))
+    rows = list(csv.DictReader((tmp_path / "s.labels.csv").open(encoding="utf-8-sig")))
+    rows[2]["reference_category"] = "A"                  # a label without a signature is not scored
+    with (tmp_path / "s.labels.csv").open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=RA.LABEL_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    r = RA.score_classification(tmp_path / "s.json")
+    assert r["status"] == "partial_reference_sample" and r["scored"] == 2 and r["unlabelled_or_unsigned"] == 4
+    res = {x["sample_id"]: x["correct"] for x in r["results"]}
+    assert res == {ids[0]: False, ids[1]: True}           # OTHER never matches; case and spacing do not matter
+
+
+def test_labels_that_do_not_belong_to_the_sample_are_refused(tmp_path):
+    rows = _frame_rows([("A", 4, "HIGH")]) + [("SURFACE PLAN", "1E5", "EXIST. WELL", "HIGH")]
+    src = _trace(tmp_path / "out", rows)
+    m = RA.create_class_sample(src, tmp_path / "s", total=5, min_per_category=1)
+    path = tmp_path / "s.labels.csv"
+    original = path.read_text(encoding="utf-8-sig")
+
+    def edit(fn):
+        rs = list(csv.DictReader(original.splitlines()))
+        fn(rs)
+        with path.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=RA.LABEL_FIELDS)
+            w.writeheader()
+            w.writerows(rs)
+    well = next(s["sample_id"] for s in m["samples"] if s["handle"] == "1E5")
+    other = next(s["sample_id"] for s in m["samples"] if s["handle"] != "1E5")
+    edit(lambda rs: next(r for r in rs if r["sample_id"] == well).update(handle="1.00E+05"))
+    RA.score_classification(tmp_path / "s.json")          # Excel's number for 1E5 is the same handle
+    edit(lambda rs: next(r for r in rs if r["sample_id"] == other).update(handle="FFFF"))
+    with pytest.raises(ValueError, match="handle"):
+        RA.score_classification(tmp_path / "s.json")
+    edit(lambda rs: rs.append(dict(rs[0])))
+    with pytest.raises(ValueError, match="twice"):
+        RA.score_classification(tmp_path / "s.json")
+    edit(lambda rs: rs[0].update(sample_id="S9999"))
+    with pytest.raises(ValueError, match="unknown sample"):
+        RA.score_classification(tmp_path / "s.json")
+
+
+def test_a_newer_output_is_scored_on_the_same_objects(tmp_path):
+    rows = _frame_rows([("A", 5, "HIGH"), ("B", 5, "HIGH")])
+    src = _trace(tmp_path / "v1", rows)
+    m = RA.create_class_sample(src, tmp_path / "s", total=10)
+    _fill(tmp_path / "s.labels.csv", lambda r: "A")      # every object is really an A
+    assert RA.score_classification(tmp_path / "s.json")["accuracy_percent"] == 50.0
+    fixed = [(p, h, "A", c) for p, h, _, c in rows]
+    _trace(tmp_path / "v2", fixed)
+    r = RA.score_classification(tmp_path / "s.json", predictions=tmp_path / "v2")
+    assert r["accuracy_percent"] == 100.0 and r["predictions"]["source"].startswith("re-scored")
+    _trace(tmp_path / "other", fixed, input_sha="b" * 64)
+    with pytest.raises(ValueError, match="same drawing"):
+        RA.score_classification(tmp_path / "s.json", predictions=tmp_path / "other")
+    assert len(m["samples"]) == 10
+
+
+def test_legacy_kml_frame(tmp_path):
+    def pm(handle, cat, review="False"):
+        data = "".join(f'<Data name="{k}"><value>{v}</value></Data>' for k, v in
+                       (("entity_handle", handle), ("semantic_category", cat), ("cad_layer", "L"),
+                        ("entity_type", "LINE"), ("feature_role_review_required", review)))
+        return f"<Placemark><name>x</name><ExtendedData>{data}</ExtendedData>{_pt(LON0, LAT0)}</Placemark>"
+    kml = tmp_path / "plan.kml"
+    kml.write_text('<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
+                   + pm("A1", "ROAD") + pm("A1", "ROAD") + pm("B2", "ROAD") + pm("B2", "DRAIN")
+                   + pm("C3", "UNCLASSIFIED - REVIEW") + pm("D4", "DRAIN", "True") + "</Document></kml>",
+                   encoding="utf-8")
+    info, rows = RA.read_frame(kml)
+    assert info["ambiguous_identities_excluded"] == 1                    # B2 exported with two categories
+    assert {r["handle"]: r["abstained"] for r in rows} == {"A1": False, "C3": True, "D4": True}
+
+
+# ------------------------------------------------------------------ coordinates
+@pytest.fixture
+def export(tmp_path):
+    out = tmp_path / "output"
+    bore = _move(LON0, LAT0, 0.3, 0.4)                    # delivered 0.3 m east, 0.4 m north of the survey
+    sq = [_move(LON0, LAT0, e, n) for e, n in ((50, 50), (150, 50), (150, 150), (50, 150))]
+    printed = _move(LON0, LAT0, 50, 50)
+    pms = [
+        _pm("EXIST. BORE HOLE", [("Source", "DXF handle 1A1, INSERT, layer &quot;BH&quot;")], _pt(*bore)),
+        _pm("LEASE BOUNDARY", [("Source", "DXF handle 2B2, LWPOLYLINE, layer &quot;0&quot;")], _poly(sq)),
+        _pm("[DERIVED] PIT", [("Source", "DXF handle 2B2, LWPOLYLINE")], _poly([_move(*sq[0], 5, 5)] + sq[1:])),
+        _pm("C1", [("Pillar", "C1"), ("Latitude", f"{printed[1]:.8f}  (x)"), ("Longitude", f"{printed[0]:.8f}  (y)"),
+                   ("Source", 'printed on plate &quot;SURFACE PLAN&quot; beside pillar &quot;C1&quot; (text handle 3C3): 27°')],
+            _pt(*printed)),
+    ]
+    _kmz(out / "SURFACE_PLAN" / "plan.kmz", pms)
+    _kmz(out / "COMBINED" / "combined.kmz", pms[:1])     # the same placemark again: one identity, not two
+    (out / "run_manifest.json").write_text(json.dumps({"input_sha256": "c" * 64}), encoding="utf-8")
+    return out, sq, printed
+
+
+def test_checkpoints_are_scored_by_handle_and_printed_values_are_not_independent(tmp_path, export):
+    out, sq, printed = export
+    utm = Transformer.from_crs(4326, 32643, always_xy=True).transform(LON0, LAT0)
+    near_c1 = _move(*sq[0], 0.0, 0.1)
+    v3 = _move(*sq[2], 0.0, 0.2)
+    centre = _move(LON0, LAT0, 100, 100)
+    cp = _checkpoints(tmp_path / "cp.csv", [
+        {"point_id": "P1", "handle": "1A1", "latitude": f"{LAT0:.10f}", "longitude": f"{LON0:.10f}", "at_calibration_control": "no"},
+        {"point_id": "P2", "handle": "2B2", "vertex": "3", "latitude": f"{v3[1]:.10f}", "longitude": f"{v3[0]:.10f}", "at_calibration_control": "yes"},
+        {"point_id": "P3", "handle": "2b2", "latitude": f"{near_c1[1]:.10f}", "longitude": f"{near_c1[0]:.10f}"},
+        {"point_id": "P4", "handle": "2B2", "latitude": f"{centre[1]:.10f}", "longitude": f"{centre[0]:.10f}"},
+        {"point_id": "P5", "handle": "2B2", "latitude": f"{printed[1]:.8f}", "longitude": f"{printed[0]:.8f}"},
+        {"point_id": "P6", "handle": "FFF", "latitude": "27.2", "longitude": "73.9"},
+        {"point_id": "P7", "handle": "1A1", "latitude": f"{LAT0:.10f}", "longitude": f"{LON0:.10f}", "verified_by": ""},
+        {"point_id": "P8", "handle": "1A1", "easting": f"{utm[0]:.4f}", "northing": f"{utm[1]:.4f}", "crs": "EPSG:32643", "at_calibration_control": "no"},
+        {"point_id": "P9", "handle": "1.00E+05", "latitude": "27.2", "longitude": "73.9"},
+        {"point_id": "P1", "handle": "1A1", "latitude": "27.2", "longitude": "73.9"},
+    ])
+    r = RA.score_coordinates([out], cp)
+    p = {x["point_id"]: x for x in r["points"]}
+    assert p["P1"]["status"] == "scored" and p["P1"]["match"] == "point"
+    assert abs(p["P1"]["error_east_m"] - 0.3) < 1e-3 and abs(p["P1"]["error_north_m"] - 0.4) < 1e-3
+    assert p["P2"]["match"] == "vertex 3" and abs(p["P2"]["error_north_m"] + 0.2) < 1e-3
+    assert p["P3"]["match"].startswith("nearest vertex") and abs(p["P3"]["error_m"] - 0.1) < 1e-3
+    assert p["P4"]["status"].startswith("ambiguous vertex")
+    assert p["P5"]["independence"].startswith("NOT independent") and "C1" in p["P5"]["independence"]
+    assert p["P6"]["status"] == "not in output"
+    assert p["P7"]["independence"].startswith("unverified")
+    assert abs(p["P8"]["error_m"] - 0.5) < 2e-3
+    assert {x["point_id"]: x["reason"][:20] for x in r["rejected_rows"]} == \
+        {"P9": "handle '1.00E+05' is", "P1": "point_id 'P1' appear"}
+    s = r["statistics_all_independent"]
+    used = [p[k]["error_m"] for k in ("P1", "P2", "P3", "P8")]
+    assert s["points"] == 4 and abs(s["rmse_m"] - math.sqrt(sum(d * d for d in used) / 4)) < 1e-9
+    assert s["nssda_95_m"] is None and "20" in s["nssda_note"]
+    assert r["statistics_away_from_controls"]["points"] == 2 and r["statistics_at_controls"]["points"] == 1
+    assert r["status"] == "measured_on_4_independent_points" and r["printed_coordinates_found"] == 1
+    assert r["tolerance"] is None
+    t = RA.score_coordinates([out], cp, tolerance_m=0.3)["tolerance"]
+    assert t == {"applied": False, "reason": t["reason"]} and "approved" in t["reason"]
+    t = RA.score_coordinates([out], cp, tolerance_m=0.3, tolerance_approved_by="QP")["tolerance"]
+    assert (t["points_within"], t["points"], t["every_point_within"]) == (2, 4, False)
+    md = RA.coord_markdown(r)
+    assert "P5" in md and "NOT independent" in md and "rejected" in md
+
+
+def test_no_independent_checkpoints_measures_nothing(tmp_path, export):
+    out, _, printed = export
+    cp = _checkpoints(tmp_path / "cp.csv", [
+        {"point_id": "C1", "handle": "2B2", "latitude": f"{printed[1]:.8f}", "longitude": f"{printed[0]:.8f}"}])
+    r = RA.score_coordinates([out], cp)
+    assert r["status"] == "no_independent_checkpoints" and r["statistics_all_independent"] == {"points": 0}
+    assert "not measured" in RA.coord_markdown(r)
+
+
+def test_hole_vertices_count_for_the_nearest_vertex(tmp_path):
+    outer = [_move(LON0, LAT0, e, n) for e, n in ((0, 0), (200, 0), (200, 200), (0, 200))]
+    hole = [_move(LON0, LAT0, e, n) for e, n in ((90, 90), (110, 90), (110, 110), (90, 110))]
+    ring = lambda r: " ".join(f"{x:.10f},{y:.10f},0" for x, y in r + [r[0]])        # noqa: E731
+    poly = (f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{ring(outer)}</coordinates></LinearRing></outerBoundaryIs>"
+            f"<innerBoundaryIs><LinearRing><coordinates>{ring(hole)}</coordinates></LinearRing></innerBoundaryIs></Polygon>")
+    kmz = _kmz(tmp_path / "o.kmz", [_pm("PIT", [("Source", "DXF handle 5E5, LWPOLYLINE, layer x")], poly)])
+    ref = _move(*hole[2], 0.25, 0)
+    cp = _checkpoints(tmp_path / "cp.csv", [{"point_id": "H", "handle": "5E5", "latitude": f"{ref[1]:.10f}",
+                                             "longitude": f"{ref[0]:.10f}"},
+                                            {"point_id": "V", "handle": "5E5", "vertex": "9", "latitude": "27.2",
+                                             "longitude": "73.9"}])
+    p = {x["point_id"]: x for x in RA.score_coordinates([kmz], cp)["points"]}
+    assert p["H"]["status"] == "scored" and abs(p["H"]["error_m"] - 0.25) < 1e-3
+    assert p["V"]["status"].startswith("vertex 9 not found")          # vertex numbers count the outer ring only
+
+
+def test_nssda_from_twenty_points(tmp_path):
+    pms, rows = [], []
+    for i in range(20):
+        ref = _move(LON0, LAT0, 30 * i, 0)
+        pms.append(_pm("P", [("Source", f"DXF handle A{i:02X}, INSERT, layer x")], _pt(*_move(*ref, 0.3, 0.4))))
+        rows.append({"point_id": f"Q{i}", "handle": f"A{i:02X}", "latitude": f"{ref[1]:.10f}",
+                     "longitude": f"{ref[0]:.10f}", "at_calibration_control": "no"})
+    kmz = _kmz(tmp_path / "o.kmz", pms)
+    s = RA.score_coordinates([kmz], _checkpoints(tmp_path / "cp.csv", rows))["statistics_all_independent"]
+    assert s["points"] == 20 and abs(s["nssda_95_m"] - 2.4477 * 0.5 * (0.3 + 0.4)) < 1e-3
+    assert abs(s["mean_east_m"] - 0.3) < 1e-3 and abs(s["mean_north_m"] - 0.4) < 1e-3
+
+
+def test_document_type_declarations_are_refused(tmp_path):
+    bad = tmp_path / "x.kml"
+    bad.write_text('<?xml version="1.0"?><!DOCTYPE kml [<!ENTITY a "b">]><kml><Document/></kml>', encoding="utf-8")
+    with pytest.raises(ValueError, match="document type"):
+        list(RA.iter_placemarks(bad))
+
+
+def test_command_line(tmp_path, capsys):
+    src = _trace(tmp_path / "out", _frame_rows([("A", 8, "HIGH")]))
+    assert RA.main(["class-sample", str(src), str(tmp_path / "s"), "--total", "4"]) == 0
+    assert RA.main(["class-score", str(tmp_path / "s.json"), "--out", str(tmp_path / "rep")]) == 0
+    assert "not measured" in (tmp_path / "rep.md").read_text(encoding="utf-8")
+    assert RA.main(["class-score", str(tmp_path / "s.json"), "--out", str(tmp_path / "rep")]) == 2   # never replaced
+    assert RA.main(["coord-template", str(tmp_path / "cp.csv")]) == 0
+    assert (tmp_path / "cp.INSTRUCTIONS.txt").is_file()
+    assert (tmp_path / "cp.csv").read_text(encoding="utf-8-sig").strip().split(",") == RA.CHECKPOINT_FIELDS
+    assert RA.main(["coord-template", str(tmp_path / "cp.csv")]) == 2
+    import cli
+    assert cli.main(["accuracy", "coord-template", str(tmp_path / "cp2.csv")]) == 0      # also through cli.py
+    assert (tmp_path / "cp2.csv").is_file()

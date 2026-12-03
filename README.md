@@ -86,6 +86,41 @@ style promotion, automatic acceptance from model agreement, automatic boundary
 repair, and learned local classifiers are not enabled. Right-side swatches and
 multi-colour composite-symbol inference still need representative test drawings.
 
+### Accuracy against independent references (delivered exports, including the IBM engine)
+
+`reference_accuracy.py` (also `cli.py accuracy …`) measures a **delivered** export (an IBM engine job's `output`
+folder, or a legacy KML/KMZ) against references that come from outside the tool. It never invents a reference.
+With no signed labels or no independent checkpoints it reports "not measured".
+
+```powershell
+# Classification: blind, stratified sample (the labels CSV never shows the tool's category)
+.\.venv\Scripts\python.exe cli.py accuracy class-sample "out\jobs\<id>\output" refs\mitra_labels --total 150
+#   give the reviewer refs\mitra_labels.labels.csv + .INSTRUCTIONS.txt; keep refs\mitra_labels.json private
+.\.venv\Scripts\python.exe cli.py accuracy class-score refs\mitra_labels.json --out refs\mitra_class_report
+#   later engine version, same drawing, same labels:  --predictions "out\jobs\<new id>\output"
+
+# Coordinates: independent survey checkpoints, each tied to a DXF handle
+.\.venv\Scripts\python.exe cli.py accuracy coord-template refs\checkpoints.csv
+.\.venv\Scripts\python.exe cli.py accuracy coord-score "out\jobs\<id>\output" --checkpoints refs\checkpoints.csv --out refs\coord_report
+#   optional: --tolerance-m 1.0 --tolerance-approved-by "<reviewer>"  (not applied without a named approver)
+```
+
+* **Classification:** the sample is stratified by the tool's category, so rare categories are sampled too. The rows
+  are in random order. Estimates are weighted back to the whole export. The report gives accuracy with a
+  conservative 95 % interval, per-category precision (Wilson 95 % interval), estimated recall, abstentions
+  (UNRESOLVED), a confusion table and accuracy by the tool's own confidence. Rows without a label or a
+  `verified_by` are not scored, and `UNSURE` is counted but never treated as truth. Edited identity columns are
+  refused (Excel's number for a hex handle such as 1E5 is recognised). Labels used to write or tune the rule
+  library cannot measure it afterwards.
+* **Coordinates:** each checkpoint is found in the export by its source handle, never by the nearest feature. The
+  match is a point, a given vertex, or the nearest vertex; a nearest vertex is refused when a second vertex is
+  within twice the distance. The report gives the east, north and horizontal error at every point, then RMSE,
+  bias, median and maximum, all, away from and at calibration controls, and the NSSDA 95 % figure from 20
+  points.
+* A checkpoint equal (within 5 cm) to a coordinate **printed on the drawing** is the calibration's own input. It is
+  listed as not independent and left out of every statistic. Coordinates copied from the drawing, the KMZ,
+  imagery, or a lease deed that prints the same values are not checkpoints.
+
 Version 0.22.0 simplifies AI review into one guided window:
 
 1. Click **AI review & export** on the main screen, enter a provider/key and **Ask AI**.
