@@ -256,7 +256,7 @@ class IBMDialog(tk.Toplevel):
                 issues = collect_issues(D, C, None, Builder(D, C))
             path = Path(src).with_name(Path(src).stem + "_DWG_CORRECTIONS.md")
             write_dwg_corrections(D, C, issues, path)
-            return {"issues": issues, "path": str(path), "plates": [(p["plate_no"], p["title"], p["kind"]) for p in D.plates.values()]}
+            return {"issues": issues, "path": str(path), "plates": [pipeline.plate_scope_line(r) for r in pipeline.plate_scope(D)]}
 
         state = {"done": False}
 
@@ -264,8 +264,10 @@ class IBMDialog(tk.Toplevel):
             state["done"] = True
             red = [i for i in res["issues"] if i["flag"] == "🔴"]
             L = [("🔴 " if red else "🟡 " if res["issues"] else "🟢 ") + f'{len(res["issues"])} item(s) to fix, {len(red)} red.',
-                 f'Full list: {res["path"]}', "", "Plates found:"]
-            L += [f"  {pno or '—'}  {t}  [{k}]" for pno, t, k in res["plates"]]
+                 f'Full list: {res["path"]}', "",
+                 "Plates found (kind, map margin around the lease, map region — check before converting; a mapping file "
+                 "can set plates.<title>.kind or map_buffer_m):"]
+            L += [f"  {line}" for line in res["plates"]]
             L += ["", "Top items:"] + [f'  {i["flag"]} {i["what"]} — {i["where"]}: {i["detail"][:140]}' for i in (red + [i for i in res["issues"] if i["flag"] != "🔴"])[:25]]
             self.app.status.set("Pre-flight done: " + res["path"])
             if self._alive():

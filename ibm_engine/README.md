@@ -75,7 +75,11 @@ Before filtering, each modelspace handle gets one disposition (`D.ledger`, writt
 
 Map region = lease + buffer per plate kind (`structural.map_buffer_m`: 12 m, environment
 plans 600 m; mapping `plates.<title>.map_buffer_m` overrides), inside the frame, minus the
-index blocks and the title. Geometry status of a map entity: `ok`, `zero` (verified
+index blocks and the title. The kind comes from the plate title; for environment plans the
+known drafting misspellings ENVIROMENT, ENVIORNMENT and ENVIRNOMENT are read as ENVIRONMENT
+(an explicit list, logged in the auto-decision log; no fuzzy matching), and
+`plates.<title>.kind` in a mapping file sets any other title. Pre-flight lists each plate's
+kind, where it came from, its margin and its map region before anything is exported. Geometry status of a map entity: `ok`, `zero` (verified
 zero-length / empty block / hatch without boundary → drafting defect), `unsupported`
 (tool limitation, listed, not drawn), `error`/`partial` (read failure → 🔴 tool issue).
 Blocks are expanded with composed transforms through the app's `DXFExtractor`; a block is

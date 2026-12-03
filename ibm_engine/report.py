@@ -526,7 +526,8 @@ def build_report(D, C, B, R, out_md):
         by[(disp, why)][t] += n
     L.append(md_table(["Disposition", "Reason", "Entities by type"],
                       [(d, w, ", ".join(f"{t} {n}" for t, n in c.most_common())) for (d, w), c in sorted(by.items(), key=lambda kv: (kv[0][0] != "map", kv[0]))]))
-    bufs = ", ".join("%s: %g m" % (p["plate_no"] or k, p.get("map_buffer_m", 0)) for k, p in D.plates.items())
+    bufs = ", ".join("%s (%s%s): %g m" % (p["plate_no"] or k, p["kind"], "" if p.get("kind_basis", "title") == "title" else
+                                           "; " + p["kind_basis"], p.get("map_buffer_m", 0)) for k, p in D.plates.items())
     L.append("\n'sheet' = inside a plate frame but outside its map region (index, title, sections, notes): not georeferenced, listed per handle in traceability.csv. "
              f"Map region = lease + buffer per plate kind ({bufs}), "
              "minus index blocks and title; an entity whose real geometry crosses into it counts as map content.\n")

@@ -233,6 +233,9 @@ def ibm_command(args, parser):
         path = out / f"{Path(args.input).stem}_DWG_CORRECTIONS.md"
         write_dwg_corrections(D, C, issues, path)
         red = sum(1 for i in issues if i["flag"] == "🔴")
+        print("Plates (kind, map margin around the lease, map region):")
+        for r in pipeline.plate_scope(D):
+            print("  " + pipeline.plate_scope_line(r))
         print(f"{len(issues)} item(s) to fix ({red} 🔴). List: {path.resolve()}")
         return 3 if red else 0
     if args.command == "ibm-draft-mapping":

@@ -584,6 +584,26 @@ def _signature_preview(D, C, hits, png, row):
     plt.close(fig)
 
 
+def plate_scope(D):
+    """What each plate will be exported as, shown before export: plate kind (and how it was decided), map margin
+    around the lease (and where it came from) and the resulting map region. The kind sets the margin, so a wrongly read
+    kind changes which entities are map content; plates.<title>.kind / map_buffer_m in a mapping file override."""
+    rows = []
+    for p in D.plates.values():
+        reg = p.get("region")
+        rows.append({"plate_no": p.get("plate_no") or "", "title": p["title"], "kind": p["kind"],
+                     "kind_basis": p.get("kind_basis", "title"), "margin_m": p.get("map_buffer_m"),
+                     "margin_basis": p.get("map_buffer_basis", ""),
+                     "region_ha": round(reg.area * D.unit_to_m ** 2 / 1e4, 2) if reg is not None and not reg.is_empty else None})
+    return rows
+
+
+def plate_scope_line(r):
+    margin = "map margin not set" if r["margin_m"] is None else f'map margin {r["margin_m"]:g} m ({r["margin_basis"]})'
+    region = f', map region {r["region_ha"]:g} ha' if r["region_ha"] is not None else ""
+    return f'{r["plate_no"] or "—"}  {r["title"]}  [{r["kind"]} — {r["kind_basis"]}; {margin}{region}]'
+
+
 def write_mapping_draft(D, path):
     """What the engine detected, in mapping-file form: edit and pass back with --mapping to override."""
     d = {"_about": "Detected by the engine. Edit only what is wrong and pass this file with --mapping. Delete keys you do not override.",
