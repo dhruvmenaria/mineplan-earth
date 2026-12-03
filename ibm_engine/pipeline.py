@@ -24,7 +24,7 @@ from . import ENGINE_VERSION
 from .checks import area_check, conservation, output_hashes, pillar_check, profile_checks, projection_check, roundtrip, written_output
 from .classify import Classifier
 from .combined import _to_ref, build_combined
-from .features import Builder, placemark_index
+from .features import Builder, placemark_index, walk
 from .kml import KMLWriter, overlay_png, validate_kmz
 from .params import DEFAULT, Params
 from .report import build_report, collect_issues, verdict, write_decisions_json, write_dwg_corrections, write_traceability
@@ -321,6 +321,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
                             f'{p["title"]} (plate {p["plate_no"]})', review_marks(C, pk))
             # the tree holds the plate's whole geometry: keep only its placemark index once the KMZ is written and checked
             R["kmz"][pk] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "placemarks": placemark_index(tree),
+                            "pillars": [pm["name"] for _, pm in walk(tree) if pm.get("kind") == "pillar"],
                             "source_invalid": list(W.source_invalid)}
         except Exception as exc:                      # isolate one plate; reported 🔴 (tool), never silent
             if d.exists():
@@ -442,7 +443,8 @@ def finalize(D, C, B, R, out, params, overlays=True, whole=True):
     them once from every batch's R["drawing_facts"]."""
     R["extra_areas"] = _extra_areas(D, C, B, R)
     index = {pk: k["placemarks"] for pk, k in R["kmz"].items()}
-    R["checks8"] = {"conservation": conservation(D, C, index, failed=set(R.get("plate_failures", {}))),
+    pillars = {pk: k["pillars"] for pk, k in R["kmz"].items() if "pillars" in k}
+    R["checks8"] = {"conservation": conservation(D, C, index, failed=set(R.get("plate_failures", {})), pillars=pillars),
                     "roundtrip": {pk: roundtrip(D, C, k["path"], pk, params) for pk, k in R["kmz"].items()},
                     "projection": projection_check(D), "area": area_check(D), "pillars": pillar_check(D)}
     R["written"] = {pk: written_output(D, k["path"], pk) for pk, k in R["kmz"].items()}

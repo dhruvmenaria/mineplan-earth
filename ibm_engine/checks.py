@@ -33,9 +33,11 @@ NOT_DRAWN = {"PILLARPT": "carried by the pillar placemark", "EXCLUDED": "exclude
              "UNSUPPORTED": "listed as unsupported (tool limitation)", "EXTRACTION_ERROR": "listed as a read error (tool problem)"}
 
 
-def conservation(D, C, index, failed=frozenset()):
+def conservation(D, C, index, failed=frozenset(), pillars=None):
     """Guide 8.3: entities read = map (resolved / excluded / unsupported / unresolved) + sheet + excluded + outside,
-    every handle exactly once; every map entity reaches its plate KMZ or is listed with a reason."""
+    every handle exactly once; every map entity reaches its plate KMZ or is listed with a reason.
+    pillars: plate -> names of the pillar placemarks written in its KMZ. A pillar letter recorded as carried by a
+    pillar placemark that is not written there counts as a lost text."""
     model = [e.dxf.handle for e in D.entities]
     ledger_ok = len(model) == len(set(model)) == len(D.ledger) and set(model) == set(D.ledger)
     out = {"_ledger": {"entities": len(model), "ledger": len(D.ledger), "ok": ledger_ok,
@@ -54,10 +56,16 @@ def conservation(D, C, index, failed=frozenset()):
         dup = [h for h, n in collections.Counter([it["h"] for it in C.items[pk]] + [l["h"] for l in C.labels[pk]]).items() if n > 1]
         unclassified = [h for h, it in items.items() if not it["feat"]]
         lost = [h for h, it in items.items() if it["feat"] not in NOT_DRAWN and h not in in_kmz]
-        lost_txt = [h for h, l in labs.items() if l["feat"] not in ("PILLARTXT", "EXCLUDED") and h not in in_kmz]
+        written = None if pillars is None or pk not in pillars else set(pillars[pk])
+        carried = [h for h, l in labs.items() if l["feat"] == "PILLARTXT" and l.get("carried_by")]
+        not_written = [h for h in carried if written is not None and labs[h]["carried_by"] not in written]
+        lost_txt = [h for h, l in labs.items() if l["feat"] not in ("PILLARTXT", "EXCLUDED") and h not in in_kmz] + not_written
         multi = {h: sorted(v) for h, v in in_kmz.items() if len(v) > 1 and h in items}
         out[pk] = {"entities": len(items), "items": len(items), "texts": len(labs), "missing": missing + extra, "duplicated": dup,
                    "unclassified": unclassified, "lost": lost, "lost_text": lost_txt, "multi_folder": multi,
+                   "pillar_letters": {"carried": len(carried) - len(not_written),
+                                      "no_placemark": [h for h, l in labs.items() if l["feat"] == "PILLARTXT" and l.get("no_placemark")],
+                                      "claimed_not_written": not_written},
                    "not_drawn": dict(collections.Counter(it["feat"] for it in items.values() if it["feat"] in NOT_DRAWN)),
                    "ok": ledger_ok and not (missing or extra or dup or unclassified or lost or lost_txt)}
     return out

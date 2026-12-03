@@ -975,7 +975,7 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
         if left:
             log(f"   batch {batch['id']}: temporary plate-store files still in use, not removed: {left}")
     summary = {
-        "out": str(bdir), "verdict": R["verdict"], "issues": R["issues"], "kmz": {k: {kk: v[kk] for kk in ("path", "stats", "checks", "issues", "source_invalid") if kk in v}
+        "out": str(bdir), "verdict": R["verdict"], "issues": R["issues"], "kmz": {k: {kk: v[kk] for kk in ("path", "stats", "checks", "issues", "source_invalid", "pillars") if kk in v}
                                                                                  for k, v in R["kmz"].items()},
         "combined": ({kk: R["combined"][kk] for kk in ("path", "stats", "checks", "issues")} | {"years": R["combined"]["info"]["years"]}) if R.get("combined") else None,
         "combined_failure": R.get("combined_failure"), "plate_failures": R.get("plate_failures", {}), "shp": R["shp"], "shp_checks": R.get("shp_checks", []),

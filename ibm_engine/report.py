@@ -61,7 +61,8 @@ def traceability_rows(D, C, R):
             f = l["feat"]
             rows.append([base, p["title"], p["plate_no"], l["layer"], l["h"], "TEXT", l["aci"], "", "",
                          (C.fname(pk, f)[0] if f not in NOT_FEATURES else f) + " (label)",
-                         folder_of.get((pk, l["h"]), "LEASE BOUNDARY (pillar placemark)" if f == "PILLARTXT" else ""),
+                         folder_of.get((pk, l["h"]), ("— (no pillar placemark)" if l.get("no_placemark") else
+                                                      "LEASE BOUNDARY (pillar placemark)") if f == "PILLARTXT" else ""),
                          ROMAN.get(l["year"], "") if l.get("year") else "", "", l.get("conf", ""), (l["s"] + " — " + l["note"]).strip(" —")])
     return plate_rows, ledger_rows(D, D.ledger, base)
 

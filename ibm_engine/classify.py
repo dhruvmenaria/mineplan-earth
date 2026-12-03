@@ -905,8 +905,38 @@ class Classifier:
         lab_pats = [(re.compile(lp["re"], re.I), lp) for lp in self.R.get("label_patterns", [])]
         excl_rx = re.compile(self.R["structural"].get("exclude_text_re", r"$^"))
         pillar_texts = set(p.get("pillar_texts", []))
+        # A single letter beside a lease corner is a pillar letter only if it is the letter of that corner, and it is
+        # carried by a pillar placemark only if a placemark of that name is written (features.pillar_pms).
+        vletters = list(p.get("vertex_letters") or [])
+        pillar_names = {n for n, s in getattr(D, "supplied", {}).items() if s.get("utm") is not None}
+        corr = getattr(D, "corr", {}) or {}
+        letter_lim = P.pillar_letter_to_vertex_m * u
+        # a letter that is not its corner's pillar letter is read by the label rules only when its primed partner
+        # (same layer and height, as section-line ends are drawn) is on this plate; otherwise it is kept for review
+        primed = {}
+        for t in texts:
+            if t["s"].endswith("'"):
+                primed.setdefault((t["s"][:-1], t["layer"], round(t["height"] or 0, 3)), t["h"])
         labs = []
         S = self.stores.get(pk)
+
+        def pillar_letter(s, pos):
+            """-> None (not beside a corner), ("carried", note), ("no placemark", note) or ("not a corner letter", note)."""
+            near = sorted((math.dist(pos, v), i) for i, v in enumerate(lv) if math.dist(pos, v) < letter_lim)
+            if not near:
+                return None
+            if any(i < len(vletters) and vletters[i] == s for _, i in near):
+                if s in pillar_names:
+                    return "carried", "pillar letter — carried by the pillar placemark"
+                other = corr.get(s)
+                why = (f'the pillar placemark at this corner is named "{other}" after its printed coordinate'
+                       if other and other != s else "no printed coordinate names this corner")
+                return "no placemark", f'pillar letter of a lease corner — no pillar placemark is named "{s}" ({why})'
+            d, i = near[0]
+            corner = vletters[i] if i < len(vletters) and vletters[i] else None
+            where = f'lease corner {i + 1}, lettered "{corner}"' if corner else f"lease corner {i + 1}"
+            return "not a corner letter", (f'not a pillar letter: {d * D.unit_to_m:.1f} m from {where}, and no pillar '
+                                           f'placemark is named "{s}"')
 
         def near_feat(pos, feats, maxd):
             if S is not None:
@@ -924,12 +954,23 @@ class Classifier:
             lab = {"h": tx["h"], "s": s, "pos": pos, "aci": aci, "rgb": rgb_of(tx["e"], D.doc)[0], "layer": tx["layer"],
                    "feat": None, "year": None, "note": "", "height": tx["height"], "rot": tx["rot"], "conf": "HIGH", "kind": None}
             ring_it = self.ring_labels.get(pk, {}).get(tx["h"])
+            pl = pillar_letter(s, pos) if ring_it is None and tx["h"] not in pillar_texts and name_rx.match(s) else None
+            partner = (primed.get((s, tx["layer"], round(tx["height"] or 0, 3)))
+                       if pl and pl[0] == "not a corner letter" else None)
             if ring_it is not None:
                 lab.update(feat=ring_it["feat"], note=f'label of ring {ring_it["h"]}')
             elif tx["h"] in pillar_texts:
                 lab.update(feat="PILLARTXT", note="pillar geo-coordinate text — used for the pillar placemarks, not drawn as map text")
-            elif name_rx.match(s) and min(math.dist(pos, v) for v in lv) < P.pillar_letter_to_vertex_m * u:
-                lab.update(feat="PILLARTXT", note="pillar letter — carried by the pillar placemark")
+            elif pl and pl[0] == "carried":
+                lab.update(feat="PILLARTXT", note=pl[1], carried_by=s)
+            elif pl and pl[0] == "no placemark":
+                lab.update(feat="PILLARTXT", note=pl[1], no_placemark=True)
+                D.decide(3, pk, f'Text {tx["h"]} "{s}": {pl[1]} — not shown in the export', handle=tx["h"])
+            elif pl and partner is None:
+                # beside a corner but not its letter, and no partner: ambiguous by construction (a pillar letter is what
+                # it resembles), so it is kept for review instead of being given a category by the single-letter patterns
+                lab.update(feat="UNRESOLVED", conf="LOW", note=f"single letter beside a lease corner, {pl[1]}; kept for review")
+                D.decide(12, pk, f'Text {tx["h"]} "{s}" (ACI {aci}): {pl[1]} — kept under layer "{tx["layer"]}" for review', handle=tx["h"])
             elif excl_rx.match(s):
                 lab.update(feat="EXCLUDED", note="grid text — left out (standing rule)")
             elif bm_anchor and re.fullmatch(r"(B\.?|M\.?|B\.?\s*M\.?|\d{3,4}(\.\d+)?)", s.strip()) and aci in (1, 58) \
@@ -990,6 +1031,9 @@ class Classifier:
                 else:
                     lab.update(feat="UNRESOLVED", conf="LOW", note="text not attributable to a feature")
                     D.decide(12, pk, f'Text {tx["h"]} "{s}" (ACI {aci}) not attributable — kept under layer "{tx["layer"]}"', handle=tx["h"])
+            if partner is not None:
+                what = "read as a section-line end" if lab["kind"] == "section_end" else "classified by the label rules"
+                lab["note"] = "; ".join(x for x in (lab["note"], f'{pl[1]}; its partner "{s}\'" ({partner}) is on this plate — {what}') if x)
             labs.append(lab)
         self.labels[pk] = labs
 
