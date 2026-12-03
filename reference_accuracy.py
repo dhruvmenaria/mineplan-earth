@@ -59,7 +59,8 @@ CHECKPOINT_FIELDS = ["point_id", "handle", "vertex", "latitude", "longitude", "e
                      "method", "precision_m", "observed_on", "verified_by", "at_calibration_control",
                      "description", "note"]
 PRINTED_SAME_M = 0.05          # a reference this close to a printed coordinate is that printed coordinate
-NSSDA_MIN_POINTS = 20          # FGDC NSSDA: at least 20 check points
+NSSDA_MIN_POINTS = 20          # FGDC NSSDA: at least 20 check points (here: distinct sites)
+SAME_SITE_M = 0.5              # surveyed positions closer than this are one physical site
 FEW_SAMPLES = 10
 
 
@@ -842,25 +843,27 @@ def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_a
         results.append(row)
 
     usable = [r for r in results if r["status"] == "scored" and not r["independence"].startswith(("NOT", "unverified"))]
-    away = [r for r in usable if r["at_control"] is False]
-    at = [r for r in usable if r["at_control"] is True]
+    sites = _sites(usable)
+    away = [s for s in sites if s["at_control"] is False]
+    at = [s for s in sites if s["at_control"] is True]
     tol = None
     if tolerance_m is not None:
         if not (tolerance_approved_by or "").strip():
             tol = {"applied": False, "reason": "a tolerance is applied only when the reviewer who approved it is named"}
         else:
-            within = [r for r in usable if r["error_m"] <= tolerance_m]
+            within = [s for s in sites if s["error_m"] <= tolerance_m]
             tol = {"applied": True, "tolerance_m": tolerance_m, "approved_by": tolerance_approved_by.strip(),
-                   "points_within": len(within), "points": len(usable),
-                   "every_point_within": bool(usable) and len(within) == len(usable)}
+                   "sites_within": len(within), "sites": len(sites),
+                   "every_site_within": bool(sites) and len(within) == len(sites)}
     return {
-        "status": ("no_independent_checkpoints" if not usable else
-                   f"measured_on_{len(usable)}_independent_points"),
+        "status": ("no_independent_checkpoints" if not sites else
+                   f"measured_on_{len(sites)}_independent_sites"),
+        "observations_scored": len(usable), "sites": sites,
         "checkpoints_csv": str(checkpoints_csv), "checkpoints_encoding": encoding,
         "outputs": file_hashes, "input": _run_manifest(Path(outputs[0])) if Path(outputs[0]).is_dir() else {},
         "rows": len(rows), "rejected_rows": rejected,
         "printed_coordinates_found": len(printed_unique),
-        "statistics_all_independent": _horizontal_stats(usable),
+        "statistics_all_independent": _horizontal_stats(sites),
         "statistics_away_from_controls": _horizontal_stats(away),
         "statistics_at_controls": _horizontal_stats(at),
         "tolerance": tol, "points": results,
@@ -871,20 +874,61 @@ def score_coordinates(outputs, checkpoints_csv, *, tolerance_m=None, tolerance_a
     }
 
 
-def _horizontal_stats(rows):
-    n = len(rows)
+def _sites(observations):
+    """Group scored observations into physical sites: the same delivered position (the same object vertex, under
+    one handle or several), or surveyed positions closer than SAME_SITE_M. A site counts once in every statistic;
+    its error is the mean of its observations' errors. Each observation is marked with its site, and repeats name
+    the first observation of the site."""
+    parent = list(range(len(observations)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i, a in enumerate(observations):
+        for j in range(i):
+            b = observations[j]
+            same_out = (round(a["output_lon"], 9), round(a["output_lat"], 9)) == (round(b["output_lon"], 9), round(b["output_lat"], 9))
+            if same_out or GEOD.inv(a["lon"], a["lat"], b["lon"], b["lat"])[2] < SAME_SITE_M:
+                parent[find(i)] = find(j)
+    groups = collections.OrderedDict()
+    for i, o in enumerate(observations):
+        groups.setdefault(find(i), []).append(o)
+    sites = []
+    for k, members in enumerate(groups.values(), 1):
+        sid = f"site {k}"
+        for n, o in enumerate(members):
+            o["site"] = sid
+            o["repeat_of"] = members[0]["point_id"] if n else None
+        de = sum(o["error_east_m"] for o in members) / len(members)
+        dn = sum(o["error_north_m"] for o in members) / len(members)
+        flags = {o["at_control"] for o in members}
+        spread = max((GEOD.inv(a["lon"], a["lat"], b["lon"], b["lat"])[2] for a in members for b in members), default=0.0)
+        sites.append({"site": sid, "point_id": " + ".join(o["point_id"] for o in members),
+                      "observations": len(members), "handles": sorted({o["handle"] for o in members}),
+                      "error_east_m": de, "error_north_m": dn, "error_m": math.hypot(de, dn),
+                      "survey_spread_m": spread,
+                      "at_control": True if True in flags else False if flags == {False} else None})
+    return sites
+
+
+def _horizontal_stats(sites):
+    n = len(sites)
     if not n:
-        return {"points": 0}
-    e = [r["error_east_m"] for r in rows]
-    nn = [r["error_north_m"] for r in rows]
-    d = [r["error_m"] for r in rows]
+        return {"sites": 0, "observations": 0}
+    e = [r["error_east_m"] for r in sites]
+    nn = [r["error_north_m"] for r in sites]
+    d = [r["error_m"] for r in sites]
     rx, ry = math.sqrt(sum(x * x for x in e) / n), math.sqrt(sum(y * y for y in nn) / n)
-    out = {"points": n, "rmse_m": math.sqrt(sum(x * x for x in d) / n), "rmse_east_m": rx, "rmse_north_m": ry,
+    out = {"sites": n, "observations": sum(s["observations"] for s in sites),
+           "rmse_m": math.sqrt(sum(x * x for x in d) / n), "rmse_east_m": rx, "rmse_north_m": ry,
            "mean_east_m": sum(e) / n, "mean_north_m": sum(nn) / n, "median_m": statistics.median(d),
-           "max_m": max(d), "worst_point": rows[d.index(max(d))]["point_id"]}
+           "max_m": max(d), "worst_site": sites[d.index(max(d))]["point_id"]}
     if n < NSSDA_MIN_POINTS:
         out["nssda_95_m"] = None
-        out["nssda_note"] = f"not computed: NSSDA needs at least {NSSDA_MIN_POINTS} independent points ({n} here)"
+        out["nssda_note"] = (f"not computed: NSSDA needs at least {NSSDA_MIN_POINTS} independent sites ({n} here; "
+                             "repeated observations of one site count once)")
     elif min(rx, ry) / max(rx, ry, 1e-12) < 0.6:
         out["nssda_95_m"] = None
         out["nssda_note"] = "not computed: east and north RMSE differ too much (ratio below 0.6) for the NSSDA formula"
@@ -937,33 +981,40 @@ def coord_markdown(r):
          f"Checkpoint rows: {r['rows']} ({len(r['rejected_rows'])} rejected). Coordinates printed on the drawing found "
          f"in the export: {r['printed_coordinates_found']}.", ""]
     s = r["statistics_all_independent"]
-    if not s["points"]:
+    if not s["sites"]:
         L += ["No independent checkpoint could be scored, so **geographic accuracy is not measured**. Control "
               "residuals and leave-one-out checks on the printed coordinates show agreement with the drawing, not "
               "accuracy on the ground.", ""]
     else:
-        for title, k in (("All independent points", "statistics_all_independent"),
+        L.append(f"{r['observations_scored']} scored observation(s) at {s['sites']} distinct site(s). Observations "
+                 f"of the same delivered position, or surveyed within {SAME_SITE_M} m of each other, are one site; a "
+                 "site counts once, with the mean of its observations' errors.")
+        L.append("")
+        for title, k in (("All independent sites", "statistics_all_independent"),
                          ("Away from calibration controls", "statistics_away_from_controls"),
                          ("At calibration controls", "statistics_at_controls")):
             v = r[k]
-            if not v["points"]:
+            if not v["sites"]:
                 continue
-            L.append(f"* {title}: {v['points']} point(s); RMSE {v['rmse_m']:.3f} m (E {v['rmse_east_m']:.3f}, "
+            L.append(f"* {title}: {v['sites']} site(s), {v['observations']} observation(s); RMSE {v['rmse_m']:.3f} m (E {v['rmse_east_m']:.3f}, "
                      f"N {v['rmse_north_m']:.3f}); bias E {v['mean_east_m']:+.3f} m, N {v['mean_north_m']:+.3f} m; "
-                     f"max {v['max_m']:.3f} m ({v['worst_point']}); NSSDA 95 %: "
+                     f"max {v['max_m']:.3f} m ({v['worst_site']}); NSSDA 95 %: "
                      + (f"{v['nssda_95_m']:.3f} m" if v["nssda_95_m"] is not None else v["nssda_note"]))
         t = r["tolerance"]
         if t:
-            L.append("* Tolerance: " + (f"{t['tolerance_m']} m approved by {t['approved_by']}: {t['points_within']} of "
-                                        f"{t['points']} points within" if t["applied"] else t["reason"]))
+            L.append("* Tolerance: " + (f"{t['tolerance_m']} m approved by {t['approved_by']}: {t['sites_within']} of "
+                                        f"{t['sites']} sites within" if t["applied"] else t["reason"]))
         L.append("")
-    L += ["| Point | Handle | Match | Status | Independence | Error E / N / horizontal (m) |", "|---|---|---|---|---|---|"]
+    L += ["| Point | Handle | Match | Status | Independence | Site | Error E / N / horizontal (m) |",
+          "|---|---|---|---|---|---|---|"]
     for p in r["points"]:
         err = (f"{p['error_east_m']:+.3f} / {p['error_north_m']:+.3f} / {p['error_m']:.3f}"
                if p["error_m"] is not None else "—")
-        L.append(f"| {p['point_id']} | {p['handle']} | {p['match'] or '—'} | {p['status']} | {p['independence']} | {err} |")
+        site = (p.get("site") or "—") + (f" (repeat of {p['repeat_of']})" if p.get("repeat_of") else "")
+        L.append(f"| {p['point_id']} | {p['handle']} | {p['match'] or '—'} | {p['status']} | {p['independence']} | "
+                 f"{site} | {err} |")
     for x in r["rejected_rows"]:
-        L.append(f"| {x['point_id'] or '(row ' + str(x['row']) + ')'} | — | — | rejected: {x['reason']} | — | — |")
+        L.append(f"| {x['point_id'] or '(row ' + str(x['row']) + ')'} | — | — | rejected: {x['reason']} | — | — | — |")
     L += ["", r["scope"], ""]
     return "\n".join(L)
 

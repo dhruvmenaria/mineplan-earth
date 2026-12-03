@@ -395,17 +395,24 @@ def test_checkpoints_are_scored_by_handle_and_printed_values_are_not_independent
     assert abs(p["P8"]["error_m"] - 0.5) < 2e-3
     assert {x["point_id"]: x["reason"][:20] for x in r["rejected_rows"]} == \
         {"P9": "handle '1.00E+05' is", "P1": "point_id 'P1' appear"}
+    # P1 and P8 survey the same bore hole (once as lat/lon, once as UTM): one site, counted once
+    assert p["P1"]["site"] == p["P8"]["site"] and p["P8"]["repeat_of"] == "P1" and p["P1"]["repeat_of"] is None
+    assert len({p[k]["site"] for k in ("P1", "P2", "P3")}) == 3
     s = r["statistics_all_independent"]
-    used = [p[k]["error_m"] for k in ("P1", "P2", "P3", "P8")]
-    assert s["points"] == 4 and abs(s["rmse_m"] - math.sqrt(sum(d * d for d in used) / 4)) < 1e-9
+    bore = math.hypot((p["P1"]["error_east_m"] + p["P8"]["error_east_m"]) / 2,
+                      (p["P1"]["error_north_m"] + p["P8"]["error_north_m"]) / 2)
+    used = [bore, p["P2"]["error_m"], p["P3"]["error_m"]]
+    assert (s["sites"], s["observations"]) == (3, 4)
+    assert abs(s["rmse_m"] - math.sqrt(sum(d * d for d in used) / 3)) < 1e-9
     assert s["nssda_95_m"] is None and "20" in s["nssda_note"]
-    assert r["statistics_away_from_controls"]["points"] == 2 and r["statistics_at_controls"]["points"] == 1
-    assert r["status"] == "measured_on_4_independent_points" and r["printed_coordinates_found"] == 1
+    assert r["statistics_away_from_controls"]["sites"] == 1 and r["statistics_at_controls"]["sites"] == 1
+    assert r["status"] == "measured_on_3_independent_sites" and r["printed_coordinates_found"] == 1
+    assert r["observations_scored"] == 4
     assert r["tolerance"] is None
     t = RA.score_coordinates([out], cp, tolerance_m=0.3)["tolerance"]
     assert t == {"applied": False, "reason": t["reason"]} and "approved" in t["reason"]
     t = RA.score_coordinates([out], cp, tolerance_m=0.3, tolerance_approved_by="QP")["tolerance"]
-    assert (t["points_within"], t["points"], t["every_point_within"]) == (2, 4, False)
+    assert (t["sites_within"], t["sites"], t["every_site_within"]) == (2, 3, False)
     md = RA.coord_markdown(r)
     assert "P5" in md and "NOT independent" in md and "rejected" in md
 
@@ -415,7 +422,8 @@ def test_no_independent_checkpoints_measures_nothing(tmp_path, export):
     cp = _checkpoints(tmp_path / "cp.csv", [
         {"point_id": "C1", "handle": "2B2", "latitude": f"{printed[1]:.8f}", "longitude": f"{printed[0]:.8f}"}])
     r = RA.score_coordinates([out], cp)
-    assert r["status"] == "no_independent_checkpoints" and r["statistics_all_independent"] == {"points": 0}
+    assert r["status"] == "no_independent_checkpoints"
+    assert r["statistics_all_independent"] == {"sites": 0, "observations": 0}
     assert "not measured" in RA.coord_markdown(r)
 
 
@@ -445,8 +453,61 @@ def test_nssda_from_twenty_points(tmp_path):
                      "longitude": f"{ref[0]:.10f}", "at_calibration_control": "no"})
     kmz = _kmz(tmp_path / "o.kmz", pms)
     s = RA.score_coordinates([kmz], _checkpoints(tmp_path / "cp.csv", rows))["statistics_all_independent"]
-    assert s["points"] == 20 and abs(s["nssda_95_m"] - 2.4477 * 0.5 * (0.3 + 0.4)) < 1e-3
+    assert (s["sites"], s["observations"]) == (20, 20) and abs(s["nssda_95_m"] - 2.4477 * 0.5 * (0.3 + 0.4)) < 1e-3
     assert abs(s["mean_east_m"] - 0.3) < 1e-3 and abs(s["mean_north_m"] - 0.4) < 1e-3
+
+
+def test_repeated_observations_of_one_site_are_one_site(tmp_path, export):
+    out, _, _ = export
+    rows = [{"point_id": f"Q{i}", "handle": "1A1", "latitude": f"{LAT0:.10f}", "longitude": f"{LON0:.10f}",
+             "at_calibration_control": "no"} for i in range(20)]           # the same bore hole surveyed 20 times
+    r = RA.score_coordinates([out], _checkpoints(tmp_path / "cp.csv", rows))
+    s = r["statistics_all_independent"]
+    assert r["status"] == "measured_on_1_independent_sites" and r["observations_scored"] == 20
+    assert (s["sites"], s["observations"]) == (1, 20)
+    assert s["nssda_95_m"] is None and "repeated observations" in s["nssda_note"]
+    assert [x["repeat_of"] for x in r["points"]] == [None] + ["Q0"] * 19          # every row kept in the report
+    assert r["sites"][0]["observations"] == 20 and r["sites"][0]["handles"] == ["1A1"]
+    md = RA.coord_markdown(r)
+    assert "20 scored observation(s) at 1 distinct site(s)" in md and "repeat of Q0" in md
+
+
+def test_one_position_under_different_names_and_handles_is_one_site(tmp_path):
+    a = [_move(LON0, LAT0, e, n) for e, n in ((0, 0), (100, 0), (100, 100))]
+    b = [a[0], _move(LON0, LAT0, -100, 0)]                             # another line ending on the same vertex
+    well = _move(LON0, LAT0, 0.8, 0.0)                                 # a well drawn 0.8 m from that corner
+    kmz = _kmz(tmp_path / "o.kmz", [
+        _pm("ROAD", [("Source", "DXF handle 2B2, LWPOLYLINE, layer x")], _poly(a)),
+        _pm("DRAIN", [("Source", "DXF handle 3C3, LWPOLYLINE, layer y")], _poly(b)),
+        _pm("WELL", [("Source", "DXF handle 4D4, INSERT, layer z")], _pt(*well))])
+    ref = _move(LON0, LAT0, 0.1, 0.1)
+    near = _move(*ref, 0.2, 0.0)                                       # surveyed 0.2 m away: the same place
+    far = _move(LON0, LAT0, 100.1, 100.1)
+    cp = _checkpoints(tmp_path / "cp.csv", [
+        {"point_id": "CORNER", "handle": "2B2", "vertex": "1", "latitude": f"{ref[1]:.10f}", "longitude": f"{ref[0]:.10f}"},
+        {"point_id": "DRAIN-END", "handle": "3C3", "vertex": "1", "latitude": f"{ref[1]:.10f}", "longitude": f"{ref[0]:.10f}"},
+        {"point_id": "WELL", "handle": "4D4", "latitude": f"{near[1]:.10f}", "longitude": f"{near[0]:.10f}"},
+        {"point_id": "FAR", "handle": "2B2", "vertex": "3", "latitude": f"{far[1]:.10f}", "longitude": f"{far[0]:.10f}"}])
+    r = RA.score_coordinates([kmz], cp)
+    p = {x["point_id"]: x for x in r["points"]}
+    assert all(x["status"] == "scored" for x in p.values())
+    assert p["CORNER"]["site"] == p["DRAIN-END"]["site"] == p["WELL"]["site"] != p["FAR"]["site"]
+    assert r["status"] == "measured_on_2_independent_sites"
+    site = next(x for x in r["sites"] if x["site"] == p["CORNER"]["site"])
+    assert site["handles"] == ["2B2", "3C3", "4D4"] and abs(site["survey_spread_m"] - 0.2) < 1e-3
+
+
+def test_rows_alone_never_reach_the_nssda_minimum(tmp_path):
+    pms, rows = [], []
+    for i in range(19):
+        ref = _move(LON0, LAT0, 30 * i, 0)
+        pms.append(_pm("P", [("Source", f"DXF handle A{i:02X}, INSERT, layer x")], _pt(*_move(*ref, 0.3, 0.4))))
+        rows.append({"point_id": f"Q{i}", "handle": f"A{i:02X}", "latitude": f"{ref[1]:.10f}",
+                     "longitude": f"{ref[0]:.10f}", "at_calibration_control": "no"})
+    rows.append(dict(rows[0], point_id="Q0-again"))                    # a 20th row that re-observes Q0
+    kmz = _kmz(tmp_path / "o.kmz", pms)
+    s = RA.score_coordinates([kmz], _checkpoints(tmp_path / "cp.csv", rows))["statistics_all_independent"]
+    assert (s["sites"], s["observations"]) == (19, 20) and s["nssda_95_m"] is None
 
 
 def test_document_type_declarations_are_refused(tmp_path):
