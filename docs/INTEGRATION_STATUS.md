@@ -313,6 +313,8 @@ Still open:
 
 ## Update — independent review of the fix branch (3 December 2026)
 
+Commit hashes: before pushing, the commits of this branch were rewritten without a co-author line (files, authors and dates unchanged), so their hashes changed. This document names the pushed hashes. The review, the evidence logs and some evidence file names (for example `independent_probes_rerun_c81d585.log`) name the earlier ones; `inspection/claude_validation_fixes_20261203/commit_map_before_push.txt` maps each earlier hash to its pushed one (`c81d585` → `05d8f3a`, `4ab6e19` → `19c9090`, …).
+
 Review: `inspection/claude_validation_fixes_20261203/INDEPENDENT_REVIEW.md` (tip `05d8f3a`: suite 394 passed / 2 skipped; F1, F2 and the screenshots confirmed; two follow-ups and a scope request). Its probe outputs are kept as reviewed in `independent_probes_as_reviewed/`. Rerunning `independent_review_probes.py` on `05d8f3a` reproduced both follow-ups (`independent_probes_rerun_c81d585.log`). One fix per commit, failing regressions first:
 
 | Review item | Commit | Fix | Verified on |
