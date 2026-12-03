@@ -39,7 +39,8 @@ def _progress_of(line, last, state=None):
             return 1.0
         return last
     for key, p in STEP_PROGRESS:
-        if line.startswith(key):
+        # "Step 1" must not consume "Step 13", "Step 14" or "Step 15".
+        if line.startswith(key) and (len(line) == len(key) or not line[len(key)].isdigit()):
             return max(last, p)
     return last
 
@@ -49,8 +50,10 @@ MODES = [("Auto (batched above 150 MB)", "auto"), ("Batched (bounded memory)", "
 
 class IBMDialog(tk.Toplevel):
     def __init__(self, app):
-        super().__init__(app)
+        # Resolve engine dependencies before creating a native window. A failed
+        # import after Toplevel.__init__ leaves an empty, orphaned dialog.
         from ibm_engine.pipeline import RULES_DIR
+        super().__init__(app)
         self.app = app
         self.title("IBM mining plan — all plates to KMZ + shapefiles (deterministic, no AI)")
         self.transient(app)                      # stays above the (often maximised) main window while a run is going

@@ -711,7 +711,19 @@ class App(tk.Tk):
                 return dlg
         except tk.TclError:
             pass
-        self._ibm_dialog = IBMDialog(self)
+        try:
+            self._ibm_dialog = IBMDialog(self)
+        except ImportError as exc:
+            self.status.set("IBM engine needs setup. Run Setup or Repair.cmd.")
+            self._log(f"IBM engine could not load: {exc}")
+            messagebox.showerror(
+                "IBM engine setup required",
+                f"The IBM engine could not load a required Python package:\n{exc}\n\n"
+                "Close MinePlan Earth and run 'Setup or Repair.cmd' in the app folder, "
+                "then start the app again.",
+                parent=self,
+            )
+            return None
         return self._ibm_dialog
 
     def _create_large_subset(self, source, output, selected):
@@ -1807,6 +1819,7 @@ class App(tk.Tk):
             self.status.set(data[1])
         elif event == "done":
             self._finish()
+            self.progressbar["value"] = 1
             data[0](data[1])
         elif event == "cancelled":
             self._finish()
