@@ -75,7 +75,11 @@ Before filtering, each modelspace handle gets one disposition (`D.ledger`, writt
 
 Map region = lease + buffer per plate kind (`structural.map_buffer_m`: 12 m, environment
 plans 600 m; mapping `plates.<title>.map_buffer_m` overrides), inside the frame, minus the
-index blocks and the title. Geometry status of a map entity: `ok`, `zero` (verified
+index blocks and the title. The kind comes from the plate title; for environment plans the
+known drafting misspellings ENVIROMENT, ENVIORNMENT and ENVIRNOMENT are read as ENVIRONMENT
+(an explicit list, logged in the auto-decision log; no fuzzy matching), and
+`plates.<title>.kind` in a mapping file sets any other title. Pre-flight lists each plate's
+kind, where it came from, its margin and its map region before anything is exported. Geometry status of a map entity: `ok`, `zero` (verified
 zero-length / empty block / hatch without boundary → drafting defect), `unsupported`
 (tool limitation, listed, not drawn), `error`/`partial` (read failure → 🔴 tool issue).
 Blocks are expanded with composed transforms through the app's `DXFExtractor`; a block is
@@ -87,11 +91,25 @@ or its feature is a point feature).
 * **App:** *IBM mining plan (all plates)* button → `1. Pre-flight check` → `2. Convert all plates`
   → read the verdict → *Review new signatures* (preview each one, decide once; scope = this
   drawing by default, or the whole drafting template).
+* **Pre-flight** (app button 1 or `ibm-preflight`) writes `<drawing>_DWG_CORRECTIONS.md` and
+  `PREFLIGHT.json` (mode, status, stage reached, time, process peak memory) into a new folder
+  `<output folder>/preflight/<id>/`. The drawing's own folder is never written to, and earlier checks are kept.
+  The CLI's default output folder is `<drawing>_IBM_KMZ` next to the drawing, as the app suggests. Pre-flight
+  follows the same mode rule and options as conversion (`--mode auto|batched|single`, `--batch-mb`,
+  `--strict-batches`, `--no-tiles`): a large drawing is checked through the batched path in bounded memory,
+  with the export's index, calibration, plates, batches and tiles, and no KMZ is written. Whole-drawing items
+  (layer use, pillar and index blocks, financial years) are counted over every batch and listed once.
+  With strict batches, year plates in different batches are not compared with each other, and the list says so.
+  **Scope:** pre-flight runs the drafting and classification checks only. Checks that need written output —
+  closed outlines invalid in the drawing itself (self-intersections), KMZ read-back / written / round-trip,
+  conservation, projection and area (lease area vs title block), extra lease-boundary objects, year working areas,
+  shapefiles — run only when the drawing is converted. So zero 🔴 items in a pre-flight are not clearance for
+  export; the window, the CLI, the top of the corrections list and `PREFLIGHT.json` (`checks`) say so.
 * **Drag a DXF/DWG onto** `IBM Export (drop DXF here).cmd`.
 * **CLI**
 
 ```powershell
-.\.venv\Scripts\python.exe cli.py ibm-preflight  "C:\Plans\ML242.dxf"              # DWG fixes only
+.\.venv\Scripts\python.exe cli.py ibm-preflight  "C:\Plans\ML242.dxf" --out C:\Out\ML242   # DWG fixes only (no KMZ)
 .\.venv\Scripts\python.exe cli.py ibm-export     "C:\Plans\ML242.dxf" C:\Out\ML242  # everything
 .\.venv\Scripts\python.exe cli.py ibm-export     plan.dwg out --dwg-converter "C:\...\ODAFileConverter.exe"
 .\.venv\Scripts\python.exe cli.py ibm-draft-mapping plan.dxf mapping.json            # editable overrides

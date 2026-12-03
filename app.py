@@ -19,6 +19,7 @@ import coordinate_controls
 import large_dxf
 import review_rules
 import semantic_layers
+from ui_layout import FlowRow, fit_window
 from verify_dialog import VerifyPanel
 from vendor import cad_to_gis as cad
 
@@ -69,8 +70,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"MinePlan Earth {converter.APP_VERSION} | {converter.APP_AUTHOR}")
-        self.geometry("1320x900")
-        self.minsize(1040, 700)
+        # design size at 96 dpi, scaled with the display and kept within the screen (validation F7)
+        self.default_size = fit_window(self, 1320, 900, 1040, 700)
         self.configure(bg=COLORS["canvas"])
         self.events = queue.Queue()
         self.busy = False
@@ -338,32 +339,31 @@ class App(tk.Tk):
         log_tab = ttk.Frame(self.tabs)
         self.tabs.add(log_tab, text="Activity")
         self.log_text = self._text_box(log_tab)
+        # Footer and action bar are packed at the bottom before the panels, so the expanding panels never take their
+        # space; the actions wrap onto a second row when the window is narrow (validation F7).
+        footer = ttk.Frame(self, padding=(18, 7), style="Status.TFrame")
+        footer.pack(side="bottom", fill="x", before=panels)
         bottom = ttk.Frame(self, padding=(18, 11), style="Action.TFrame")
-        bottom.pack(fill="x", padx=16, pady=(0, 0))
-        self.preview_button = ttk.Button(bottom, text="Preview selected layers", command=self._preview)
-        self.preview_button.pack(side="left")
-        self.review_button = ttk.Button(
-            bottom, text="AI review & export", command=self._review_with_ai,
-            state="disabled", style="Soft.TButton")
-        self.review_button.pack(side="left", padx=(8, 0))
-        self.export_button = ttk.Button(bottom, text="Export KML / KMZ", style="Accent.TButton", command=self._export)
-        self.export_button.pack(side="left", padx=8)
-        self.submission_button = ttk.Button(
-            bottom, text="Government submission folder",
-            command=self._export_submission, state="disabled", style="Soft.TButton")
-        self.submission_button.pack(side="left")
-        ttk.Button(bottom, text="Grouped large export", command=self._export_grouped,
-                   style="Soft.TButton").pack(side="left", padx=5)
-        self.ibm_button = ttk.Button(bottom, text="IBM mining plan (all plates)", command=self._ibm_plan,
-                                     style="Soft.TButton")
-        self.ibm_button.pack(side="left", padx=5)
-        self.open_button = ttk.Button(bottom, text="Open last export", command=self._open_export, state="disabled")
-        self.open_button.pack(side="left", padx=8)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=(0, 0), before=panels)
         self.cancel_button = ttk.Button(bottom, text="Cancel", command=self._cancel,
                                         state="disabled", style="Danger.TButton")
-        self.cancel_button.pack(side="right")
-        footer = ttk.Frame(self, padding=(18, 7), style="Status.TFrame")
-        footer.pack(fill="x")
+        self.cancel_button.pack(side="right", anchor="n", padx=(8, 0))
+        self.action_row = actions = FlowRow(bottom, gap=8, style="Action.TFrame")
+        actions.pack(side="left", fill="x", expand=True)
+        self.preview_button = actions.add(ttk.Button(actions, text="Preview selected layers", command=self._preview))
+        self.review_button = actions.add(ttk.Button(
+            actions, text="AI review & export", command=self._review_with_ai,
+            state="disabled", style="Soft.TButton"))
+        self.export_button = actions.add(ttk.Button(actions, text="Export KML / KMZ", style="Accent.TButton",
+                                                    command=self._export))
+        self.submission_button = actions.add(ttk.Button(
+            actions, text="Government submission folder",
+            command=self._export_submission, state="disabled", style="Soft.TButton"))
+        actions.add(ttk.Button(actions, text="Grouped large export", command=self._export_grouped, style="Soft.TButton"))
+        self.ibm_button = actions.add(ttk.Button(actions, text="IBM mining plan (all plates)", command=self._ibm_plan,
+                                                 style="Soft.TButton"))
+        self.open_button = actions.add(ttk.Button(actions, text="Open last export", command=self._open_export,
+                                                  state="disabled"))
         self.progressbar = ttk.Progressbar(footer, mode="determinate", maximum=1, length=150)
         self.progressbar.pack(side="right")
         ttk.Label(footer, text="●", style="Status.TLabel").pack(side="left", padx=(0, 7))
@@ -711,7 +711,19 @@ class App(tk.Tk):
                 return dlg
         except tk.TclError:
             pass
-        self._ibm_dialog = IBMDialog(self)
+        try:
+            self._ibm_dialog = IBMDialog(self)
+        except ImportError as exc:
+            self.status.set("IBM engine needs setup. Run Setup or Repair.cmd.")
+            self._log(f"IBM engine could not load: {exc}")
+            messagebox.showerror(
+                "IBM engine setup required",
+                f"The IBM engine could not load a required Python package:\n{exc}\n\n"
+                "Close MinePlan Earth and run 'Setup or Repair.cmd' in the app folder, "
+                "then start the app again.",
+                parent=self,
+            )
+            return None
         return self._ibm_dialog
 
     def _create_large_subset(self, source, output, selected):
@@ -1807,6 +1819,7 @@ class App(tk.Tk):
             self.status.set(data[1])
         elif event == "done":
             self._finish()
+            self.progressbar["value"] = 1
             data[0](data[1])
         elif event == "cancelled":
             self._finish()

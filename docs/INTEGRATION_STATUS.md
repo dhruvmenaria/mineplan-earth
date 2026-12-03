@@ -1,5 +1,7 @@
 # Integration status on 1 December 2026
 
+> **Superseded opening.** The first paragraphs below describe 1 December 2026. Since then the integration branch was merged into main (`bae9801`) and pushed on 3 December 2026. The validation-report fixes are on branch `fix/validation-20261203` (last section). Read the updates from the bottom up for the current state.
+
 The legacy application code on main has not been replaced or merged with the IBM engine. Its baseline remains 2fa8634. New local handoff documents are present in that folder.
 
 The sibling worktree mineplan-earth-ibm-integration contains the reviewed v5.2 package on integration/ibm-v52-20261201. The branch imports the new engine, its UI/CLI entry points and dependencies, preserves the legacy files, and includes this handoff plus independent review evidence.
@@ -277,3 +279,48 @@ Checked, not changed:
 * the launcher's first-run environment creation (`pip install`) was not exercised;
 * QP review is still required: Year II working on plate 5B, 2,633 flagged items, and coordinate C1, which is printed beside two pillar letters (A and X);
 * the 1.75 GB drawing needs about 2.6 GB of memory (peaks 2.28–2.58 GB between runs); no further memory work was done, as asked.
+
+## Update — fixes for the full validation report of 3 December 2026 (branch `fix/validation-20261203`)
+
+Report: `inspection/full_validation_20261203/MinePlan_Earth_Full_Validation_Report.md` (its failing outputs are kept there as evidence). Record of these fixes, with scripts and outputs: `inspection/claude_validation_fixes_20261203/`. One fix per commit, failing regression first, on top of main `bae9801`; nothing merged or pushed. Survey drawings were only read.
+
+| Finding | Commit | Fix | Verified on |
+|---|---|---|---|
+| F1 environment plate read as "other" | `f95ffef` | explicit misspellings (ENVIROMENT, ENVIORNMENT, ENVIRNOMENT) read as ENVIRONMENT, logged; pre-flight shows each plate's kind, basis, margin and region | Mitra: other / 12 m → environment / 600 m; 246 entities moved from sheet to map, none lost |
+| F2 grouped export differed from the normal export | `b1c9ddb` | `grouped_context.WholeDrawing` takes crops, duplicates, shared features, outer outline and cross-part evidence once over every part before any part is converted | Mitra: 0 differences in a strict comparison (folder path, name, all metadata, exact coordinates, resolved style); government package 7/7 files identical; 19.9 s vs 13.5 s (old grouped) and 11.7 s (normal) |
+| F3 verifier reported grouped packaging as thousands of changes | `6ee41f7` | only the exact CORE/BULK-#### wrapper level (checked against the manifest) is set aside; every finding names its kind | Mitra: old grouped export shows geometry 6, categories 174, presence 1 (the real F2 changes); fixed grouped export = normal export |
+| F4 golden comparison ignored holes | `d168493` | whole geometries (holes, multipart) by boundary Hausdorff distance; hole/part count differences are errors with a named kind | validator's probe: 100 % → 0 % ("missing hole: approved 1, output 0") |
+| F5 pre-flight refused the 1,670 MiB drawing | `b89e17b` | pre-flight uses the conversion's mode rule and options; a batched pre-flight runs the export's index, global analysis, batches, pass A and per-batch classification, then the drafting checks; no KMZ | see below |
+| F8 pre-flight wrote beside the source | `b89e17b` | each check writes `<output root>/preflight/<id>/` (corrections list + `PREFLIGHT.json`); earlier checks kept; cancel/failure records where it stopped | tests with a read-only source, repeated runs and cancellation; app window test |
+| whole-drawing items counted per batch (found while fixing F5) | `2903183` | layer-0 counts, pillar/index blocks and financial-year text come from every batch's facts and are listed once, first in the corrections list, in the batched pre-flight and the batched export; strict batches say that year plates in different batches were not compared | synthetic plan: batched issues = single-pass issues; the 1.75 GB export of run F2 had listed "features are not on named layers" 4 times with batch-local counts (582/707, 166/196, 43/73, 574/604) |
+| F6 review form hidden at 1000×520 / F7 export actions hidden at 1320×900 | `68f1ee7` | `ui_layout.py`: sizes at 96 dpi scaled with the display and kept on screen; footers/forms packed before expanding areas; action rows wrap instead of clipping; the review table scrolls | screenshots `f67_screenshots/` at default and minimum sizes (1920×1080, 100 %); layout tests at default and minimum size |
+
+**1.75 GB drawing, pre-flight, run alone** (`f5_big_preflight.py`; guard 4 GB / 90 min; defaults: auto → batched, tiles on, non-strict; code `b89e17b`):
+
+* completed in **845 s**, peak working set **1,448 MB** (sampled; engine counter 1,456 MB), 6 batches, 2,612 items (no 🔴), source size and modification time unchanged. For comparison the full export (run F2) took 2,112 s with a 2,583 MB peak.
+* the list matches the export's except for output checks a pre-flight never runs (12 🔴 "closed outline is invalid in the drawing itself — written as drawn", derived year areas, shapefile checks). Its corrections file lacked the four whole-drawing items (they were in the item list); `2903183` adds them. **Rerun on `68f1ee7`** (includes `2903183`): completed in 900 s, peak 1,454 MB sampled (engine 1,480 MB), 6 batches, 2,612 items, no 🔴, source unchanged; the corrections file opens with the whole-drawing section — "7556 of 9445 map entities are on layer 0" (listed once), pillars are loose texts, index is loose entities, no financial years on the plates.
+* **cancelled** after 300 s: stopped at 308 s while "batch 1 checks: reading the bulk in tiles"; `batch_work` removed; status `cancelled` in `PREFLIGHT.json`; the completed check's folder kept.
+
+Full suite after these fixes (`68f1ee7`, run alone): **394 passed, 2 skipped** (the ML242 drawing and the golden corpus are not on this machine) in 555 s.
+
+Still open:
+
+* a pre-flight (single-pass or batched) lists drafting and classification items only; output checks (written KMZ, shapefiles, derived areas) exist only after a conversion. Since `3094c29` it says so wherever its result is shown (see below);
+* bulk objects that stay unread after the first grouped reading are flagged for review; cross-part classification evidence carries each record's primary reading only (F2 limits, documented in README);
+* layout checks ran at 100 % scaling on this 1920×1080 display; other scalings are covered by the `fit_window` unit test, not by a screenshot on a scaled display;
+* cancellable reads and progress were not changed in this round: a cancel that arrives during one whole-file read takes effect when that read ends (the cancel above landed during tiled reading and stopped 8 s after the request);
+* coverage is not accuracy: geographic accuracy remains unmeasured, and QP review is still required.
+
+## Update — independent review of the fix branch (3 December 2026)
+
+Review: `inspection/claude_validation_fixes_20261203/INDEPENDENT_REVIEW.md` (tip `05d8f3a`: suite 394 passed / 2 skipped; F1, F2 and the screenshots confirmed; two follow-ups and a scope request). Its probe outputs are kept as reviewed in `independent_probes_as_reviewed/`. Rerunning `independent_review_probes.py` on `05d8f3a` reproduced both follow-ups (`independent_probes_rerun_c81d585.log`). One fix per commit, failing regressions first:
+
+| Review item | Commit | Fix | Verified on |
+|---|---|---|---|
+| F4 follow-up: parts that swap roles (a hole and a separate closed line) scored 100 % though the filled area grew 50 % | `d8f6cce` | parts are compared one for one, by kind; a polygon pairs only if its outer ring, its number of holes and each of its holes are within the tolerance (one-for-one pairing by augmenting paths, so near-duplicate parts cannot block it); a different count per kind is a "parts" error; each error names every difference (missing / added / changed hole, outline, line, point); among equally near output placemarks one that matches part for part is preferred | the review's probe: 100 % → 0 %, "changed hole; line", 30 m; new regressions (hole moved to another part, polygon written as a closed line, polygon and line swapping roles) fail on `05d8f3a`; a real 4,290-placemark export compared with itself: 100 %, 15 s as before (it also exposed a degenerate one-point ring, now handled) |
+| F3 follow-up: a present but unusable `manifest.json` was ignored and the part folders set aside (PASS); string part rows raised `AttributeError` | `eddbe5a` | a manifest beside the file must name this file and list exactly the part folders, in order, with well-formed rows (a skipped part has no file but a reason); otherwise the folders are kept, the packaging report gives the problem and a "packaging" review item carries it. Without a manifest the level is still set aside, described as a heuristic, not confirmed by a manifest | the review's three probes now report "not valid JSON", "for 'something_else.kmz'", "part 1 is a str"; ten bad-manifest regressions; saved real Mitra comparison rerun (`f3_verify_check_after_review.json`): the pre-F2 grouped export still shows geometry 6, categories 174, presence 1, the fixed one matches the normal export, both confirmed by their real manifests |
+| Pre-flight scope not visible: 0 🔴 in the 1.75 GB pre-flight vs 12 invalid outlines in the export | `3094c29` | `PREFLIGHT_CHECKS` lists the checks run and those deferred to export; shown in the result and `PREFLIGHT.json` (`checks`), at the top of the corrections list (both modes), in the CLI and in the IBM window: "zero 🔴 items here are not clearance for export" | tests of the result, record and list in both modes, the CLI and the window |
+
+The 15-minute 1.75 GB pre-flight was not rerun for `3094c29`: it changes only what is written around the same items.
+
+Full suite after these fixes (`3094c29`, run alone): **417 passed, 2 skipped** (the same two: ML242 drawing and golden corpus) in 563 s (`full_suite_after_review_fixes.log`). Still open as listed above: cancellable whole-file reads, geographic accuracy (unmeasured), QP review.

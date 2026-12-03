@@ -1,8 +1,10 @@
 """Read local KML/KMZ and compare horizontal geometry and feature identity."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import json
 import math
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -17,6 +19,11 @@ GX = "http://www.google.com/kml/ext/2.2"
 LIMIT = 64 * 1024 * 1024
 GEOD = Geod(ellps="WGS84")
 STATUSES = ("matched", "changed", "missing", "extra", "review")
+# What kind of difference a finding is, so a report can separate geometry from labels, categories and packaging.
+ASPECTS = ("geometry", "labels", "categories", "identity", "metadata", "presence", "ambiguous", "unreadable",
+           "packaging")
+# A grouped export wraps each converted part of the drawing in one top-level folder of COMPLETE PLAN.kmz.
+GROUPED_PART_FOLDER = re.compile(r"CORE|BULK-\d{4}")
 
 
 @dataclass
@@ -109,7 +116,7 @@ def _geometry(node, ns):
     raise ValueError(f"unsupported or empty geometry {node.tag.rsplit('}', 1)[-1]}")
 
 
-def _features(data, label, cancel):
+def _parse(data, label):
     if len(data) > LIMIT:
         raise ValueError(f"{label} KML exceeds the verifier's 64 MiB limit.")
     try:
@@ -119,21 +126,115 @@ def _features(data, label, cancel):
     ns = f"{{{KML}}}" if root.tag == f"{{{KML}}}kml" else ""
     if root.tag != ns + "kml":
         raise ValueError(f"{label} file has no supported KML root element.")
+    return root, ns
+
+
+def _top_folders(root, ns):
+    """Names of the folders directly inside the document (the first level a viewer shows)."""
+    document = root.find(ns + "Document")
+    holder = document if document is not None else root
+    return [(child.findtext(ns + "name") or "").strip() for child in holder if child.tag == ns + "Folder"]
+
+
+def _manifest_parts(manifest, complete_file):
+    """The part files a grouped export's manifest lists for `complete_file`, in order: (stems, None) or (None, problem).
+
+    grouped_export writes {"complete_file": name, "parts": [{"file": "CORE.kmz", ...}, {"file": null, "skipped":
+    reason, ...}, ...]}; anything else is a problem, described so that it can be acted on."""
+    try:
+        listed = json.loads(manifest.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return None, f"manifest.json could not be read ({exc.__class__.__name__}: {exc})"
+    except ValueError as exc:
+        return None, f"manifest.json is not valid JSON ({exc})"
+    if not isinstance(listed, dict):
+        return None, f"manifest.json holds a {type(listed).__name__}, not a grouped export's manifest object"
+    if "complete_file" not in listed:
+        return None, "manifest.json names no complete_file, so it is not a grouped export's manifest for this file"
+    if listed["complete_file"] != complete_file:
+        return None, f"manifest.json is for {listed['complete_file']!r}, not for {complete_file!r}"
+    rows = listed.get("parts")
+    if not isinstance(rows, list):
+        return None, "manifest.json has no list of parts"
+    stems = []
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            return None, f"manifest.json part {number} is a {type(row).__name__}, not an object with a file name"
+        name = row.get("file")
+        if name is None:
+            if "skipped" not in row:
+                return None, f"manifest.json part {number} has neither a file nor a reason it was skipped"
+            continue
+        if not isinstance(name, str) or not name.lower().endswith(".kmz") or Path(name).name != name:
+            return None, f"manifest.json part {number} has file {name!r}, not a KMZ file name"
+        stems.append(Path(name).stem)
+    if len(set(stems)) != len(stems):
+        return None, "manifest.json lists a part file more than once"
+    return stems, None
+
+
+def grouped_packaging(reference, candidate, candidate_path=None):
+    """The part folders of a grouped export's COMPLETE PLAN, if the candidate is one: (names, report) or (set(), None).
+
+    Only that one wrapper level is packaging. It is considered when every top-level folder of the candidate is a
+    part folder (CORE, BULK-0001, ...) and the reference has none. Then:
+
+    * the export's manifest.json beside the file names this file and lists exactly those parts, in that order:
+      the level is set aside (basis "manifest");
+    * there is no manifest.json beside the file: the level is set aside by its folder names alone, and the report
+      says that this is a heuristic, not confirmed by a manifest (basis "heuristic");
+    * a manifest.json is there but cannot confirm it (unreadable, not a grouped export's manifest, another file,
+      malformed or different parts): the folders are kept and compared as they are, and the report says why
+      (basis "manifest could not confirm", with the problem; compare_kml adds it as a packaging review item).
+    """
+    candidate_root, ns = _parse(candidate, "Candidate")
+    reference_root, reference_ns = _parse(reference, "Reference")
+    folders = _top_folders(candidate_root, ns)
+    parts = [name for name in folders if GROUPED_PART_FOLDER.fullmatch(name)]
+    if not parts or len(parts) != len(folders) or set(parts) & set(_top_folders(reference_root, reference_ns)):
+        return set(), None
+    kind = "grouped export: one folder per converted part of the drawing"
+    manifest = Path(candidate_path).with_name("manifest.json") if candidate_path else None
+    if manifest is None or not manifest.exists():
+        return set(parts), {
+            "kind": kind, "part_folders": parts, "manifest": None, "unwrapped": True, "basis": "heuristic",
+            "note": "No manifest.json beside the file: the part folder level was recognised by its folder names "
+                    "only (heuristic, not confirmed by the export's manifest) and set aside; every placemark inside "
+                    "it is compared."}
+    stems, problem = _manifest_parts(manifest, Path(candidate_path).name)
+    if problem is None and stems != parts:
+        problem = (f"the part folders ({', '.join(parts)}) differ from the parts manifest.json lists "
+                   f"({', '.join(stems) or 'none'})")
+    if problem:
+        return set(), {
+            "kind": kind, "part_folders": parts, "manifest": str(manifest), "unwrapped": False,
+            "basis": "manifest could not confirm", "problem": problem,
+            "note": f"Part folders not set aside: {problem}. They were compared as ordinary folders; check that "
+                    "manifest.json belongs to this export."}
+    return set(parts), {
+        "kind": kind, "part_folders": parts, "manifest": str(manifest), "unwrapped": True, "basis": "manifest",
+        "note": "Confirmed by the export's manifest.json: only the part folder level was set aside; every placemark "
+                "inside it is compared."}
+
+
+def _features(data, label, cancel, unwrap=frozenset()):
+    root, ns = _parse(data, label)
     shapes = {ns + tag for tag in ("Point", "LineString", "Polygon", "MultiGeometry", "LinearRing", "Model")}
     shapes.update({f"{{{GX}}}Track", f"{{{GX}}}MultiTrack"})
     unsupported = {ns + tag for tag in ("GroundOverlay", "ScreenOverlay", "PhotoOverlay", "NetworkLink")}
     unsupported.update({ns + "NetworkLinkControl", f"{{{GX}}}Tour"})
     result = []
-    stack = [(root, ())]
+    stack = [(root, (), False)]
     while stack:
-        node, folder = stack.pop()
+        node, folder, top = stack.pop()
         if cancel:
             cancel.check()
         name = (node.findtext(ns + "name") or "").strip()
         if node.tag in {root.tag, ns + "Document", ns + "Folder"}:
-            if node.tag == ns + "Folder":
+            # Only a part folder directly inside the document is packaging; a nested folder of that name is not.
+            if node.tag == ns + "Folder" and not (top and name in unwrap):
                 folder = folder + (name,)
-            stack.extend((child, folder) for child in reversed(node))
+            stack.extend((child, folder, node.tag in {root.tag, ns + "Document"}) for child in reversed(node))
         elif node.tag in unsupported:
             result.append(Feature(name, folder, {}, reason=f"Unsupported KML content: {node.tag.rsplit('}', 1)[-1]}"))
         elif node.tag == ns + "Placemark":
@@ -196,8 +297,14 @@ def _shape_distance(a, b):
 
 
 def _assess(a, b, tolerance):
+    """(status, detail, distance) for one paired placemark."""
+    return _judge(a, b, tolerance)[:3]
+
+
+def _judge(a, b, tolerance):
+    """(status, detail, distance, aspect) for one paired placemark; aspect is None when it matches."""
     if a.reason or b.reason:
-        return "review", a.reason or b.reason, None
+        return "review", a.reason or b.reason, None, "unreadable"
     distance = _distance(a.geometry, b.geometry)
     overlap = None
     if distance is None or distance > tolerance:
@@ -210,31 +317,44 @@ def _assess(a, b, tolerance):
                 detail += f" Shape/Hausdorff difference is {hausdorff:.3f} m."
                 if overlap is not None:
                     detail += f" Polygon overlap is {overlap:.2f}%."
-            return "changed", detail, hausdorff if hausdorff is not None else distance
+            return "changed", detail, hausdorff if hausdorff is not None else distance, "geometry"
         distance = hausdorff
     if a.name != b.name or a.folder != b.folder:
-        return "changed", f"Expected {' / '.join((*a.folder, a.name))}; found {' / '.join((*b.folder, b.name))}.", distance
+        # The folder path is the plate and category; the name is the label (or the CAD object).
+        aspect = "categories" if a.folder != b.folder else "labels"
+        return "changed", f"Expected {' / '.join((*a.folder, a.name))}; found {' / '.join((*b.folder, b.name))}.", \
+            distance, aspect
     absent = []
+    field_aspect = {"cad_layer": "categories", "original_cad_layer": "categories", "semantic_category": "categories",
+                    "text_value": "labels", "entity_type": "identity", "entity_handle": "identity"}
     for key in ("cad_layer", "entity_type", "entity_handle", "text_value", "original_cad_layer", "semantic_category"):
         if key in a.fields and key not in b.fields:
             absent.append(key)
         elif a.fields.get(key) != b.fields.get(key):
-            return "changed", f"{key}: expected {a.fields.get(key)!r}, found {b.fields.get(key)!r}.", distance
+            return "changed", f"{key}: expected {a.fields.get(key)!r}, found {b.fields.get(key)!r}.", distance, \
+                field_aspect[key]
     if absent:
-        return "review", "Geometry agrees; missing CAD metadata: " + ", ".join(absent), distance
+        return "review", "Geometry agrees; missing CAD metadata: " + ", ".join(absent), distance, "metadata"
     method = "shape/Hausdorff" if _structure(a.geometry) != _structure(b.geometry) else "corresponding vertices"
     detail = f"Horizontal geometry agrees by {method}; name, folder and available CAD identifiers agree."
     if overlap is not None:
         detail += f" Polygon overlap is {overlap:.2f}%."
-    return "matched", detail, distance
+    return "matched", detail, distance, None
 
 
 def compare_kml(expected: bytes, actual: Path, tolerance_m: float, cancel=None):
-    """Pair placemarks once. Geometry equivalence requires corresponding 2D vertices."""
+    """Pair placemarks once. Geometry equivalence requires corresponding 2D vertices.
+
+    A grouped export's part folders (CORE, BULK-0001, ...) are packaging: that one folder level is set aside
+    (see grouped_packaging) and reported under ``packaging``. Every placemark is still compared; each finding
+    says which aspect differs, and ``by_aspect`` counts them.
+    """
     if not math.isfinite(tolerance_m) or tolerance_m < 0:
         raise ValueError("Horizontal tolerance must be a finite, nonnegative number in metres.")
+    candidate = _read(Path(actual))
+    unwrap, packaging = grouped_packaging(expected, candidate, Path(actual))
     left = _features(expected, "Reference", cancel)
-    right = _features(_read(Path(actual)), "Candidate", cancel)
+    right = _features(candidate, "Candidate", cancel, unwrap=unwrap)
     if not left:
         raise ValueError("The reference contains no comparable features.")
     if not right:
@@ -242,14 +362,14 @@ def compare_kml(expected: bytes, actual: Path, tolerance_m: float, cancel=None):
     unused_a, unused_b = set(range(len(left))), set(range(len(right)))
     findings = []
 
-    def record(feature, status, detail, distance=None):
+    def record(feature, status, detail, distance=None, aspect=None):
         findings.append({"status": status, "name": feature.name, "layer": " / ".join(feature.folder),
-                         "handle": feature.handle, "detail": detail, "max_error_m": distance})
+                         "handle": feature.handle, "detail": detail, "max_error_m": distance, "aspect": aspect})
 
     def pair(i, j):
         if cancel:
             cancel.check()
-        record(left[i], *_assess(left[i], right[j], tolerance_m))
+        record(left[i], *_judge(left[i], right[j], tolerance_m))
         unused_a.remove(i)
         unused_b.remove(j)
 
@@ -290,14 +410,22 @@ def compare_kml(expected: bytes, actual: Path, tolerance_m: float, cancel=None):
         for idx in sorted(indices):
             feature = features[idx]
             if idx in ambiguous:
-                record(feature, "review", f"Ambiguous {status} item: overlapping features have no unique pairing.")
+                record(feature, "review", f"Ambiguous {status} item: overlapping features have no unique pairing.",
+                       aspect="ambiguous")
             elif feature.reason:
-                record(feature, "review", feature.reason)
+                record(feature, "review", feature.reason, aspect="unreadable")
             else:
-                record(feature, status, missing_message)
+                record(feature, status, missing_message, aspect="presence")
 
+    if packaging and packaging.get("problem"):
+        # A manifest that is there but cannot confirm the packaging is never silently ignored.
+        findings.append({"status": "review", "name": "manifest.json", "layer": "", "handle": "",
+                         "detail": packaging["problem"], "max_error_m": None, "aspect": "packaging"})
     totals = Counter(row["status"] for row in findings)
     counts = {status: totals[status] for status in STATUSES}
+    aspects = Counter(row["aspect"] for row in findings if row["status"] != "matched")
     status = "FAIL" if any(counts[k] for k in ("changed", "missing", "extra")) else "REVIEW" if counts["review"] else "PASS"
     return {"status": status, "expected_count": len(left), "actual_count": len(right),
-            "tolerance_m": tolerance_m, "counts": counts, "findings": findings}
+            "tolerance_m": tolerance_m, "counts": counts,
+            "by_aspect": {aspect: aspects[aspect] for aspect in ASPECTS},
+            "packaging": packaging, "findings": findings}

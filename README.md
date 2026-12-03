@@ -345,6 +345,27 @@ uses Hausdorff distance; polygon comparisons also report overlap percentage.
 This permits comparison with geometrically equivalent KML from other tools while
 still flagging actual boundary displacement.
 
+Every difference names its kind: geometry, labels, categories/folders, CAD
+identity, missing metadata, missing or extra, ambiguous pairing, unreadable, or
+packaging. The report counts each kind separately. A grouped export's
+`COMPLETE PLAN.kmz` wraps each converted part in one top-level folder (`CORE`,
+`BULK-0001`, …). That one level is considered packaging only when every
+top-level folder is a part folder and the reference has none. Then:
+
+* the export's `manifest.json` beside the file names this file and lists
+  exactly those parts in that order: the level is set aside, confirmed by the
+  manifest;
+* there is no `manifest.json` beside the file: the level is set aside by its
+  folder names alone, and the report says this is a heuristic, not confirmed
+  by a manifest;
+* a `manifest.json` is there but cannot confirm it (unreadable, not valid JSON,
+  for another file, malformed part rows, or different parts): the folders are
+  kept and compared as they are, and the report lists the problem as a
+  packaging review item.
+
+Every placemark inside is still compared, so real changes are reported;
+folders nested deeper are compared as they are.
+
 ## Large DXF Mode
 
 **Grouped large export** processes the core together and then converts known
@@ -357,6 +378,24 @@ for lighter internal review. Choose the government purpose in the grouped-export
 dialog to skip contour/topography bulk before conversion and produce the existing
 self-contained plate package from the shared core. The manifest records those
 bulk records as deliberately excluded.
+
+Before any part is converted, the decisions a normal export takes over the
+whole drawing are taken once, over every part, and applied to each part: an
+Environment plate's crop (its largest closed study outline), the sheet-furniture
+mask, exact duplicates, frame outlines, base-map features shared by every
+plate, and the shared outer outline. Classification gets the evidence that lies
+in other parts: map text, contours beside a level label, explicit pits, the
+lease outline and copies of the same geometry on other plates, each read as its
+own part reads it, plus each plate's full extent. A level label on layer 0 beside
+a contour in a bulk part is therefore a contour label, as in a normal export,
+and the government purpose removes it with the contours. The manifest's
+`whole_drawing_decisions` lists these decisions and the evidence each part
+received. One case is reported for review instead: objects in a bulk part that
+remain unread after their layer, text, block and legend, whose reading could
+depend on another part's later spatial reading. The legend is still read from
+the core. On ML 24/2011 the grouped and normal exports (and government
+packages) now agree placemark for placemark; the extra passes cost about 50% more
+time than the old grouped export on that drawing.
 
 Partitioning preserves POLYLINE/VERTEX/SEQEND and INSERT/ATTRIB groups. Mixed
 layers (including layer 0) remain in the core. A core larger than 64 MB, shared

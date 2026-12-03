@@ -623,7 +623,16 @@ def _aligned_detected_lease_boundaries(plan_detection, selected_ids):
     return result
 
 
-def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=lambda *_: None):
+def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=lambda *_: None,
+            grouped=None):
+    """Convert one DXF to KML/KMZ.
+
+    ``grouped`` is used only by grouped_export when this DXF is one part of a
+    larger drawing: it carries the decisions taken over the whole drawing
+    (``alignment`` scope for plan_sheets.align_records, ``context`` evidence and
+    ``plan_bounds`` for classification, and ``classify``), so the part is
+    converted exactly as it would be inside a normal export.
+    """
     started = time.perf_counter()
     output = Path(output_path).expanduser().resolve()
     if output.suffix.lower() not in {".kml", ".kmz"}:
@@ -660,7 +669,8 @@ def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=l
                 records, plan_detection, options.plan_ids,
                 margin=options.plan_margin, cancel=token,
                 include_plan_boundary=not options.exclude_plan_boundary,
-                include_sheet_frame=not options.exclude_sheet_frame)
+                include_sheet_frame=not options.exclude_sheet_frame,
+                scope=grouped["alignment"] if grouped else None)
         legend_report = json.loads(options.source_legend_json) if options.source_legend_json else None
         if options.semantic_folders:
             progress(0.70, "Reading this drawing's legend folders")
@@ -682,7 +692,9 @@ def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=l
             rules_document = review_rules.load_document(options.input_path)
             if rules_document.get("warning"):
                 log(rules_document["warning"])
-            if not allowed_categories:
+            if not allowed_categories and not grouped:
+                # A grouped part never re-reads a legend: the whole drawing's
+                # legend reading is frozen in the options.
                 try:
                     local_hints, legend_report = semantic_layers.learn_legend_styles_from_document(
                         extractor.doc, options.input_path, plan_detection=plan_detection)
@@ -703,9 +715,11 @@ def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=l
                         "scope": "current_source_dxf_only",
                     }
                     log(legend_report["warning"])
-            if allowed_categories or rules_document.get("rules") or any(
+            classify = grouped["classify"] if grouped else (
+                allowed_categories or rules_document.get("rules") or any(
                     str(record.get("cad_layer") or "0").split(" / ")[-1] == "0"
-                    for record in records):
+                    for record in records))
+            if classify:
                 progress(0.72, "Grouping features by this drawing's AutoCAD legend")
                 records, semantic_summary = semantic_layers.classify_records(
                     records, style_hints=hints,
@@ -713,7 +727,9 @@ def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=l
                     dominant_style_hints=dominant_hints,
                     allowed_categories=allowed_categories,
                     legend_report=legend_report,
-                    manual_rules=options.semantic_manual_rules or rules_document.get("rules", ()))
+                    manual_rules=options.semantic_manual_rules or rules_document.get("rules", ()),
+                    context_records=grouped["context"] if grouped else (),
+                    plan_bounds=grouped["plan_bounds"] if grouped else None)
                 semantic_summary["source_legend"] = legend_report
                 semantic_summary["review_rules_path"] = str(
                     review_rules.rule_path(options.input_path))
@@ -958,8 +974,13 @@ def submission_folder_names(input_path):
 
 
 def convert_submission(options, parent_directory, *, cancel=None,
-                       log=lambda _: None, progress=lambda *_: None):
-    """Create the reviewed eight-file government KMZ package plus separate QA."""
+                       log=lambda _: None, progress=lambda *_: None, whole_drawing=None):
+    """Create the reviewed eight-file government KMZ package plus separate QA.
+
+    ``whole_drawing`` is used only by grouped_export, whose ``options`` name the
+    core part of a larger drawing: called with each file's options, it returns
+    the decisions taken over the whole drawing for that file (see convert()).
+    """
     job_for(options, export=True)
     coordinate_control = _coordinate_control_preflight(options)
     if options.plan_ids is None:
@@ -1056,7 +1077,8 @@ def convert_submission(options, parent_directory, *, cancel=None,
             progress(0.10 + 0.90 * (i + max(0.0, min(1.0, value))) / len(groups), status)
 
         result = convert(group_options, kmz_folder / filename, cancel=token,
-                         log=log, progress=group_progress)
+                         log=log, progress=group_progress,
+                         grouped=whole_drawing(group_options) if whole_drawing else None)
         report_source = Path(result["report_path"])
         report_target = qa_folder / report_source.name
         if report_target.exists():

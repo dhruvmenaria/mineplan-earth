@@ -749,16 +749,30 @@ def learn_style_map(records):
     return result
 
 
+PRIMARY_KEYS = ("semantic_category", "classification_method", "classification_confidence")
+
+
 def classify_records(records, style_hints=None, plan_style_hints=None,
                      dominant_style_hints=None, allowed_categories=None,
-                     manual_rules=None, legend_report=None):
+                     manual_rules=None, legend_report=None, *,
+                     context_records=(), plan_bounds=None, primary_only=False):
     """Group records with file-local evidence and exact human-review rules.
 
     Explicit layers and unambiguous legend styles are preferred. A small set of
     constrained spatial relationships may attach details to already classified
     geometry; anything uncertain remains reviewable rather than being guessed.
+
+    A grouped export classifies one drawing in separate parts. It passes, for
+    each part, the evidence that lies in other parts (``context_records``: map
+    text, contours beside this part's level labels, explicit pits, the lease
+    outline, copies of this part's geometry), each with the reading its own part
+    gave it from its layer, text, block or legend (``_frozen_primary``), and the
+    plates' extents over the whole drawing (``plan_bounds``). Context records
+    are evidence only: they are not returned or counted. ``primary_only`` stops
+    after that first, record-by-record reading.
     """
     copied = [dict(record) for record in records]
+    copied.extend(dict(record, _grouped_context=True) for record in context_records)
     source_observations = (legend_report or {}).get("observations", ())
 
     def polygon_parts(geometry):
@@ -796,8 +810,11 @@ def classify_records(records, style_hints=None, plan_style_hints=None,
     for plan_title, indexes in by_plan.items():
         environment_boundaries = {}
         if "environment" in plan_title.casefold():
+            # Context records keep the reading their own part gave them; the
+            # 500 m / 60 m outlines are chosen among this part's own records.
             closed = [copied[index] for index in indexes
-                      if str(copied[index].get("entity_type") or "").upper()
+                      if not copied[index].get("_grouped_context")
+                      and str(copied[index].get("entity_type") or "").upper()
                       in {"LWPOLYLINE", "POLYLINE", "SPLINE"}
                       and getattr(copied[index].get("geometry"), "geom_type", "")
                       in {"Polygon", "MultiPolygon"}]
@@ -877,12 +894,16 @@ def classify_records(records, style_hints=None, plan_style_hints=None,
             if category is None:
                 category = "UNCLASSIFIED - REVIEW"
                 method, confidence = "unclassified", 0.0
+            if record.get("_grouped_context") and record.get("_frozen_primary"):
+                category, method, confidence = record["_frozen_primary"]
 
             record["original_cad_layer"] = _original_layer(record)
             record["semantic_category"] = category
             record["classification_method"] = method
             record["classification_confidence"] = confidence
             record["cad_layer"] = f"{plan_title} / {category}"
+    if primary_only:
+        return [record for record in copied if not record.get("_grouped_context")], None
 
     # Use spatial propagation only from already explicit, high-confidence
     # geometry.  This captures pit bench/RL details and contour labels without
@@ -938,7 +959,12 @@ def classify_records(records, style_hints=None, plan_style_hints=None,
         plan_geometries = [copied[index].get("geometry") for index in indexes]
         plan_geometries = [geometry for geometry in plan_geometries
                            if geometry is not None and not geometry.is_empty]
-        if plan_geometries:
+        if plan_bounds and plan_title in plan_bounds:
+            # A grouped part: the plate's extent over the whole drawing.
+            plan_bounds_here = plan_bounds[plan_title]
+            plan_diagonal = math.hypot(plan_bounds_here[2] - plan_bounds_here[0],
+                                       plan_bounds_here[3] - plan_bounds_here[1])
+        elif plan_geometries:
             plan_bounds = (
                 min(geometry.bounds[0] for geometry in plan_geometries),
                 min(geometry.bounds[1] for geometry in plan_geometries),
@@ -1111,6 +1137,14 @@ def classify_records(records, style_hints=None, plan_style_hints=None,
                 record["classification_method"] = "repeated_aligned_geometry"
                 record["classification_confidence"] = 0.92
                 record["cad_layer"] = f"{plan_title} / {category}"
+
+    # Evidence from other grouped parts has done its work; from here on every
+    # step is record by record, and only this part's records are returned.
+    if any(record.get("_grouped_context") for record in copied):
+        copied = [record for record in copied if not record.get("_grouped_context")]
+        by_plan = defaultdict(list)
+        for index, record in enumerate(copied):
+            by_plan[str(record.get("plan_title") or "Plan")].append(index)
 
     # Preserve year-colour ownership without claiming that every coloured line
     # is a pit or dump. Explicit classifications above retain their meaning.

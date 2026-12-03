@@ -921,9 +921,9 @@ class _BatchStep(dict):
     """The job's step record seen from inside one batch: every name set here is prefixed with the batch, so a
     cancelled or failed job says which sub-stage stopped (e.g. "batch 1 pass B: reading the bulk in tiles")."""
 
-    def __init__(self, outer, batch_id):
-        super().__init__(name=f"batch {batch_id} pass B")
-        self.outer, self.prefix = outer, f"batch {batch_id} pass B: "
+    def __init__(self, outer, batch_id, label="pass B"):
+        super().__init__(name=f"batch {batch_id} {label}")
+        self.outer, self.prefix = outer, f"batch {batch_id} {label}: "
         self._sync()
 
     def __setitem__(self, k, v):
@@ -972,6 +972,7 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
         "combined": ({kk: R["combined"][kk] for kk in ("path", "stats", "checks", "issues")} | {"years": R["combined"]["info"]["years"]}) if R.get("combined") else None,
         "combined_failure": R.get("combined_failure"), "plate_failures": R.get("plate_failures", {}), "shp": R["shp"], "shp_checks": R.get("shp_checks", []),
         "written": R.get("written", {}), "checks8": R["checks8"], "unassigned_m2": R.get("unassigned_m2"),
+        "drawing_facts": R.get("drawing_facts"),
         "decisions": list(D.decisions), "runtime": R.get("runtime"), "year_colours": dict(D.year_colours),
         "coverage": dict(collections.Counter("UNRESOLVED (kept under its layer)" if it["feat"] == "UNRESOLVED" else "excluded on purpose"
                                              if it["feat"] == "EXCLUDED" else f'resolved ({it["conf"]})' for pk in D.plates for it in C.items[pk])),
@@ -996,6 +997,93 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
     except OSError:
         pass
     return summary
+
+
+def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, log, cancel, facts=None, step=None):
+    """Pre-flight for one batch: the same base drawing, context, tiles and plate stores as pass B, the same
+    classification, then the drafting checks of a single-pass pre-flight (report.collect_issues without outputs).
+    No KMZ, shapefile or overlay is written. -> {"issues", "corrections" (this batch's DWG_CORRECTIONS text), "plates"}"""
+    from .classify import Classifier
+    from .features import Builder
+    from .pipeline import plate_scope
+    from .preflight import drawing_facts
+    from .report import collect_issues, write_dwg_corrections
+    step = _BatchStep(step, batch["id"], "checks")
+    sub = Path(work) / f"batch{batch['id']}.dxf"
+    if facts is not None:
+        facts.update({"subset entities": batch.get("entities"), "subset source MB": batch.get("subset_mb")})
+    step["name"] = "reading the base drawing"
+    D = batch_drawing(sub, rules, mapping, params, log, cancel, glob, plates, batch["plates"], context, ix)
+    D.cut_regions()
+    C = Classifier(D, params)
+    C.store_dir = C._own_dir = str(Path(work) / f"batch{batch['id']}_stores")
+    os.makedirs(C.store_dir, exist_ok=True)
+    md = Path(work) / f"batch{batch['id']}_DWG_CORRECTIONS.md"
+    try:
+        if tiled(params):
+            step["name"] = "reading the bulk in tiles"
+            extract_tiles(ix, work, D, C, batch, params, log, cancel, facts)
+        D.copy_test()
+        D.check_cancel()
+        step["name"] = "classifying"
+        C.run(log)
+        D.check_cancel()
+        step["name"] = "drafting checks"
+        issues = collect_issues(D, C, None, Builder(D, C, params), whole=False)
+        facts = drawing_facts(D)
+        write_dwg_corrections(D, C, issues, md)
+        scope = plate_scope(D)
+    finally:
+        left = C.close()
+        if left:
+            log(f"   batch {batch['id']}: temporary plate-store files still in use, not removed: {left}")
+    text = md.read_text(encoding="utf-8")
+    del D, C
+    gc.collect()
+    for f in (sub, md):
+        try:
+            f.unlink()                                     # our own temporary files
+        except OSError:
+            pass
+    return {"issues": issues, "corrections": text, "plates": scope, "facts": facts}
+
+
+def year_split_issue(batches, year_plates, what):
+    """Strict batches can put year plates in different batches; the year checks across plates (a year's lines
+    redrawn on a later plate) then compare only plates of the same batch. Said, not hidden."""
+    split = [b for b in batches if any(year_plates.get(k) for k in b["plates"])]
+    if len(split) < 2:
+        return []
+    return [{"flag": "🟡", "kind": "review", "what": "Year plates checked in separate batches", "where": ", ".join(f'batch {b["id"]}' for b in split),
+             "detail": "a year's lines are compared only between plates of the same batch (strict batches); "
+                       "lines of a year redrawn differently on a plate in another batch are not found here",
+             "fix": f"Run {what} without strict batches to compare every year plate."}]
+
+
+def preflight_batched(dxf, work, mapping, rules, params, log, step, cancel=None):
+    """Pre-flight of a large drawing in bounded memory: the batched export's streaming index, global analysis,
+    batch plan and pass A (same calibration, plates and context), then pass_checks per batch instead of pass B.
+    Issues found in several batches (whole-drawing items) are listed once. The temporary folder is removed.
+    -> {"issues", "batches", "corrections" [(batch, plates, text)], "plates" (scope rows), "stages", "peak_rss_mb"}"""
+    from .preflight import merge_facts, whole_drawing_issues
+    stages = Stages(log)
+    R = run_batched(dxf, None, mapping, rules, params, log, False, step, cancel=cancel, work=work, until="checks", stages=stages)
+    # whole-drawing items once, from every batch's facts (a batch alone sees only its share of the drawing)
+    whole = whole_drawing_issues(merge_facts(res["facts"] for res in R["checks"]))
+    issues, seen = list(whole), set()
+    for res in R["checks"]:
+        for i in res["issues"]:
+            k = (i["flag"], i["what"], i["where"], i["detail"])
+            if k not in seen:
+                seen.add(k)
+                issues.append(i)
+    if R["parse_failures"]:
+        issues.append({"flag": "🟡", "kind": "review", "what": "Entities whose box could not be measured while streaming", "where": "whole drawing",
+                       "detail": f'{R["parse_failures"]} entities — checked in every batch so none is missed', "fix": "—"})
+    issues += year_split_issue(R["batches"], R["year_plates"], "the pre-flight")
+    return {"issues": issues, "whole": whole, "batches": R["batches"], "plates": [r for res in R["checks"] for r in res["plates"]],
+            "corrections": [(b["id"], b["plates"], res["corrections"]) for b, res in zip(R["batches"], R["checks"])],
+            "stages": stages.rows, "peak_rss_mb": _r(peak_rss_mb())}
 
 
 # ------------------------------------------------------------------ 5. merge
@@ -1066,8 +1154,12 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
     disp_counts = dict(db.execute("SELECT disposition, COUNT(*) FROM (SELECT handle, MIN(disposition) AS disposition FROM ledger GROUP BY handle) "
                                   "GROUP BY disposition").fetchall())
     handles = None
-    # issues and verdict
-    issues, seen = [], set()
+    # issues and verdict; whole-drawing drafting items once, from every batch's facts (a batch sees only its share)
+    from .preflight import merge_facts, whole_drawing_issues
+    from .report import whole_drawing_corrections
+    facts = [s["drawing_facts"] for s in summaries if s.get("drawing_facts")]
+    whole = whole_drawing_issues(merge_facts(facts)) if facts else []
+    issues, seen = list(whole), set()
     for s in summaries:
         for i in s["issues"]:
             k = (i["flag"], i["what"], i["where"], i["detail"])
@@ -1099,6 +1191,7 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
                                if any(len(b["plates"]) == 1 for b in over) else "")
                        + ("For strictly bounded batches set batched_combined = False (combined KMZ and Working/Dump shapefiles are then not produced)."
                           if any(len(b["plates"]) > 1 for b in over) else "")})
+    issues += year_split_issue(batches, {k: p["kind"] == "year" for k, p in plates.items()}, "the export")
     if not params.batched_combined:
         issues.append({"flag": "🟡", "kind": "review", "what": "Combined KMZ and year shapefiles not produced (batched_combined = False)", "where": "job",
                        "detail": "plate KMZs and Lease / Pillar shapefiles are complete", "fix": "Run with batched_combined = True if memory allows."})
@@ -1276,7 +1369,8 @@ def merge(ix, skeleton_D, glob, plates, batches, summaries, out, params, stages,
         p = out / "batches" / f"batch{b['id']}" / "DWG_CORRECTIONS.md"
         if p.exists():
             parts.append(f"\n\n<!-- batch {b['id']}: plates {', '.join(b['plates'])} -->\n\n" + p.read_text(encoding="utf-8"))
-    (out / "DWG_CORRECTIONS.md").write_text("# DWG corrections (batched run — one section per batch)\n" + "".join(parts), encoding="utf-8")
+    (out / "DWG_CORRECTIONS.md").write_text("# DWG corrections (batched run — whole drawing, then one section per batch)\n"
+                                            + whole_drawing_corrections(whole) + "".join(parts), encoding="utf-8")
     hashes = output_hashes(out)
     manifest = {"engine": ENGINE_VERSION, "mode": "batched", "input": os.path.basename(ix.path), "input_sha256": ix.sha256, "verdict": v,
                 "statuses": statuses, "complete": files_complete, "plates_not_converted": {k: v_["reason"] for k, v_ in skipped.items()},
@@ -1319,13 +1413,13 @@ def remove_tree(path, tries=5):
 
 def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=None, provenance=None, work=None, until=None, stages=None):
     """Everything between job creation and publication, for one large drawing.
-    until = "index" | "global" | "plan" | "passA" stops after that stage (probe); None runs to the end.
+    until = "index" | "global" | "plan" | "passA" stops after that stage (probe); "checks" runs the pre-flight checks
+    per batch instead of pass B and merge (preflight_batched; out is not used); None runs to the end.
     The index connection and every temporary file are released on success, failure and cancellation."""
     from .params import describe_large, effective
     params = effective(params, True)
     log(f"   settings: {describe_large(params, True)}")
-    out = Path(out)
-    work = Path(work or (out.parent / "batch_work"))
+    work = Path(work or (Path(out).parent / "batch_work"))
     work.mkdir(parents=True, exist_ok=True)
     stages = stages or Stages(log)
     ix = None
@@ -1376,6 +1470,17 @@ def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=No
         if until == "passA":
             probe["passA"] = {"batches": [{k: b.get(k) for k in ("id", "plates", "source_mb", "subset_mb", "entities")} for b in batches]}
             return {"probe": probe, "stages": stages.rows}
+        if until == "checks":
+            checks = []
+            for b in batches:
+                step["name"] = f"batch {b['id']} checks (classify, drafting checks)"
+                chk()
+                checks.append(stages.run(f"4C batch {b['id']}/{len(batches)}: classify, drafting checks", pass_checks, ix, work, glob,
+                                         plates, b, context, rules, mapping, params, log, chk, stages.facts, step=step))
+            return {"checks": checks, "stages": stages.rows, "parse_failures": ix.parse_failures,
+                    "year_plates": {k: p["kind"] == "year" for k, p in plates.items()},
+                    "batches": [{k: b.get(k) for k in ("id", "plates", "source_mb", "subset_mb", "entities", "over_budget")} for b in batches]}
+        out = Path(out)
         summaries = []
         for b in batches:
             step["name"] = f"batch {b['id']} pass B (classify, build, write, check)"

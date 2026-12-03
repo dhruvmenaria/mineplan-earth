@@ -311,6 +311,7 @@ class Drawing:
         # identity from title, never from numbering
         for p in plates:
             p.update(self._kind_of(p["title"]))
+            p.setdefault("kind_basis", "title")
         # stable order: by frame position (left to right, top to bottom)
         plates.sort(key=lambda p: (round(-p["box"].bounds[3] / 1000), p["box"].bounds[0]))
         seen = collections.Counter()
@@ -320,6 +321,11 @@ class Drawing:
             p["key"] = k if seen[k] == 1 else f"{k}_{seen[k]}"
         self.plates = collections.OrderedDict((p["key"], p) for p in plates)
         self._apply_plate_overrides()
+        for p in self.plates.values():
+            if p["kind_basis"].startswith("title spelling"):
+                self.decide(23, p["key"], f'Plate "{p["title"]}" read as an environment plan ({p["kind_basis"]}): map margin of '
+                                          "the environment preset — check the map region in the pre-flight / QA report", "🟡",
+                            p.get("title_handle", ""))
         if not self.plates:
             raise EngineError("Every plate was skipped by the mapping file.")
         return self.plates
@@ -389,7 +395,12 @@ class Drawing:
             self.unit_to_m, self.units_name = 0.001, "mm (frame size)"
         self.unit_to_m_inv = 1 / self.unit_to_m
 
+    # Drafting misspellings of ENVIRONMENT seen on real plate titles ("ENVIROMENT PLAN" on ML 24/2011). An explicit
+    # list, not fuzzy matching: any other title can be set with plates.<title>.kind in a mapping file.
+    ENVIRONMENT_TITLE_ALIASES = ("ENVIROMENT", "ENVIORNMENT", "ENVIRNOMENT")
+
     def _kind_of(self, title):
+        """Plate kind from its title, with how it was decided ("kind_basis"): the kind picks the map margin."""
         u = title.upper()
         y = None
         m = re.search(r"\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|1ST|2ND|3RD|4TH|5TH)\b", u)
@@ -412,9 +423,12 @@ class Drawing:
             return {"kind": "fa"}
         if "ENVIRON" in u:
             return {"kind": "environment"}
+        alias = next((a for a in self.ENVIRONMENT_TITLE_ALIASES if a in u), None)
+        if alias:
+            return {"kind": "environment", "kind_basis": f'title spelling "{alias}" read as ENVIRONMENT'}
         if "SURFACE" in u:
             return {"kind": "surface"}
-        return {"kind": "other"}
+        return {"kind": "other", "kind_basis": "title names no plan kind (default margin)"}
 
     def _apply_plate_overrides(self):
         ov = self.mapping.get("plates", {})
@@ -425,6 +439,8 @@ class Drawing:
             for k in ("kind", "year", "plate_no"):
                 if k in o:
                     p[k] = o[k]
+            if "kind" in o:
+                p["kind_basis"] = "mapping file"
             if o.get("skip"):
                 p["skip"] = True
         for key in [k for k, p in self.plates.items() if p.get("skip")]:
@@ -468,6 +484,8 @@ class Drawing:
         by_kind = S.get("map_buffer_m", {})
         ov = (self.mapping.get("plates", {}).get(p["title"]) or self.mapping.get("plates", {}).get(p["key"]) or {})
         buf_m = float(ov.get("map_buffer_m") or by_kind.get(p["kind"], by_kind.get("default", self.params.region_buffer_m)))
+        p["map_buffer_basis"] = ("mapping file" if ov.get("map_buffer_m") else
+                                 f'plate kind "{p["kind"]}"' if p["kind"] in by_kind else "default")
         reg = p["lease_poly"].buffer(buf_m * self.unit_to_m_inv)
         if p.get("box") is not None:
             reg = reg.intersection(p["box"])

@@ -289,3 +289,129 @@ def test_ibm_window_is_reused_and_its_options_fit(app):
     d3 = app._ibm_plan()                                  # closed: the next click opens a fresh one
     assert d3 is not d1
     d3.destroy()
+
+
+def test_app_preflight_writes_under_the_output_folder_in_the_chosen_mode(app, plan, tmp_path):
+    """Validation F5/F8: the window's pre-flight uses the same mode options as Convert (batched here) and writes into
+    <output folder>/preflight/<id>/, never beside the drawing; a second check keeps the first report."""
+    src_dir = Path(plan).parent
+    listing = sorted(os.listdir(src_dir))
+    d = _dialog(app, plan, tmp_path / "pf_out")
+    for _ in range(2):
+        d._preflight()
+        _pump(app)
+        _settle(app, 0.5)
+    assert not app._test_errors, app._test_errors
+    runs = sorted((tmp_path / "pf_out" / "preflight").iterdir())
+    assert len(runs) == 2 and all(list(r.glob("plan_DWG_CORRECTIONS.md")) for r in runs)
+    meta = json.loads((runs[-1] / "PREFLIGHT.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "completed" and meta["mode"] == "batched"
+    assert sorted(os.listdir(src_dir)) == listing                    # nothing written beside the drawing
+    shown = d.text.get("1.0", "end")
+    assert "Mode: batched" in shown and str(runs[-1]) in shown
+    assert "not clearance for export" in shown and "Checked only by a conversion" in shown      # review: scope visible
+    assert meta["checks"]["deferred_to_export"]
+    d.destroy()
+
+
+def test_app_preflight_cancel_says_where_it_stopped(app, plan, tmp_path, monkeypatch):
+    from ibm_engine.classify import Classifier
+    real = Classifier.add_prebuilt
+
+    def add_prebuilt(self, *a, **k):
+        real(self, *a, **k)
+        app.token.cancel()
+    monkeypatch.setattr(Classifier, "add_prebuilt", add_prebuilt)
+    d = _dialog(app, plan, tmp_path / "pf_cancel")
+    d._preflight()
+    _pump(app)
+    _settle(app)
+    runs = list((tmp_path / "pf_cancel" / "preflight").iterdir())
+    meta = json.loads((runs[0] / "PREFLIGHT.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "cancelled" and meta["stopped_while"].startswith("batch 1 checks: reading the bulk in tiles")
+    assert not (runs[0] / "batch_work").exists()
+    shown = d.text.get("1.0", "end")
+    assert "Pre-flight check CANCELLED while: " + meta["stopped_while"] in shown and str(runs[0]) in shown
+    d.destroy()
+
+
+# ------------------------------------------------------------------ window layouts (validation F6, F7)
+def _shown(top):
+    """Map top invisibly (alpha 0) so the window manager lays it out; returns a function that restores it."""
+    top.attributes("-alpha", 0.0)
+    top.deiconify()
+    top.update()
+
+    def restore():
+        top.withdraw()
+        top.attributes("-alpha", 1.0)
+    return restore
+
+
+def _clipped(top, widgets):
+    """Widgets that are not mapped or not wholly inside top's client area."""
+    top.update()
+    out = []
+    for w in widgets:
+        x, y = w.winfo_rootx() - top.winfo_rootx(), w.winfo_rooty() - top.winfo_rooty()
+        if not (w.winfo_ismapped() and x >= 0 and y >= 0 and x + w.winfo_width() <= top.winfo_width() + 1
+                and y + w.winfo_height() <= top.winfo_height() + 1):
+            out.append((str(w), w.cget("text") if "text" in w.keys() else "", x, y, w.winfo_width(), w.winfo_height()))
+    return out
+
+
+def _sizes(top):
+    """The size the window opens at (fit_window) and its minimum size."""
+    return top.default_size, tuple(top.wm_minsize())
+
+
+def test_main_window_actions_and_status_are_visible_at_default_and_minimum_size(app):
+    restore = _shown(app)
+    try:
+        default_size, minimum = _sizes(app)
+        actions = [w for w, _ in app.action_row.items] + [app.cancel_button]
+        for w, h in (default_size, minimum):
+            app.geometry(f"{w}x{h}")
+            assert not _clipped(app, actions), ((w, h), _clipped(app, actions))
+        assert len(app.action_row.rows()) >= 2                  # at the minimum width the actions wrap, none is hidden
+        app.geometry(f"{default_size[0]}x{default_size[1]}")
+    finally:
+        restore()
+
+
+def test_ibm_window_actions_are_visible_at_default_and_minimum_size(app):
+    restore_app = _shown(app)                  # the IBM window is transient to the main window: mapped only with it
+    d = app._ibm_plan()
+    try:
+        restore = _shown(d)
+        default_size, minimum = _sizes(d)
+        for w, h in (default_size, minimum):
+            d.geometry(f"{w}x{h}")
+            bad = _clipped(d, [w_ for w_, _ in d.action_row.items])
+            assert not bad, ((w, h), bad)
+        assert len(d.action_row.rows()) >= 2 or minimum[0] >= sum(w_.winfo_reqwidth() for w_, _ in d.action_row.items)
+        restore()
+    finally:
+        d.destroy()
+        restore_app()
+
+
+def test_signature_review_form_is_visible_at_default_and_minimum_size(app, tmp_path):
+    from ibm_dialog import SignatureReview
+    from ibm_engine.pipeline import RULES_DIR
+    rows = [{"count": 30 - i, "type": "LWPOLYLINE", "layer": "0", "aci": i, "lt_class": "CONT", "plates": {"5A": ["1A"]}}
+            for i in range(40)]                                  # more rows than fit: the table scrolls
+    rules = tmp_path / "rules.json"
+    rules.write_text((RULES_DIR / "default_template.json").read_text(encoding="utf-8"), encoding="utf-8")
+    r = SignatureReview(app, rows, str(rules))
+    try:
+        restore = _shown(r)
+        default_size, minimum = _sizes(r)
+        form = [w_ for w_, _ in r.form_row.items] + [r.by, r.save_btn]
+        for w, h in (default_size, minimum):
+            r.geometry(f"{w}x{h}")
+            assert not _clipped(r, form), ((w, h), _clipped(r, form))
+            assert r.tree.winfo_height() > 60                   # the table keeps some rows
+        restore()
+    finally:
+        r.destroy()

@@ -12,6 +12,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from ui_layout import FlowRow, fit_window
+
 STEP_PROGRESS = [("Step 1", 0.03), ("Step 2", 0.08), ("Step 3", 0.10), ("Step 5", 0.12), ("Step 4", 0.15), ("Step 6", 0.18),
                  ("Steps 7", 0.20), ("Steps 10", 0.55), ("Step 11b", 0.70), ("Step 13", 0.78), ("Step 14", 0.85), ("Step 15", 1.0)]
 
@@ -39,7 +41,8 @@ def _progress_of(line, last, state=None):
             return 1.0
         return last
     for key, p in STEP_PROGRESS:
-        if line.startswith(key):
+        # "Step 1" must not consume "Step 13", "Step 14" or "Step 15".
+        if line.startswith(key) and (len(line) == len(key) or not line[len(key)].isdigit()):
             return max(last, p)
     return last
 
@@ -49,13 +52,14 @@ MODES = [("Auto (batched above 150 MB)", "auto"), ("Batched (bounded memory)", "
 
 class IBMDialog(tk.Toplevel):
     def __init__(self, app):
-        super().__init__(app)
+        # Resolve engine dependencies before creating a native window. A failed
+        # import after Toplevel.__init__ leaves an empty, orphaned dialog.
         from ibm_engine.pipeline import RULES_DIR
+        super().__init__(app)
         self.app = app
         self.title("IBM mining plan — all plates to KMZ + shapefiles (deterministic, no AI)")
         self.transient(app)                      # stays above the (often maximised) main window while a run is going
-        self.geometry("860x620")
-        self.minsize(720, 520)
+        self.default_size = fit_window(self, 860, 620, 720, 520)
         src = app.file.get().strip()
         self.input = tk.StringVar(value=src)
         self.output = tk.StringVar(value=self._default_out(src))
@@ -68,9 +72,10 @@ class IBMDialog(tk.Toplevel):
         self.last_out = None
         body = ttk.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Har plate ki alag KMZ, ek combined all-year KMZ, shapefiles, QA report aur DWG corrections list. "
-                             "Pehle pre-flight chalayein; 🔴 aaye to DWG theek karwa kar dobara chalayein.",
-                  wraplength=800).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
+        intro = ttk.Label(body, text="Har plate ki alag KMZ, ek combined all-year KMZ, shapefiles, QA report aur DWG corrections list. "
+                                     "Pehle pre-flight chalayein; 🔴 aaye to DWG theek karwa kar dobara chalayein.", wraplength=800)
+        intro.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
+        body.bind("<Configure>", lambda e: intro.configure(wraplength=max(200, e.width - 40)), add="+")
         rows = [("DXF / DWG", self.input, self._pick_input), ("Output folder", self.output, self._pick_output),
                 ("Mapping (optional)", self.mapping, self._pick_mapping), ("Rule library", self.rules, self._pick_rules)]
         for i, (lab, var, cmd) in enumerate(rows, start=1):
@@ -88,19 +93,15 @@ class IBMDialog(tk.Toplevel):
         ttk.Checkbutton(opts2, text="Low-memory tiled reading (large drawings)", variable=self.tiles).pack(side="left")
         ttk.Checkbutton(opts2, text="Strict batches (no combined KMZ / year shapefiles)", variable=self.strict).pack(side="left", padx=12)
         self.option_rows = (opts, opts2)
-        bar = ttk.Frame(body)
-        bar.grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 8))
-        self.pre_btn = ttk.Button(bar, text="1. Pre-flight check", command=self._preflight)
-        self.pre_btn.pack(side="left")
-        self.run_btn = ttk.Button(bar, text="2. Convert all plates", command=self._convert, style="Accent.TButton")
-        self.run_btn.pack(side="left", padx=8)
-        self.cancel_btn = ttk.Button(bar, text="Cancel run", command=self._cancel, state="disabled")
-        self.cancel_btn.pack(side="left")
-        self.open_btn = ttk.Button(bar, text="Open output folder", command=self._open, state="disabled")
-        self.open_btn.pack(side="left", padx=8)
-        self.sig_btn = ttk.Button(bar, text="Review new signatures", command=self._review, state="disabled")
-        self.sig_btn.pack(side="left")
-        ttk.Button(bar, text="Close", command=self.destroy).pack(side="left", padx=8)
+        # the actions wrap onto a second row in a narrow window instead of being cut off at its edge
+        self.action_row = bar = FlowRow(body, gap=8)
+        bar.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(8, 8))
+        self.pre_btn = bar.add(ttk.Button(bar, text="1. Pre-flight check", command=self._preflight))
+        self.run_btn = bar.add(ttk.Button(bar, text="2. Convert all plates", command=self._convert, style="Accent.TButton"))
+        self.cancel_btn = bar.add(ttk.Button(bar, text="Cancel run", command=self._cancel, state="disabled"))
+        self.open_btn = bar.add(ttk.Button(bar, text="Open output folder", command=self._open, state="disabled"))
+        self.sig_btn = bar.add(ttk.Button(bar, text="Review new signatures", command=self._review, state="disabled"))
+        bar.add(ttk.Button(bar, text="Close", command=self.destroy))
         self.text = tk.Text(body, wrap="word", height=18, font=("Consolas", 9))
         self.text.grid(row=8, column=0, columnspan=3, sticky="nsew")
         sb = ttk.Scrollbar(body, command=self.text.yview)
@@ -197,6 +198,17 @@ class IBMDialog(tk.Toplevel):
         if not state.get("done"):
             on_stop()
 
+    def _preflight_stopped_message(self, out, before):
+        """What a cancelled / failed pre-flight left: its own PREFLIGHT.json says where it stopped."""
+        root = Path(out) / "preflight"
+        new = sorted(d for d in (root.iterdir() if root.is_dir() else []) if d.name not in before)
+        meta = self._read_json(new[-1] / "PREFLIGHT.json") if new else {}
+        if not meta.get("status"):
+            return "Pre-flight check stopped before it started — see the status bar and the Activity tab."
+        word = {"cancelled": "CANCELLED", "failed": "FAILED"}.get(meta["status"], meta["status"])
+        return (f"Pre-flight check {word} while: {meta.get('stopped_while', '?')}.\n\n{meta.get('message') or ''}\n\n"
+                f"Record: {new[-1] / 'PREFLIGHT.json'}. Earlier pre-flight reports in {root} are kept.")
+
     def _stopped_message(self, out, before):
         """What a cancelled / failed run left, from the engine's own records (LATEST_ATTEMPT.json, job.json,
         CURRENT.json): nothing was published and the current result is unchanged."""
@@ -237,41 +249,50 @@ class IBMDialog(tk.Toplevel):
             return
         try:
             src = self._check_input()
+            # results go under the chosen output folder, <out>/preflight/<id>/ (never beside the drawing; earlier checks kept)
+            out = Path(self.output.get().strip() or self._default_out(src))
         except Exception as exc:
             messagebox.showerror("Pre-flight", str(exc), parent=self)
             return
         mapping, rules, dwg = self.mapping.get().strip() or None, self.rules.get().strip(), self.app.dwg.get()
+        prm = self.params()                      # the same mode / tiles / batch options as Convert
+        self.last_out = str(out)
+        self.open_btn.configure(state="normal")
 
         def op(token, log, progress):
             from ibm_engine import pipeline
             from ibm_engine.dwg_input import as_dxf
-            from ibm_engine.features import Builder
-            from ibm_engine.report import collect_issues, write_dwg_corrections
             lg = self._engine_log(token, log, progress)
             with as_dxf(src, dwg, lg, token) as dxf:
-                D, C = pipeline.analyse(dxf, pipeline.load_mapping(mapping), rules, log=lg)
-                issues = collect_issues(D, C, None, Builder(D, C))
-            path = Path(src).with_name(Path(src).stem + "_DWG_CORRECTIONS.md")
-            write_dwg_corrections(D, C, issues, path)
-            return {"issues": issues, "path": str(path), "plates": [(p["plate_no"], p["title"], p["kind"]) for p in D.plates.values()]}
+                res = pipeline.preflight(dxf, out, mapping=pipeline.load_mapping(mapping), rules=rules, params=prm, log=lg,
+                                         cancel=token.check if token is not None else None, source=src)
+            return res | {"plates": [pipeline.plate_scope_line(r) for r in res["plates"]]}
 
         state = {"done": False}
 
         def done(res):
             state["done"] = True
             red = [i for i in res["issues"] if i["flag"] == "🔴"]
+            from ibm_engine.pipeline import preflight_scope_lines
             L = [("🔴 " if red else "🟡 " if res["issues"] else "🟢 ") + f'{len(res["issues"])} item(s) to fix, {len(red)} red.',
-                 f'Full list: {res["path"]}', "", "Plates found:"]
-            L += [f"  {pno or '—'}  {t}  [{k}]" for pno, t, k in res["plates"]]
+                 *preflight_scope_lines(len(red)),
+                 f'Full list: {res["path"]}',
+                 f'Mode: {res["mode"]}' + (f' ({len(res["batches"])} batches)' if res.get("batches") else "")
+                 + f'; {res["seconds"]} s; process peak memory '
+                 + (f'{res["peak_rss_mb"]:.0f} MB' if res.get("peak_rss_mb") is not None else "not measured"), "",
+                 "Plates found (kind, map margin around the lease, map region — check before converting; a mapping file "
+                 "can set plates.<title>.kind or map_buffer_m):"]
+            L += [f"  {line}" for line in res["plates"]]
             L += ["", "Top items:"] + [f'  {i["flag"]} {i["what"]} — {i["where"]}: {i["detail"][:140]}' for i in (red + [i for i in res["issues"] if i["flag"] != "🔴"])[:25]]
             self.app.status.set("Pre-flight done: " + res["path"])
             if self._alive():
                 self._show("\n".join(L))
-        self._show(f"Pre-flight check of {Path(src).name}… (Cancel run stops it.)")
+        before = {d.name for d in (out / "preflight").iterdir()} if (out / "preflight").is_dir() else set()
+        self._show(f"Pre-flight check of {Path(src).name} ({prm.batched_mode} mode)… Results go to {out / 'preflight'}. "
+                   "(Cancel run stops it.)")
         self.app._run(op, done)
         self.cancel_btn.configure(state="normal")
-        self.after(250, lambda: self._watch(state, lambda: self._show(
-            "Pre-flight check stopped (cancelled or failed) — see the status bar and the Activity tab.")))
+        self.after(250, lambda: self._watch(state, lambda: self._show(self._preflight_stopped_message(out, before))))
 
     def _convert(self):
         if self.app.busy:
@@ -387,38 +408,60 @@ class SignatureReview(tk.Toplevel):
         self.rows = rows
         self.out_dir = Path(out_dir) if out_dir else None
         self.title("Review new signatures — decide once, saved as a rule")
-        self.geometry("1000x520")
+        self.default_size = fit_window(self, 1000, 560, 720, 420)
         keys = [""] + sorted(self.rules["features"])
         top = ttk.Frame(self, padding=10)
         top.pack(fill="both", expand=True)
-        ttk.Label(top, text="Har row ek aisa signature hai jo index ya rules se pehchana nahi gaya. Pehle 'Preview' se dekhein ki kaun si entities hain "
-                            "(red). Feature chunein (pakka na ho to khaali chhodein), scope chunein, apna naam likhein, Save karein.",
-                  wraplength=960).pack(anchor="w")
+        intro = ttk.Label(top, text="Har row ek aisa signature hai jo index ya rules se pehchana nahi gaya. Pehle 'Preview' se dekhein ki kaun "
+                                    "si entities hain (red). Feature chunein (pakka na ho to khaali chhodein), scope chunein, apna naam "
+                                    "likhein, Save karein.", wraplength=960)
+        intro.pack(side="top", anchor="w")
+        top.bind("<Configure>", lambda e: intro.configure(wraplength=max(200, e.width - 24)), add="+")
+        # The form is packed at the bottom before the table, so the table gives up space first and Preview, Feature,
+        # Scope, Decided by and Save stay visible at the default size (validation F6); the table scrolls instead.
+        form = ttk.Frame(top)
+        form.pack(side="bottom", fill="x", pady=(6, 0))
+        self.form_row = row1 = FlowRow(form, gap=6)
+        row1.pack(side="top", fill="x")
+        row1.add(ttk.Button(row1, text="Preview", command=self._preview))
+        pair = ttk.Frame(row1)
+        ttk.Label(pair, text="Feature:").pack(side="left")
+        self.feat = ttk.Combobox(pair, values=keys, state="readonly", width=16)
+        self.feat.pack(side="left", padx=4)
+        row1.add(pair, gap_before=12)
+        pair = ttk.Frame(row1)
+        ttk.Label(pair, text="Scope:").pack(side="left")
+        self.scope = ttk.Combobox(pair, values=["drawing", "template"], state="readonly", width=9)
+        self.scope.set("drawing")
+        self.scope.pack(side="left", padx=4)
+        row1.add(pair, gap_before=12)
+        row1.add(ttk.Button(row1, text="Set for selected", command=self._set))
+        row2 = ttk.Frame(form)
+        row2.pack(side="top", fill="x", pady=(6, 0))
+        self.save_btn = ttk.Button(row2, text="Save to rule library", command=self._save, style="Accent.TButton")
+        self.save_btn.pack(side="right")
+        ttk.Label(row2, text="Decided by:").pack(side="left")
+        self.by = ttk.Entry(row2, width=18)
+        self.by.pack(side="left", padx=4)
+        table = ttk.Frame(top)
+        table.pack(side="top", fill="both", expand=True, pady=(6, 0))
         cols = ("count", "type", "layer", "aci", "linetype", "pattern/block", "plates", "feature", "scope")
-        self.tree = ttk.Treeview(top, columns=cols, show="headings", height=14)
+        self.tree = ttk.Treeview(table, columns=cols, show="headings", height=6)
         for c in cols:
             self.tree.heading(c, text=c)
-            self.tree.column(c, width={"layer": 120, "feature": 130, "plates": 160}.get(c, 80))
+            self.tree.column(c, width={"layer": 120, "feature": 130, "plates": 160}.get(c, 80), minwidth=50)
         for i, r in enumerate(rows):
             self.tree.insert("", "end", iid=str(i), values=(r["count"], r["type"], r["layer"], r["aci"], r["lt_class"],
                                                            r.get("pattern") or r.get("block") or "", ", ".join(r.get("plates", {})),
                                                            r.get("feature", ""), r.get("scope", "drawing")))
-        self.tree.pack(fill="both", expand=True, pady=6)
-        form = ttk.Frame(top)
-        form.pack(fill="x")
-        ttk.Button(form, text="Preview", command=self._preview).pack(side="left")
-        ttk.Label(form, text="  Feature:").pack(side="left")
-        self.feat = ttk.Combobox(form, values=keys, state="readonly", width=16)
-        self.feat.pack(side="left", padx=4)
-        ttk.Label(form, text="Scope:").pack(side="left")
-        self.scope = ttk.Combobox(form, values=["drawing", "template"], state="readonly", width=9)
-        self.scope.set("drawing")
-        self.scope.pack(side="left", padx=4)
-        ttk.Button(form, text="Set for selected", command=self._set).pack(side="left")
-        ttk.Label(form, text="   Decided by:").pack(side="left")
-        self.by = ttk.Entry(form, width=18)
-        self.by.pack(side="left", padx=4)
-        ttk.Button(form, text="Save to rule library", command=self._save, style="Accent.TButton").pack(side="right")
+        ys = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        xs = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
 
     def _preview(self):
         sel = self.tree.selection()
