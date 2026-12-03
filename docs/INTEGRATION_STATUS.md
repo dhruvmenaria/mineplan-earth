@@ -388,7 +388,7 @@ It reads a **delivered** export: an engine job's `output` folder (`traceability.
 
 **Run on what exists: nothing could be measured.**
 
-* No signed classification labels exist: the 30-object legacy Mitra sample (`full_validation_20261203/legacy/reference_sample.labels.csv`) is still blank. Blind engine samples are now ready to label in `inspection/reference_accuracy_20261203/`: Mitra 274 objects, `updated.dxf` 277, BHAREWA 305 (150 requested; at least 3 for each of the 67–70 categories). Each has a labels CSV and instructions for the reviewer, and a private manifest. Scored now, each reports `awaiting_independent_reference_labels`.
+* No signed classification labels exist: the 30-object legacy Mitra sample (`full_validation_20261203/legacy/reference_sample.labels.csv`) is still blank. Blind engine samples are now ready to label in `inspection/reference_accuracy_20261203/`: Mitra 274 objects, `updated.dxf` 277, BHAREWA 305 (150 requested; at least 3 for each of the 67–70 categories). Each has a labels CSV and instructions for the reviewer, and a private manifest. Scored now, each reports `awaiting_independent_reference_labels`. **Superseded** (see the next section): these samples also hold objects the export left out; do not label them.
 * No independent coordinate checkpoints exist. The engine's control fit and leave-one-out checks use the coordinates printed on the drawing (Mitra: RMS 0.083 m, worst check point 0.185 m). They show the drawing agrees with itself, not that it is right on the ground. `coord-score` on the three exports reports `no_independent_checkpoints`; it found the printed coordinates (Mitra 9, updated 4, BHAREWA 21; BHAREWA's 1.75 GB export read in 12 s). Guard check: Mitra's nine printed values, given as if they were checkpoints, were all refused as not independent. Their distances to the delivered lease vertices (0.031–0.154 m) equal the QA report's control residuals (0.031–0.153 m), so the reader finds the right vertices.
 * `Desktop/17-11/FINAL KMZ/*.kmz` are **not** an independent reference. Their descriptions are an earlier version of this engine's ("Resolved by cascade step", "Legend match confidence", source handles). Their SURFACE PLAN lease is POLYLINE handle 711DD, plate 3, 4.0020 ha: the lease of `updated.dxf` in the current export. They can show a regression against an earlier output, not accuracy.
 
@@ -399,3 +399,37 @@ Needed to measure accuracy:
 3. a tolerance approved by the reviewer, if a pass/fail statement is wanted.
 
 Full suite with these changes (run alone): **440 passed, 2 skipped** (the same two: ML242 drawing and golden corpus) in 571 s (`inspection/reference_accuracy_20261203/full_suite.log`). Still open: geographic and classification accuracy (unmeasured until the references above exist), QP review.
+
+## Update — review of the cancellable reads and reference accuracy (3 December 2026)
+
+An independent review of branch tip `32ed4ff` (`inspection/reference_accuracy_20261203/INDEPENDENT_REVIEW.md`) found five measurement faults (A1–A5) and asked for the cancellation claims to be scoped. Each fix has its own commit on the same branch, with tests that fail on the commit before it: `a36da5b` (A1), `19c6174` (A2), `72c9716` (A3), `3e9862f` (A4), `40306dd` (A5) and `f2a517f` (reads). Not merged or pushed. Evidence: `inspection/reference_accuracy_fixes_20261203/`. The reviewer's probe script was rerun before and after the fixes (`before_fixes_probes.log`, `after_fixes_probes.log`).
+
+| Finding | Before (review probe) | After |
+|---|---|---|
+| A1: the classification frame included rows the export left out | Mitra frame 4,789 rows, 1,283 of them SHEET | frame = objects found in the delivered KMZs (Mitra 3,474); left-out objects are a separate population (`--population not-exported`) |
+| A2: weighted precision with an unweighted interval | 99.0 % with interval 1.6–37.7 % | interval for the stratified design, withheld (with the reason) when one sample stands for many objects; 400-trial coverage test |
+| A3: repeated observations counted as independent checkpoints | 20 rows of one point: `measured_on_20_independent_points`, NSSDA 2.448 m | `measured_on_1_independent_sites`, NSSDA not computed; all 20 rows kept with their site |
+| A4: non-finite coordinates accepted | easting `nan`: scored, RMSE NaN, non-standard JSON | row refused ("not finite"), `no_independent_checkpoints`; reports are standard JSON |
+| A5: partial labels reported as whole-export accuracy | 90 of 100 labelled: 100 % | "not measured"; bounds 90–100 %, and 100 % on answered objects, marked as conditional |
+
+* **A1.** A row counts as delivered only if its handle is in a delivered placemark. A pillar letter counts as delivered if its pillar placemark exists. The partition is in the sample manifest. Left out on purpose: Mitra 1,314 rows (SHEET 1,283, EXCLUDED 28, OUTSIDE 3); `updated.dxf` 1,742 of 4,085 (SHEET 1,704, NO_EXTENT 19, EXCLUDED 11, OUTSIDE 8); BHAREWA 40,141 of 53,319 (OUTSIDE 31,026, SHEET 9,090, EXCLUDED 15, NO_EXTENT 10). The superseded samples held 46 of 274, 72 of 277 and 119 of 305 objects that were never delivered. **Engine finding, not changed here:** Mitra's traceability records the pillar letter "X" (TEXT 108FE, plate "PROPOSED FIFTH YEAR WORKING PLAN & SECTION") as carried by a pillar placemark, but that plate's pillar placemarks are A–I. The row is reported as `recorded_exported_not_found` and left out of the sample.
+* **A2.** Per-category precision and recall, accuracy by confidence, precision among assigned objects and abstention use a linearised (Taylor) stratified variance with finite-population correction, then a Wilson interval at the effective sample size.
+* **A3.** Observations of the same delivered vertex (under one handle or several), or surveyed within 0.5 m of each other, are one site. A site counts once in every statistic, with the mean of its errors. The NSSDA minimum (20) and the tolerance count sites.
+* **A4.** Rejected: eastings and northings that are not finite numbers, latitudes and longitudes that are not finite or out of range, and a negative or non-finite `precision_m`. A tolerance must be positive and finite. An output geometry with a non-finite coordinate is refused whole for its handle, so that no vertex is renumbered. A report with a non-finite value is refused before any file is written.
+* **A5.** Accuracy for the whole export is given only when every sampled object of every category has a signed, decided label. UNSURE, blank and unsigned rows are listed and counted per category. An object the tool left UNRESOLVED is never right, whatever its label. A sample must now take at least one object of every category.
+* **Reads.** Not a time limit. One entity is always built whole, so a very large one delays the next check. A cancel during ezdxf's final set-up (about 8 % of a read) is raised when the set-up ends. The delays measured above hold for those drawings only. The per-entity hook needs ezdxf's loader internals. It is installed only if they match (`dxf_read.ENTITY_CHECKS`, true for the pinned 1.4 series); otherwise a warning is given and only the chunk checks remain. New tests cover a cancel during the final set-up, a 50,000-vertex polyline built whole before the cancel is noticed, and a read held and cancelled in one thread while reads in another thread run unchanged. `ibm_engine/LARGE_FILES.md` says the same.
+* Tests at `32ed4ff` and now: `test_reference_accuracy.py` 14 → 30, `test_cancellable_reads.py` 9 → 13.
+
+New blind samples, delivered objects only, same settings (150 requested, at least 3 per category, seed 17), in `inspection/reference_accuracy_fixes_20261203/samples_v2/`:
+
+| Drawing | Delivered objects | Categories | Sample |
+|---|---|---|---|
+| mitra mine.dxf | 3,474 | 67 | 263 |
+| updated.dxf | 2,343 | 66 | 250 |
+| BHAREWA, BIHARAKALA, TIKARKALA FINAL.dxf | 13,178 | 63 | 279 |
+
+Give the reviewer `*_exported_labels_v2.labels.csv` and `.INSTRUCTIONS.txt` and keep the `.json` private. Scored now, each reports `awaiting_independent_reference_labels` with no accuracy figure. The original samples stay in `inspection/reference_accuracy_20261203/` as historical, marked superseded.
+
+**Still unmeasured.** No signed reference labels and no field checkpoints exist, so the export's classification and geographic accuracy remain unmeasured. Blank or insufficient references give no whole-export figure (tests: unlabelled sample, partial labels, UNSURE rows, no independent checkpoints, repeated sites).
+
+Full suite at `f2a517f` (run alone): **460 passed, 2 skipped** in 603 s (`inspection/reference_accuracy_fixes_20261203/full_suite_after_fixes.log`; 440 at `32ed4ff`, plus the 20 new tests). Still open: geographic and classification accuracy (unmeasured until the references exist), the engine's pillar "X" traceability record (A1 above), QP review.

@@ -105,18 +105,27 @@ With no signed labels or no independent checkpoints it reports "not measured".
 #   optional: --tolerance-m 1.0 --tolerance-approved-by "<reviewer>"  (not applied without a named approver)
 ```
 
-* **Classification:** the sample is stratified by the tool's category, so rare categories are sampled too. The rows
-  are in random order. Estimates are weighted back to the whole export. The report gives accuracy with a
-  conservative 95 % interval, per-category precision (Wilson 95 % interval), estimated recall, abstentions
-  (UNRESOLVED), a confusion table and accuracy by the tool's own confidence. Rows without a label or a
-  `verified_by` are not scored, and `UNSURE` is counted but never treated as truth. Edited identity columns are
-  refused (Excel's number for a hex handle such as 1E5 is recognised). Labels used to write or tune the rule
-  library cannot measure it afterwards.
+* **Classification:** the sample is drawn from the objects the export **delivered** (found in its KMZs). Objects
+  left out on purpose (SHEET, OUTSIDE, EXCLUDED, NO_EXTENT) are a separate population
+  (`--population not-exported`), never mixed in. The sample is stratified by the tool's category, with at least
+  one object of every category (`--min-per-category`, default 3), so rare categories are sampled too. The rows
+  are in random order. Estimates are weighted back to the whole export, and per-category precision, recall and
+  accuracy by confidence use intervals for the stratified design (withheld when one sample stands for many
+  objects).
+* **Whole-export accuracy is stated only when every sampled object has a signed, decided label.** With blank,
+  unsigned or `UNSURE` rows it is "not measured". The report then gives bounds (each unanswered object counted
+  wrong, then right where it could be) and the accuracy on answered objects, marked as conditional, with the
+  share of the export its categories hold. The report also gives abstentions (UNRESOLVED), a confusion table and
+  accuracy by the tool's own confidence. Edited identity columns are refused (Excel's number for a hex handle
+  such as 1E5 is recognised). Labels used to write or tune the rule library cannot measure it afterwards.
 * **Coordinates:** each checkpoint is found in the export by its source handle, never by the nearest feature. The
   match is a point, a given vertex, or the nearest vertex; a nearest vertex is refused when a second vertex is
-  within twice the distance. The report gives the east, north and horizontal error at every point, then RMSE,
-  bias, median and maximum, all, away from and at calibration controls, and the NSSDA 95 % figure from 20
-  points.
+  within twice the distance. Rows with non-finite or out-of-range positions, a negative precision or a geometry
+  with non-finite coordinates are refused with the reason. Repeated observations of one place count as one
+  **site**: the same delivered vertex (under one handle or several), or survey positions within 0.5 m of each
+  other. Every row stays in the report with its site. The report gives the east, north and horizontal error of
+  every observation, then RMSE, bias, median and maximum over sites (all sites, away from and at calibration
+  controls), and the NSSDA 95 % figure from 20 distinct sites. Reports are standard JSON (no NaN).
 * A checkpoint equal (within 5 cm) to a coordinate **printed on the drawing** is the calibration's own input. It is
   listed as not independent and left out of every statistic. Coordinates copied from the drawing, the KMZ,
   imagery, or a lease deed that prints the same values are not checkpoints.
