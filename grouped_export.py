@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import converter
+import grouped_context
 import large_dxf as raw
 import semantic_layers
 import review_rules
@@ -130,27 +131,67 @@ def export(options, directory, *, government=False, cancel=None, log=lambda _: N
                                                 for r in legend.get("dominant_style_rules", ())),
             semantic_plan_style_hints=tuple((str(r["plan_id"]), *r["signature"], r["category"])
                                            for r in legend.get("plan_style_rules", ())))
+        work = Path(temporary) / "whole-drawing"
+        work.mkdir()
         if government:
+            # Only the core is converted (contour bulk is excluded from the
+            # package), but its decisions still use the whole drawing: a level
+            # label beside a bulk contour is a contour label, removed with the
+            # contours, not a spot level kept in the package.
+            whole = grouped_context.WholeDrawing(frozen, detection, [core, *bulk], work, cancel=token,
+                                                 progress=lambda *_: None, convert_parts={0})
+            progress(0.02, "Reading every part for whole-drawing decisions")
+            whole.survey()
+            decisions = {}
+
+            def for_file(group_options):
+                view = whole.selection(group_options, f"file-{len(decisions)}")
+                view.decide()
+                view.gather_evidence()
+                decisions[group_options.document_name] = view.report
+                for line in view.report.get("review", ()):
+                    log(f"Review ({group_options.document_name}): {line}")
+                classify = bool(group_options.semantic_categories or group_options.semantic_manual_rules
+                                or view.any_layer_zero)
+                return view.conversion(0, classify)
+
             result = converter.convert_submission(frozen, destination, cancel=token,
-                                                  log=log, progress=progress)
+                                                  log=log, progress=progress, whole_drawing=for_file)
             manifest = {"source": str(source), "sha256": digest.hexdigest(),
                         "alignment_review": converter._alignment_review(frozen, detection),
                         "indexed_records": index["records"], "assigned_records": indexed,
                         "counts_by_layer": totals, "bulk_excluded_before_conversion": True,
                         "frozen_settings": asdict(frozen), "package": result["output"],
+                        "whole_drawing_decisions": decisions,
                         "review_required": True}
             manifest["frozen_settings"]["input_path"] = str(source)
             converter._atomic_bytes(destination / "manifest.json", json.dumps(manifest, indent=2, default=str).encode())
             return result
+        # Decisions a normal export takes over the whole drawing (crops, sheet
+        # furniture, shared outlines, cross-layer evidence) are taken once,
+        # over every part, before any part is converted.
+        whole = grouped_context.WholeDrawing(frozen, detection, [core, *bulk], work, cancel=token, progress=progress)
+        whole.survey()
+        whole.decide()
+        whole.gather_evidence()
+        classify = bool(frozen.semantic_categories or frozen.semantic_manual_rules or whole.any_layer_zero)
+        for line in whole.report.get("review", ()):
+            log("Review: " + line)
         parts = []
         combined = Path(temporary) / "combined.kml"
         with combined.open("wb") as output:
             output.write(b'<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Complete plan</name>')
             for number, part in enumerate([core, *bulk]):
                 token.check()
-                progress(number / (len(bulk)+1), f"Converting grouped part {number+1}")
+                progress(0.2 + 0.75 * number / (len(bulk)+1), f"Converting grouped part {number+1}")
                 path = destination / ("CORE.kmz" if number == 0 else f"BULK-{number:04d}.kmz")
-                result = converter.convert(replace(frozen, input_path=str(part)), path, cancel=token, log=log)
+                empty = whole.empty_part(number)
+                if empty:
+                    parts.append({"file": None, "part": path.stem, "skipped": empty})
+                    log(f"{path.stem}: {empty}.")
+                    continue
+                result = converter.convert(replace(frozen, input_path=str(part)), path, cancel=token, log=log,
+                                           grouped=whole.conversion(number, classify))
                 with zipfile.ZipFile(path) as archive:
                     root = ET.fromstring(archive.read("doc.kml"))
                 document = root.find("{" + converter.NS + "}Document")
@@ -176,6 +217,7 @@ def export(options, directory, *, government=False, cancel=None, log=lambda _: N
                     "frozen_settings": asdict(frozen), "indexed_records": index["records"],
                     "assigned_records": indexed, "counts_by_layer": totals,
                     "parts": parts, "complete_file": master.name,
+                    "whole_drawing_decisions": whole.report,
                     "review_required": True}
         manifest["frozen_settings"]["input_path"] = str(source)
         converter._atomic_bytes(destination / "manifest.json", json.dumps(manifest, indent=2, default=str).encode())

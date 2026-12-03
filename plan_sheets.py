@@ -566,13 +566,123 @@ def detect(path, *, margin=25.0):
     }
 
 
+def is_environment_plan(plan):
+    return "environment" in str(plan.get("title", "")).casefold()
+
+
+def _lease_polygon(plan):
+    from shapely import make_valid
+    from shapely.geometry import Polygon
+
+    lease = Polygon(plan["boundary"])
+    return lease if lease.is_valid else make_valid(lease)
+
+
+def study_outline_candidates(records, plan):
+    """Closed outlines that may be an environment plate's study area, as (envelope area, geometry, handle).
+
+    Environment plates cover a study radius much larger than the lease. The
+    largest closed map outline inside the detected sheet frame (normally the
+    500 m boundary) becomes the crop, while the repeated lease outline stays the
+    survey-control alignment evidence. Other plates have no candidates.
+    """
+    from shapely import force_2d
+    from shapely.geometry import box
+
+    sheet_bounds = plan.get("sheet_bounds")
+    if not is_environment_plan(plan) or not sheet_bounds:
+        return []
+    sheet_box = box(*sheet_bounds)
+    lease_envelope_area = max(1e-9, _lease_polygon(plan).envelope.area)
+    sheet_area = max(1e-9, sheet_box.area)
+    found = []
+    for source in records:
+        geometry = source.get("geometry")
+        if geometry is None or geometry.is_empty:
+            continue
+        geometry = force_2d(geometry)
+        closed = geometry.geom_type == "Polygon" or (
+            geometry.geom_type == "LineString" and geometry.is_ring)
+        if not closed or not sheet_box.covers(geometry.representative_point()):
+            continue
+        envelope_area = geometry.envelope.area
+        if lease_envelope_area * 2.0 <= envelope_area <= sheet_area * 0.90:
+            found.append((envelope_area, geometry, str(source.get("entity_handle", ""))))
+    return found
+
+
+def plan_crop(plan, study_candidates, margin):
+    """One plate's map area: its lease outline, or its largest study outline, plus the margin.
+
+    A rectangular crop would include the title block, legend and certification
+    table that often sit inside the boundary's bounding rectangle; the repeated
+    lease outline is the reliable map-area evidence.
+    """
+    from shapely import make_valid
+
+    crop = _lease_polygon(plan)
+    if study_candidates:
+        crop = max(study_candidates, key=lambda item: item[0])[1]
+        if not crop.is_valid:
+            crop = make_valid(crop)
+    return crop.buffer(margin, join_style="mitre")
+
+
+def key_digest(key):
+    """A short, stable identity for a grouping key, so decisions can be shared between separately converted parts."""
+    import hashlib
+
+    return hashlib.blake2b(repr(key).encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def _frame_candidates(aligned, plan_start, boundary):
+    """Closed outlines in one plate at least 1.25 times the lease's bounding area: (bounding area, index)."""
+    boundary_xmin = min(point[0] for point in boundary)
+    boundary_ymin = min(point[1] for point in boundary)
+    boundary_xmax = max(point[0] for point in boundary)
+    boundary_ymax = max(point[1] for point in boundary)
+    boundary_area = max(1e-9, (boundary_xmax - boundary_xmin) *
+                        (boundary_ymax - boundary_ymin))
+    candidates = []
+    for index in range(plan_start, len(aligned)):
+        geometry = aligned[index].get("geometry")
+        if geometry is None or geometry.is_empty:
+            continue
+        closed = geometry.geom_type == "Polygon" or (
+            geometry.geom_type == "LineString" and geometry.is_ring)
+        if not closed:
+            continue
+        gxmin, gymin, gxmax, gymax = geometry.bounds
+        area = max(0.0, (gxmax - gxmin) * (gymax - gymin))
+        if area >= boundary_area * 1.25:
+            candidates.append((area, index))
+    return candidates
+
+
 def align_records(records, detection, selected_ids, *, margin=25.0, cancel=None,
-                  include_plan_boundary=True, include_sheet_frame=True):
-    """Clip every selected panel to its map area and translate it onto survey controls."""
+                  include_plan_boundary=True, include_sheet_frame=True, scope=None):
+    """Clip every selected panel to its map area and translate it onto survey controls.
+
+    Without ``scope`` every decision is taken from ``records``. A grouped export
+    converts one drawing in separate parts; it passes the decisions it took
+    over the whole drawing (see grouped_export.py), so that every part uses the
+    same ones a normal export would:
+
+    - ``crops`` / ``furniture``: each plate's crop and sheet-furniture mask;
+    - ``part`` plus ``dedupe_owner``, ``frame_largest``, ``shared_owner`` and
+      ``outer``: which part keeps a duplicate, the largest frame outline, a
+      shared base-map feature and the shared outer outline;
+    - ``collect``: return the aligned records with their grouping keys and
+      leave the cross-plate steps to the caller.
+    """
     from shapely import affinity, force_2d, make_valid, normalize, set_precision
     from shapely.geometry import Polygon, box
     from shapely.ops import unary_union
 
+    scope = scope or {}
+    collect = bool(scope.get("collect"))
+    part = scope.get("part")
+    dedupe_owner = scope.get("dedupe_owner") or {}
     chosen = {str(value) for value in selected_ids}
     plans = [p for p in detection["plans"] if p["id"] in chosen]
     if not plans:
@@ -582,42 +692,13 @@ def align_records(records, detection, selected_ids, *, margin=25.0, cancel=None,
     for plan in plans:
         plan_start = len(aligned)
         boundary = plan["boundary"]
-        # A rectangular crop includes the title block, legend and certification
-        # table that often sit inside the boundary's bounding rectangle.  The
-        # actual repeated lease outline is the reliable map-area evidence.
-        crop = Polygon(boundary)
-        if not crop.is_valid:
-            crop = make_valid(crop)
-        # Environment plates cover a study radius much larger than the lease.
-        # Use the largest closed map outline inside the detected sheet frame
-        # (normally the 500 m boundary), while retaining the repeated lease
-        # outline as the survey-control alignment evidence.
-        if "environment" in str(plan.get("title", "")).casefold():
-            sheet_bounds = plan.get("sheet_bounds")
-            if sheet_bounds:
-                sheet_box = box(*sheet_bounds)
-                lease_envelope_area = max(1e-9, crop.envelope.area)
-                sheet_area = max(1e-9, sheet_box.area)
-                study_candidates = []
-                for source in records:
-                    geometry = source.get("geometry")
-                    if geometry is None or geometry.is_empty:
-                        continue
-                    geometry = force_2d(geometry)
-                    closed = geometry.geom_type == "Polygon" or (
-                        geometry.geom_type == "LineString" and geometry.is_ring)
-                    if not closed or not sheet_box.covers(geometry.representative_point()):
-                        continue
-                    envelope_area = geometry.envelope.area
-                    if lease_envelope_area * 2.0 <= envelope_area <= sheet_area * 0.90:
-                        study_candidates.append((envelope_area, geometry))
-                if study_candidates:
-                    crop = max(study_candidates, key=lambda item: item[0])[1]
-                    if not crop.is_valid:
-                        crop = make_valid(crop)
-        crop = crop.buffer(margin, join_style="mitre")
-        furniture_mask, furniture_handles = _sheet_furniture_mask(
-            records, Polygon(boundary), crop, box)
+        if plan["id"] in scope.get("crops", {}):
+            crop = scope["crops"][plan["id"]]
+            furniture_mask, furniture_handles = scope["furniture"][plan["id"]]
+        else:
+            crop = plan_crop(plan, study_outline_candidates(records, plan), margin)
+            furniture_mask, furniture_handles = _sheet_furniture_mask(
+                records, Polygon(boundary), crop, box)
         for source in records:
             if cancel:
                 cancel.check()
@@ -672,31 +753,26 @@ def align_records(records, detection, selected_ids, *, margin=25.0, cancel=None,
             canonical = normalize(set_precision(force_2d(moved), 0.001))
             text = str(record.get("text_value") or "").strip().casefold()
             key = (plan["id"], original_layer.casefold(), text, canonical.wkb)
-            if key not in seen:
-                seen.add(key)
-                aligned.append(record)
+            if key in seen:
+                continue
+            seen.add(key)
+            if dedupe_owner or collect:
+                digest = key_digest(key)
+                owner = dedupe_owner.get(digest)
+                if owner is not None and owner != part:
+                    continue                    # the same duplicate is kept by an earlier part
+                if collect:
+                    record["_dedupe_key"] = digest
+            aligned.append(record)
         if not include_sheet_frame and not plan.get("frame_handle"):
-            boundary_xmin = min(point[0] for point in boundary)
-            boundary_ymin = min(point[1] for point in boundary)
-            boundary_xmax = max(point[0] for point in boundary)
-            boundary_ymax = max(point[1] for point in boundary)
-            boundary_area = max(1e-9, (boundary_xmax - boundary_xmin) *
-                                (boundary_ymax - boundary_ymin))
-            candidates = []
-            for index in range(plan_start, len(aligned)):
-                geometry = aligned[index].get("geometry")
-                if geometry is None or geometry.is_empty:
-                    continue
-                closed = geometry.geom_type == "Polygon" or (
-                    geometry.geom_type == "LineString" and geometry.is_ring)
-                if not closed:
-                    continue
-                gxmin, gymin, gxmax, gymax = geometry.bounds
-                area = max(0.0, (gxmax - gxmin) * (gymax - gymin))
-                if area >= boundary_area * 1.25:
-                    candidates.append((area, index))
-            if candidates:
-                largest_area = max(area for area, _ in candidates)
+            candidates = _frame_candidates(aligned, plan_start, boundary)
+            if collect:
+                for area, index in candidates:
+                    aligned[index]["_frame_area"] = area
+                continue
+            largest_area = scope.get("frame_largest", {}).get(plan["id"]) if "frame_largest" in scope \
+                else max((area for area, _ in candidates), default=None)
+            if candidates and largest_area is not None:
                 # Remove coincident frame outlines/fills, but not unrelated
                 # map geometry merely larger than the lease boundary.
                 remove = {index for area, index in candidates
@@ -705,10 +781,21 @@ def align_records(records, detection, selected_ids, *, margin=25.0, cancel=None,
                     record for index, record in enumerate(
                         aligned[plan_start:], start=plan_start)
                     if index not in remove]
-    if not aligned:
+    if not aligned and not collect and part is None:
+        # A grouped export checks the whole drawing instead: one part may lie
+        # entirely outside the selected map areas.
         raise ValueError("No geometry was found inside the selected plan map areas.")
-    aligned = _consolidate_shared_features(aligned, plans)
-    return _place_shared_outer_boundary_with_environment(aligned, plans)
+    if collect:
+        for record in aligned:
+            key = shared_feature_key(record)
+            if key is not None:
+                record["_shared_key"] = key_digest(key)
+            signature = outer_outline_signature(record.get("geometry"))
+            if signature is not None:
+                record["_outline_key"] = key_digest(signature)
+        return aligned
+    aligned = _consolidate_shared_features(aligned, plans, scope)
+    return _place_shared_outer_boundary_with_environment(aligned, plans, scope)
 
 
 def _is_sheet_furniture_text(value):
@@ -760,53 +847,110 @@ def _sheet_furniture_mask(records, lease, crop, box_factory):
     return unary_union(regions), handles
 
 
-def _consolidate_shared_features(records, plans):
+STATIC_SHARED_CATEGORIES = {"LEASE BOUNDARY", "CONTOUR", "EXIST. ROAD", "Boundary pillars", "GEO COORDINATES", "BENCH MARK"}
+
+
+def shared_feature_key(record):
+    """The identity under which plate copies of one base-map feature are merged, or None if it is not eligible."""
+    from shapely import force_2d, normalize, set_precision
+    from semantic_layers import category_for_layer
+
+    geometry = record.get("geometry")
+    if geometry is None or geometry.is_empty:
+        return None
+    original_layer = str(record.get("cad_layer") or "0").split(" / ", 1)[-1]
+    if not record.get("detected_lease_boundary") and category_for_layer(original_layer) not in STATIC_SHARED_CATEGORIES \
+            and original_layer.upper() != "ROAD":
+        return None
+    text = str(record.get("text_value") or "").strip().casefold()
+    canonical = normalize(set_precision(force_2d(geometry), 0.001))
+    style = (record.get("color_hex"), record.get("linetype"), record.get("hatch_pattern"), record.get("hatch_angle"))
+    return (original_layer.casefold(), text, style, canonical.wkb)
+
+
+def _consolidate_shared_features(records, plans, scope=None):
     """Keep geometrically identical base-map features once across plan panels.
 
     Repeated plan sheets copy contours, roads, lease pillars and annotations into
     every panel.  After alignment those copies stack in Google Earth.  Identical
     objects from the same original CAD layer are placed in one Shared base map
     folder.  A feature appearing in just one plan stays with that plan.
+
+    In a grouped export the copies may sit in different parts: ``scope``
+    then says which features are shared across the whole drawing and which part
+    keeps the merged copy (the one a normal export would keep).
     """
     from collections import defaultdict
-    from shapely import force_2d, normalize, set_precision
-    from semantic_layers import category_for_layer
 
     if len(plans) < 2:
         return records
+    owners = (scope or {}).get("shared_owner")
     groups = defaultdict(list)
     for index, record in enumerate(records):
-        geometry = record.get("geometry")
-        if geometry is None or geometry.is_empty:
-            continue
-        original_layer = str(record.get("cad_layer") or "0").split(" / ", 1)[-1]
-        static_categories = {"LEASE BOUNDARY", "CONTOUR", "EXIST. ROAD", "Boundary pillars", "GEO COORDINATES", "BENCH MARK"}
-        if not record.get("detected_lease_boundary") and category_for_layer(original_layer) not in static_categories and original_layer.upper() != "ROAD":
-            continue
-        text = str(record.get("text_value") or "").strip().casefold()
-        canonical = normalize(set_precision(force_2d(geometry), 0.001))
-        style = (record.get("color_hex"), record.get("linetype"), record.get("hatch_pattern"), record.get("hatch_angle"))
-        groups[(original_layer.casefold(), text, style, canonical.wkb)].append(index)
+        key = shared_feature_key(record)
+        if key is not None:
+            groups[key].append(index)
 
     removed = set()
     shared = []
-    for indexes in groups.values():
-        plan_ids = {str(records[index].get("plan_id") or "") for index in indexes}
-        if plan_ids != {str(plan["id"]) for plan in plans}:
-            continue
+    for key, indexes in groups.items():
+        if owners is not None:
+            owner = owners.get(key_digest(key))
+            if owner is None:
+                continue
+            removed.update(indexes)
+            if owner != scope.get("part"):
+                continue                        # another part keeps the merged copy
+            plan_count = len(plans)
+        else:
+            plan_ids = {str(records[index].get("plan_id") or "") for index in indexes}
+            if plan_ids != {str(plan["id"]) for plan in plans}:
+                continue
+            removed.update(indexes)
+            plan_count = len(plan_ids)
         preferred = min(indexes)
         record = dict(records[preferred])
         original_layer = str(record.get("cad_layer") or "0").split(" / ", 1)[-1]
         record["cad_layer"] = f"Shared base map / {original_layer}"
         record["plan_id"] = "shared-base-map"
         record["plan_title"] = "Shared base map"
-        record["shared_plan_count"] = len(plan_ids)
+        record["shared_plan_count"] = plan_count
         shared.append(record)
-        removed.update(indexes)
     return [record for index, record in enumerate(records) if index not in removed] + shared
 
 
-def _place_shared_outer_boundary_with_environment(records, plans):
+def outer_outline_signature(geometry):
+    """Vertex sequence of a closed outline at 1 cm, independent of start vertex and direction; None if not closed."""
+    from shapely import force_2d, get_coordinates
+
+    if geometry is None or geometry.is_empty:
+        return None
+    geometry = force_2d(geometry)
+    if geometry.geom_type == "LineString" and not geometry.is_ring:
+        return None
+    if geometry.geom_type not in {"LineString", "Polygon"}:
+        return None
+    coordinates = [(round(float(x), 2), round(float(y), 2))
+                   for x, y in get_coordinates(geometry)]
+    if len(coordinates) > 2 and coordinates[0] == coordinates[-1]:
+        coordinates.pop()
+    if len(coordinates) < 3:
+        return None
+    variants = []
+    for sequence in (coordinates, list(reversed(coordinates))):
+        for shift in range(len(sequence)):
+            variants.append(tuple(sequence[shift:] + sequence[:shift]))
+    return min(variants)
+
+
+def outer_outline_preference(record, environment_id):
+    """Which copy of the shared outer outline is kept: the Environment plate's, not a hatch, a line if possible."""
+    return (str(record.get("plan_id")) != environment_id,
+            str(record.get("entity_type", "")).upper() == "HATCH",
+            record["geometry"].geom_type != "LineString")
+
+
+def _place_shared_outer_boundary_with_environment(records, plans, scope=None):
     """Keep a repeated outer plan outline once, under Environment Plan.
 
     Approved mine-plan sheets often copy the same map/lease outline into every
@@ -814,66 +958,53 @@ def _place_shared_outer_boundary_with_environment(records, plans):
     top of one another, so hiding Environment Plan appears not to hide its
     outline. If an Environment plan exists, consolidate only the largest closed
     geometry repeated across nearly every selected plan into that folder.
+
+    In a grouped export ``scope["outer"]`` names that outline (chosen over the
+    whole drawing) and the part that keeps it; None means there is none.
     """
     import math
     from collections import defaultdict
-    from shapely import force_2d, get_coordinates
 
-    def closed_signature(geometry):
-        coordinates = [(round(float(x), 2), round(float(y), 2))
-                       for x, y in get_coordinates(force_2d(geometry))]
-        if len(coordinates) > 2 and coordinates[0] == coordinates[-1]:
-            coordinates.pop()
-        if len(coordinates) < 3:
-            return None
-        variants = []
-        for sequence in (coordinates, list(reversed(coordinates))):
-            for shift in range(len(sequence)):
-                variants.append(tuple(sequence[shift:] + sequence[:shift]))
-        return min(variants)
-
-    environment = next((p for p in plans
-                        if "environment" in str(p.get("title", "")).casefold()), None)
+    environment = next((p for p in plans if is_environment_plan(p)), None)
     if environment is None:
         return records
+    environment_id = str(environment["id"])
 
     groups = defaultdict(list)
     for index, record in enumerate(records):
-        geometry = record.get("geometry")
-        if geometry is None or geometry.is_empty:
-            continue
-        geometry = force_2d(geometry)
-        if geometry.geom_type == "LineString" and not geometry.is_ring:
-            continue
-        if geometry.geom_type not in {"LineString", "Polygon"}:
-            continue
-        signature = closed_signature(geometry)
+        signature = outer_outline_signature(record.get("geometry"))
         if signature is not None:
             groups[signature].append(index)
 
-    minimum_plans = max(2, math.ceil(len(plans) * 0.8)) if len(plans) >= 2 else 1
-    candidates = []
-    for key, indexes in groups.items():
-        plan_ids = {str(records[index].get("plan_id")) for index in indexes}
-        if len(plans) == 1:
-            if len(indexes) < 2:
+    if scope and "outer" in scope:
+        decision = scope["outer"]
+        if decision is None:
+            return records
+        indexes = [index for signature, members in groups.items()
+                   if key_digest(signature) == decision["signature"] for index in members]
+        if not indexes:
+            return records
+        if decision["owner"] != scope.get("part"):
+            return [record for index, record in enumerate(records) if index not in set(indexes)]
+    else:
+        minimum_plans = max(2, math.ceil(len(plans) * 0.8)) if len(plans) >= 2 else 1
+        candidates = []
+        for key, indexes in groups.items():
+            plan_ids = {str(records[index].get("plan_id")) for index in indexes}
+            if len(plans) == 1:
+                if len(indexes) < 2:
+                    continue
+            elif len(plan_ids) < minimum_plans:
                 continue
-        elif len(plan_ids) < minimum_plans:
-            continue
-        geometry = records[indexes[0]]["geometry"]
-        xmin, ymin, xmax, ymax = geometry.bounds
-        envelope_area = max(0.0, (xmax - xmin) * (ymax - ymin))
-        candidates.append((envelope_area, len(plan_ids), key, indexes))
-    if not candidates:
-        return records
+            geometry = records[indexes[0]]["geometry"]
+            xmin, ymin, xmax, ymax = geometry.bounds
+            envelope_area = max(0.0, (xmax - xmin) * (ymax - ymin))
+            candidates.append((envelope_area, len(plan_ids), key, indexes))
+        if not candidates:
+            return records
+        _, _, _, indexes = max(candidates, key=lambda item: (item[0], item[1]))
 
-    _, _, _, indexes = max(candidates, key=lambda item: (item[0], item[1]))
-    environment_id = str(environment["id"])
-    preferred = sorted(indexes, key=lambda index: (
-        str(records[index].get("plan_id")) != environment_id,
-        str(records[index].get("entity_type", "")).upper() == "HATCH",
-        records[index]["geometry"].geom_type != "LineString",
-    ))[0]
+    preferred = sorted(indexes, key=lambda index: outer_outline_preference(records[index], environment_id))[0]
     shared = dict(records[preferred])
     original_layer = str(shared.get("cad_layer") or "0").split(" / ", 1)[-1]
     shared["cad_layer"] = f"{environment['title']} / {original_layer}"
