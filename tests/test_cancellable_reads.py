@@ -10,6 +10,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
+import threading
+import types
 from pathlib import Path
 
 import ezdxf
@@ -164,3 +166,135 @@ def test_a_damaged_file_still_goes_to_recovery(tmp_path):
     except EngineError:
         return                                                 # recovery could not read it either: a clear message
     assert any(d["case"] == 22 for d in D.decisions), D.decisions      # recovered, and the decision log says so
+
+
+# ------------------------------------------------------------------ what the checks do not cover (review, 3 December)
+def test_the_entity_hook_is_used_only_with_a_compatible_ezdxf():
+    """The per-entity checks rely on ezdxf internals: they must be active on the installed ezdxf, and refused for a
+    loader that no longer looks load_dxf_entities up by name or has another signature."""
+    from ezdxf.lldxf import loader
+    assert dxf_read.ENTITY_CHECKS and loader.load_dxf_entities is dxf_read._load_dxf_entities
+    assert dxf_read._load_dxf_entities.__wrapped__ is dxf_read._ezdxf_load_entities
+
+    def load(entities, doc=None):
+        return iter(entities)
+
+    def bind_by_name(sections, doc):
+        return list(load_dxf_entities(sections, doc))           # noqa: F821 — looked up by name, as in ezdxf 1.4
+
+    def bind_bound_early(sections, doc, _load=load):
+        return list(_load(sections, doc))
+    assert dxf_read._entity_hook_supported(types.SimpleNamespace(load_dxf_entities=load,
+                                                                 load_and_bind_dxf_content=bind_by_name))
+    assert not dxf_read._entity_hook_supported(types.SimpleNamespace(load_dxf_entities=load,
+                                                                     load_and_bind_dxf_content=bind_bound_early))
+    assert not dxf_read._entity_hook_supported(types.SimpleNamespace(load_dxf_entities=lambda tags: tags,
+                                                                     load_and_bind_dxf_content=bind_by_name))
+    assert not dxf_read._entity_hook_supported(types.SimpleNamespace(load_and_bind_dxf_content=bind_by_name))
+
+
+def test_a_cancel_during_ezdxfs_final_set_up_is_raised_after_it(tmp_path, monkeypatch):
+    """Not covered by a check: ezdxf's set-up after the entities are built. A cancel requested there is raised by
+    the check after the read, and the drawing is not returned."""
+    path = _drawing(tmp_path / "d.dxf", n=200)
+    state = {"requested": False, "set_up": False}
+    finish = EzDrawing._2nd_loading_stage
+
+    def set_up(self):
+        state["requested"] = True                     # the user cancels while ezdxf finishes the drawing
+        finish(self)
+        state["set_up"] = True
+    monkeypatch.setattr(EzDrawing, "_2nd_loading_stage", set_up)
+
+    def cancel():
+        if state["requested"]:
+            raise CancelledError("during the set-up")
+    with pytest.raises(CancelledError) as ei:
+        dxf_read.readfile(path, cancel=cancel)
+    assert dxf_read.is_cancel(ei.value) and state["set_up"]          # the set-up ran to its end first
+
+
+def test_one_large_entity_is_built_whole_before_a_cancel_is_noticed(tmp_path, monkeypatch):
+    """Not covered by a check: the build of one entity. A cancel requested while a polyline of 50,000 vertices is
+    built is noticed at the first check after it, never inside it."""
+    from ezdxf.entities.lwpolyline import LWPolyline
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    for i in range(20):
+        msp.add_line((i, 0), (i, 1))
+    msp.add_lwpolyline([(i, i % 7) for i in range(50_000)])
+    for i in range(20):
+        msp.add_line((i, 2), (i, 3))
+    path = str(tmp_path / "big.dxf")
+    doc.saveas(path)
+    monkeypatch.setattr(dxf_read, "EVERY", 1)                         # a check after every entity
+    state = {"requested": False, "vertices": None, "built_after": 0}
+    load = LWPolyline.load_dxf_attribs
+
+    def loading(self, processor=None):
+        state["requested"] = True                     # the user cancels as this entity starts to be built
+        attribs = load(self, processor)
+        state["vertices"] = len(self.lwpoints)
+        return attribs
+    monkeypatch.setattr(LWPolyline, "load_dxf_attribs", loading)
+    original = dxf_read._ezdxf_load_entities
+
+    def counting(entities, doc=None):
+        for e in original(entities, doc):
+            state["built_after"] += state["vertices"] is not None
+            yield e
+    monkeypatch.setattr(dxf_read, "_ezdxf_load_entities", counting)
+
+    def cancel():
+        if state["requested"]:
+            raise CancelledError("during one entity")
+    with pytest.raises(CancelledError):
+        dxf_read.readfile(path, cancel=cancel)
+    assert state["vertices"] == 50_000 and state["built_after"] == 1  # built whole; stopped before the next one
+
+
+def test_concurrent_reads_are_unaffected(tmp_path, monkeypatch):
+    """The hook belongs to one thread: while one read is held in a cancel check during entity building and then
+    cancelled, reads in another thread (ezdxf's own, and this module's with and without a cancel) are unchanged."""
+    path = _drawing(tmp_path / "d.dxf", n=500)
+    key = lambda d: [(e.dxf.handle, e.dxftype(), e.dxf.layer) for e in d.modelspace()]      # noqa: E731
+    expected = key(ezdxf.readfile(path))
+    monkeypatch.setattr(dxf_read, "EVERY", 50)
+    building = set()
+    original = dxf_read._ezdxf_load_entities
+
+    def marking(entities, doc=None):
+        building.add(threading.get_ident())
+        yield from original(entities, doc)
+    monkeypatch.setattr(dxf_read, "_ezdxf_load_entities", marking)
+    held, other_done, out = threading.Event(), threading.Event(), {}
+
+    def cancel():
+        if threading.get_ident() in building:
+            held.set()
+            other_done.wait(60)
+            raise CancelledError("held, then cancelled")
+
+    def first():
+        try:
+            dxf_read.readfile(path, cancel=cancel)
+        except CancelledError as exc:
+            out["first"] = exc
+
+    def second():
+        try:
+            held.wait(60)
+            out["ezdxf"] = key(ezdxf.readfile(path))
+            out["plain"] = key(dxf_read.readfile(path))
+            out["checked"] = key(dxf_read.readfile(path, cancel=lambda: None))
+            out["held_meanwhile"] = not other_done.is_set() and "first" not in out
+        finally:
+            other_done.set()
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(120)
+    assert held.is_set() and out["held_meanwhile"] and dxf_read.is_cancel(out["first"])
+    assert out["ezdxf"] == out["plain"] == out["checked"] == expected
+    assert getattr(dxf_read._local, "hook", None) is None             # nothing left behind in this thread

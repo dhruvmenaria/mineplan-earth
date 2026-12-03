@@ -64,7 +64,13 @@ go through `dxf_read.readfile`. It reads like `ezdxf.readfile`, but checks the c
 file and after every 2,000 entities it builds, and logs progress at most every 5 s. A cancel there is never
 taken for a damaged file, so it does not start ezdxf's recovery read. Before 3 December 2026 a cancel during a
 read waited for that read to finish: about 5 s for a 28 MB drawing, and up to one tile read (about 6 s) per
-check in the 1.75 GB drawing's tile stage.
+check in the 1.75 GB drawing's tile stage. Measured afterwards: at most 0.14 s on three drawings of 11–27 MB,
+and 0.04–0.10 s in the 1.75 GB drawing's pre-flight. These figures hold for those drawings; they are not a time
+limit. One entity is always built whole, so a very large one (a polyline or hatch with millions of vertices, a
+huge MTEXT) delays the next check by its build time, and ezdxf's final set-up after the entities (about 8 % of a
+read) has no check: a cancel there is raised when it ends, before the drawing is used. The entity checks use
+ezdxf internals; `dxf_read.ENTITY_CHECKS` says whether the installed ezdxf supports them (tested for the pinned
+1.4 series), and without them a warning is given and only the chunk checks remain.
 
 ### Global analysis: what was changed for very large rings
 

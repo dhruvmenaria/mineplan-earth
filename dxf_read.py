@@ -8,17 +8,31 @@ about 30 s for a 150 MB one, several seconds per 16 MB tile of a large drawing).
 * entity building calls ``cancel()`` every 2,000 entities (stage 2), through a hook on ezdxf's loader that is
   active only in the thread that is reading with a cancel callable; other reads are unchanged.
 
-What is left unchecked is ezdxf's short final set-up (about 8 % of a read). ``cancel`` is a callable that raises to
+This shortens the wait; it is not a time limit. The time between two checks depends on the drawing:
+
+* one entity is always built whole, so a very large one (a polyline, mesh or hatch with millions of vertices, a
+  huge MTEXT) delays the next check by as long as it takes to build, and so can EVERY entities in a row;
+* ezdxf's final set-up after the entities are built (linking, layouts; about 8 % of the reads measured) has no
+  check: a cancel requested there is raised by the check after it, before the drawing is returned;
+* the per-entity checks rely on ezdxf internals (``loader.load_dxf_entities``, looked up by name in
+  ``load_and_bind_dxf_content``). ``ENTITY_CHECKS`` says whether the installed ezdxf has them; without them only the
+  chunk checks of stage 1 and the checks before and after the read remain, and a warning is given at import.
+
+The delays measured on 3 December 2026 (docs/INTEGRATION_STATUS.md) hold for those drawings only.
+
+``cancel`` is a callable that raises to
 stop (``token.check`` or the engine's cancel callback); its exception is re-raised unchanged and marked, so that a
 caller's "the file could not be read, try recovery" handler can tell a cancel from a damaged file (``is_cancel``).
 ``progress(text)``, if given, is called at most every ``PROGRESS_S`` seconds with how far the read has got.
 """
 from __future__ import annotations
 
+import inspect
 import io
 import os
 import threading
 import time
+import warnings
 
 import ezdxf
 import ezdxf.filemanagement
@@ -29,7 +43,22 @@ EVERY = 2000               # entities built between cancel checks
 PROGRESS_S = 5.0           # seconds between progress messages (none for a read shorter than this)
 
 _local = threading.local()
-_ezdxf_load_entities = _loader.load_dxf_entities
+
+
+def _entity_hook_supported(loader):
+    """True if `loader` (ezdxf.lldxf.loader) can take the per-entity hook: load_dxf_entities(entities, doc) exists
+    and load_and_bind_dxf_content looks it up by name when called (ezdxf 1.4)."""
+    try:
+        params = list(inspect.signature(loader.load_dxf_entities).parameters)[:2]
+        bind = loader.load_and_bind_dxf_content
+        return params == ["entities", "doc"] and "load_dxf_entities" in bind.__code__.co_names
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+ENTITY_CHECKS = _entity_hook_supported(_loader)
+_ezdxf_load_entities = getattr(_loader, "load_dxf_entities", None)
+_ezdxf_load_entities = getattr(_ezdxf_load_entities, "__wrapped__", _ezdxf_load_entities)    # a reloaded module
 
 
 def _load_dxf_entities(entities, doc=None):
@@ -44,8 +73,15 @@ def _load_dxf_entities(entities, doc=None):
         yield entity
 
 
-# Installed once: load_and_bind_dxf_content looks the function up in the loader module at call time.
-_loader.load_dxf_entities = _load_dxf_entities
+_load_dxf_entities.__wrapped__ = _ezdxf_load_entities
+
+if ENTITY_CHECKS:
+    # Installed once: load_and_bind_dxf_content looks the function up in the loader module at call time.
+    _loader.load_dxf_entities = _load_dxf_entities
+else:
+    warnings.warn("dxf_read: this ezdxf version has no compatible entity loader; a cancel is noticed only between "
+                  "1 MiB chunks of the file and after the read, not while entities are built", RuntimeWarning,
+                  stacklevel=2)
 
 
 def is_cancel(exc):
