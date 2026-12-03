@@ -406,6 +406,16 @@ def write_dwg_corrections(D, C, issues, out_md, R=None):
         fh.write("\n".join(L))
 
 
+def whole_drawing_corrections(issues):
+    """Markdown section for the whole-drawing items of a batched run (pre-flight or export): each batch's own list
+    leaves them out, so they are written once, before the batch sections."""
+    if not issues:
+        return ""
+    return ("\n## Poori drawing (sab batches milake) — whole drawing\n\n"
+            + md_table(["Flag", "Problem", "Kahan", "Detail", "Kya karein"], [(i["flag"], i["what"], i["where"], i["detail"], i["fix"]) for i in issues])
+            + "\n")
+
+
 # ------------------------------------------------------------------ QA report
 def build_report(D, C, B, R, out_md):
     m = D.mine

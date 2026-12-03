@@ -276,3 +276,26 @@ def test_a_cancelled_probe_reports_the_interrupted_stage_and_leaves_no_work_fold
     assert rep["status"] == "cancelled" and rep["stages"] and rep["stages"][-1]["stage"].endswith("INTERRUPTED")
     assert rep["stages"][-1]["stage_peak_mb"] and not list((tmp_path / "pr").glob("probe_work_*"))
     assert rep["last_progress"] and "Last progress before it stopped" in (tmp_path / "pr" / "PROBE_REPORT.md").read_text(encoding="utf-8")
+
+
+BATCH_ONLY = {"A batch is larger than the batch size limit", "Year plates checked in separate batches",
+              "Combined KMZ and year shapefiles not produced (batched_combined = False)"}
+
+
+@pytest.mark.parametrize("combined", [True, False])
+def test_batched_export_lists_whole_drawing_items_once_as_a_single_pass_does(tmp_path, combined):
+    """Each batch saw only its share of the drawing: '9 of 9 map entities are on layer 0' (the bulk is read in tiles,
+    outside a plate's raw list) instead of 43 of 43, and 'Year plate missing: I' from a strict batch holding year II.
+    Whole-drawing items now come from every batch's facts, are listed once and lead the merged DWG corrections."""
+    dxf = S.make_plan(str(tmp_path / "w.dxf"))
+    rs = run(dxf, tmp_path / "s", params=dataclasses.replace(DEFAULT, batched_mode="single"), **Q)
+    rb = run(dxf, tmp_path / "b", params=dataclasses.replace(DEFAULT, batched_mode="batched", batch_mb=0.001,
+                                                              batched_combined=combined), **Q)
+
+    def key(i):
+        return (i["flag"], i["what"], i["where"], i["detail"])
+    assert sorted(key(i) for i in rb["issues"] if i["what"] not in BATCH_ONLY) == sorted(map(key, rs["issues"]))
+    assert any(i["what"] == "Year plates checked in separate batches" for i in rb["issues"]) is (not combined)
+    layer0 = next(i for i in rs["issues"] if i["what"] == "Drafting standard: features are not on named layers")
+    text = (Path(rb["out"]) / "DWG_CORRECTIONS.md").read_text(encoding="utf-8")
+    assert text.count(layer0["detail"]) == 1 and text.index("whole drawing") < text.index("<!-- batch 1")

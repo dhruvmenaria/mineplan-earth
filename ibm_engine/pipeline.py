@@ -377,7 +377,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
         R["shp"] = {"zips": {}, "areas": {}}
     log("Step 14 — two-way checks")
     step["name"] = "running the two-way checks and writing the reports"
-    finalize(D, C, B, R, out, params, overlays)
+    finalize(D, C, B, R, out, params, overlays, whole=batch is None)
     return R
 
 
@@ -437,7 +437,9 @@ def _extra_areas(D, C, B, R):
     return extra
 
 
-def finalize(D, C, B, R, out, params, overlays=True):
+def finalize(D, C, B, R, out, params, overlays=True, whole=True):
+    """whole=False: D is one batch of a large drawing; whole-drawing drafting items are left to the merge, which lists
+    them once from every batch's R["drawing_facts"]."""
     R["extra_areas"] = _extra_areas(D, C, B, R)
     index = {pk: k["placemarks"] for pk, k in R["kmz"].items()}
     R["checks8"] = {"conservation": conservation(D, C, index, failed=set(R.get("plate_failures", {}))),
@@ -447,7 +449,10 @@ def finalize(D, C, B, R, out, params, overlays=True):
     shp_dir = os.path.join(out, "SHAPEFILES")
     R["shp_checks"] = check_shp(D, shp_dir) if os.path.isdir(shp_dir) else []   # every check first, then one verdict
     R["profile"] = profile_checks(D, R)
-    R["issues"] = collect_issues(D, C, R, B)
+    R["issues"] = collect_issues(D, C, R, B, whole=whole)
+    if not whole:
+        from .preflight import drawing_facts
+        R["drawing_facts"] = drawing_facts(D)
     R["verdict"] = verdict(R["issues"])
     R["statuses"] = job_statuses(D, R)
     R["runtime"] = runtime_info(D)
@@ -616,7 +621,9 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
             log(f"Pre-flight in batched mode: {size_mb:.0f} MB drawing, batches of about {params.batch_mb:g} MB")
             res = preflight_batched(dxf, job / "batch_work", mapping, rules, params, log, step, cancel)
             issues, scope = res["issues"], res["plates"]
-            path.write_text(f"# DWG corrections — {chosen.name} (batched pre-flight — one section per batch)\n"
+            from .report import whole_drawing_corrections
+            path.write_text(f"# DWG corrections — {chosen.name} (batched pre-flight — whole drawing, then one section per batch)\n"
+                            + whole_drawing_corrections(res["whole"])
                             + "".join(f"\n\n<!-- batch {b}: plates {', '.join(pl)} -->\n\n" + text
                                       for b, pl, text in res["corrections"]),
                             encoding="utf-8")

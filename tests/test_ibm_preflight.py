@@ -58,6 +58,8 @@ def test_batched_preflight_lists_what_the_single_pass_lists(plan, tmp_path, comb
     assert sorted(r["title"] for r in batched["plates"]) == sorted(r["title"] for r in single["plates"])
     text = Path(batched["path"]).read_text(encoding="utf-8")
     assert "batched pre-flight" in text and "<!-- batch 1:" in text
+    layer0 = next(i for i in single["issues"] if i["what"] == "Drafting standard: features are not on named layers")
+    assert text.count(layer0["detail"]) == 1 and text.index("whole drawing") < text.index("<!-- batch 1:")
     meta = json.loads((Path(batched["dir"]) / "PREFLIGHT.json").read_text(encoding="utf-8"))
     assert meta["status"] == "completed" and meta["mode"] == "batched" and meta["stages"]
     assert not (Path(batched["dir"]) / "batch_work").exists()                # temporary index and subsets removed
