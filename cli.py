@@ -50,10 +50,17 @@ def main():
     prb.add_argument("--mapping", default=None)
     pre = commands.add_parser("ibm-preflight", help="Check the drawing against the drafting standard; lists DWG fixes by handle (no KMZ written)")
     pre.add_argument("input")
-    pre.add_argument("--out", help="Folder for DWG_CORRECTIONS.md (default: next to the input)")
+    pre.add_argument("--out", help="Output root: each check gets a new folder <out>/preflight/<id>/ (default: <input>_IBM_KMZ "
+                                   "next to the input, as the app suggests); earlier checks are kept")
     pre.add_argument("--mapping")
     pre.add_argument("--rules")
     pre.add_argument("--dwg-converter", default="")
+    pre.add_argument("--mode", choices=("auto", "batched", "single"), default="auto",
+                     help="auto = batched (bounded memory) above 150 MB, single pass below; the same rule as ibm-export")
+    pre.add_argument("--batch-mb", type=float, default=None, help="Source MB per batch in batched mode (default 60)")
+    pre.add_argument("--strict-batches", action="store_true", help="Batched mode: never group plates beyond --batch-mb")
+    pre.add_argument("--no-tiles", action="store_true", help="Batched mode: load each batch whole (more memory)")
+    pre.add_argument("--tile-mb", type=float, default=None, help="Batched mode: source MB per extraction tile (default 16)")
     draft = commands.add_parser("ibm-draft-mapping", help="Write what the engine detects (plates, pillars, year colours) as an editable mapping file")
     draft.add_argument("input")
     draft.add_argument("output", help="New .json file")
@@ -223,20 +230,24 @@ def ibm_command(args, parser):
         print(json.dumps({k: rep.get(k) for k in ("status", "error", "seconds", "process_peak_mb")} | {"report": str(Path(args.output) / "PROBE_REPORT.md")}, indent=2))
         return 0 if rep["status"] == "completed" else 4
     if args.command == "ibm-preflight":
-        from ibm_engine.features import Builder
-        from ibm_engine.report import collect_issues, write_dwg_corrections
-        with as_dxf(args.input, args.dwg_converter) as dxf:
-            D, C = pipeline.analyse(dxf, pipeline.load_mapping(args.mapping), args.rules)
-            issues = collect_issues(D, C, None, Builder(D, C))
-        out = Path(args.out) if args.out else Path(args.input).parent
-        out.mkdir(parents=True, exist_ok=True)
-        path = out / f"{Path(args.input).stem}_DWG_CORRECTIONS.md"
-        write_dwg_corrections(D, C, issues, path)
+        src = Path(args.input)
+        out = Path(args.out) if args.out else src.with_name(src.stem + "_IBM_KMZ")
+        try:
+            with as_dxf(args.input, args.dwg_converter) as dxf:
+                res = pipeline.preflight(dxf, out, mapping=pipeline.load_mapping(args.mapping), rules=args.rules,
+                                         params=ibm_params(args, batched_mode=args.mode), source=args.input)
+        except Exception as exc:
+            where = getattr(exc, "preflight_dir", None)
+            raise RuntimeError(f"{exc}" + (f"\nRecord: {Path(where, 'PREFLIGHT.json').resolve()}" if where else "")) from exc
+        issues = res["issues"]
         red = sum(1 for i in issues if i["flag"] == "🔴")
+        print(f'Mode: {res["mode"]}' + (f' ({len(res["batches"])} batches)' if res.get("batches") else "")
+              + f'; {res["seconds"]} s; process peak memory '
+              + (f'{res["peak_rss_mb"]:.0f} MB' if res.get("peak_rss_mb") is not None else "not measured"))
         print("Plates (kind, map margin around the lease, map region):")
-        for r in pipeline.plate_scope(D):
+        for r in res["plates"]:
             print("  " + pipeline.plate_scope_line(r))
-        print(f"{len(issues)} item(s) to fix ({red} 🔴). List: {path.resolve()}")
+        print(f"{len(issues)} item(s) to fix ({red} 🔴). List: {Path(res['path']).resolve()}")
         return 3 if red else 0
     if args.command == "ibm-draft-mapping":
         if Path(args.output).exists():

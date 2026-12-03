@@ -74,6 +74,15 @@ record (≤ 8 MB) cannot be interrupted midway; it takes about a second at most.
 
 Results on the four real drawings are unchanged by these (identical to v5.1, see below).
 
+## Pre-flight of a large drawing
+
+`cli.py ibm-preflight big.dxf --out out_root` (and the app's pre-flight button) use batched mode above 150 MB, as
+conversion does. They run the streaming index, global analysis, batch plan and pass A, and then per batch the same
+reading (tiles), context and classification as pass B, followed by the drafting checks. Nothing is written but the
+corrections list and `PREFLIGHT.json` in `out_root/preflight/<id>/`. The temporary index and subsets are removed on
+success, failure and cancellation. Each batch reports only its own share of the whole-drawing facts (entities on
+layer 0, pillar and index blocks, financial-year text); they are added up and the items are listed once.
+
 ## Stage-by-stage probe
 
 ```

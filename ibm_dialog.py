@@ -200,6 +200,17 @@ class IBMDialog(tk.Toplevel):
         if not state.get("done"):
             on_stop()
 
+    def _preflight_stopped_message(self, out, before):
+        """What a cancelled / failed pre-flight left: its own PREFLIGHT.json says where it stopped."""
+        root = Path(out) / "preflight"
+        new = sorted(d for d in (root.iterdir() if root.is_dir() else []) if d.name not in before)
+        meta = self._read_json(new[-1] / "PREFLIGHT.json") if new else {}
+        if not meta.get("status"):
+            return "Pre-flight check stopped before it started — see the status bar and the Activity tab."
+        word = {"cancelled": "CANCELLED", "failed": "FAILED"}.get(meta["status"], meta["status"])
+        return (f"Pre-flight check {word} while: {meta.get('stopped_while', '?')}.\n\n{meta.get('message') or ''}\n\n"
+                f"Record: {new[-1] / 'PREFLIGHT.json'}. Earlier pre-flight reports in {root} are kept.")
+
     def _stopped_message(self, out, before):
         """What a cancelled / failed run left, from the engine's own records (LATEST_ATTEMPT.json, job.json,
         CURRENT.json): nothing was published and the current result is unchanged."""
@@ -240,23 +251,24 @@ class IBMDialog(tk.Toplevel):
             return
         try:
             src = self._check_input()
+            # results go under the chosen output folder, <out>/preflight/<id>/ (never beside the drawing; earlier checks kept)
+            out = Path(self.output.get().strip() or self._default_out(src))
         except Exception as exc:
             messagebox.showerror("Pre-flight", str(exc), parent=self)
             return
         mapping, rules, dwg = self.mapping.get().strip() or None, self.rules.get().strip(), self.app.dwg.get()
+        prm = self.params()                      # the same mode / tiles / batch options as Convert
+        self.last_out = str(out)
+        self.open_btn.configure(state="normal")
 
         def op(token, log, progress):
             from ibm_engine import pipeline
             from ibm_engine.dwg_input import as_dxf
-            from ibm_engine.features import Builder
-            from ibm_engine.report import collect_issues, write_dwg_corrections
             lg = self._engine_log(token, log, progress)
             with as_dxf(src, dwg, lg, token) as dxf:
-                D, C = pipeline.analyse(dxf, pipeline.load_mapping(mapping), rules, log=lg)
-                issues = collect_issues(D, C, None, Builder(D, C))
-            path = Path(src).with_name(Path(src).stem + "_DWG_CORRECTIONS.md")
-            write_dwg_corrections(D, C, issues, path)
-            return {"issues": issues, "path": str(path), "plates": [pipeline.plate_scope_line(r) for r in pipeline.plate_scope(D)]}
+                res = pipeline.preflight(dxf, out, mapping=pipeline.load_mapping(mapping), rules=rules, params=prm, log=lg,
+                                         cancel=token.check if token is not None else None, source=src)
+            return res | {"plates": [pipeline.plate_scope_line(r) for r in res["plates"]]}
 
         state = {"done": False}
 
@@ -264,7 +276,10 @@ class IBMDialog(tk.Toplevel):
             state["done"] = True
             red = [i for i in res["issues"] if i["flag"] == "🔴"]
             L = [("🔴 " if red else "🟡 " if res["issues"] else "🟢 ") + f'{len(res["issues"])} item(s) to fix, {len(red)} red.',
-                 f'Full list: {res["path"]}', "",
+                 f'Full list: {res["path"]}',
+                 f'Mode: {res["mode"]}' + (f' ({len(res["batches"])} batches)' if res.get("batches") else "")
+                 + f'; {res["seconds"]} s; process peak memory '
+                 + (f'{res["peak_rss_mb"]:.0f} MB' if res.get("peak_rss_mb") is not None else "not measured"), "",
                  "Plates found (kind, map margin around the lease, map region — check before converting; a mapping file "
                  "can set plates.<title>.kind or map_buffer_m):"]
             L += [f"  {line}" for line in res["plates"]]
@@ -272,11 +287,12 @@ class IBMDialog(tk.Toplevel):
             self.app.status.set("Pre-flight done: " + res["path"])
             if self._alive():
                 self._show("\n".join(L))
-        self._show(f"Pre-flight check of {Path(src).name}… (Cancel run stops it.)")
+        before = {d.name for d in (out / "preflight").iterdir()} if (out / "preflight").is_dir() else set()
+        self._show(f"Pre-flight check of {Path(src).name} ({prm.batched_mode} mode)… Results go to {out / 'preflight'}. "
+                   "(Cancel run stops it.)")
         self.app._run(op, done)
         self.cancel_btn.configure(state="normal")
-        self.after(250, lambda: self._watch(state, lambda: self._show(
-            "Pre-flight check stopped (cancelled or failed) — see the status bar and the Activity tab.")))
+        self.after(250, lambda: self._watch(state, lambda: self._show(self._preflight_stopped_message(out, before))))
 
     def _convert(self):
         if self.app.busy:

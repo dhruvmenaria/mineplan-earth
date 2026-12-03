@@ -91,11 +91,20 @@ or its feature is a point feature).
 * **App:** *IBM mining plan (all plates)* button → `1. Pre-flight check` → `2. Convert all plates`
   → read the verdict → *Review new signatures* (preview each one, decide once; scope = this
   drawing by default, or the whole drafting template).
+* **Pre-flight** (app button 1 or `ibm-preflight`) writes `<drawing>_DWG_CORRECTIONS.md` and
+  `PREFLIGHT.json` (mode, status, stage reached, time, process peak memory) into a new folder
+  `<output folder>/preflight/<id>/`. The drawing's own folder is never written to, and earlier checks are kept.
+  The CLI's default output folder is `<drawing>_IBM_KMZ` next to the drawing, as the app suggests. Pre-flight
+  follows the same mode rule and options as conversion (`--mode auto|batched|single`, `--batch-mb`,
+  `--strict-batches`, `--no-tiles`): a large drawing is checked through the batched path in bounded memory,
+  with the export's index, calibration, plates, batches and tiles, and no KMZ is written. Whole-drawing items
+  (layer use, pillar and index blocks, financial years) are counted over every batch and listed once.
+  With strict batches, year plates in different batches are not compared with each other, and the list says so.
 * **Drag a DXF/DWG onto** `IBM Export (drop DXF here).cmd`.
 * **CLI**
 
 ```powershell
-.\.venv\Scripts\python.exe cli.py ibm-preflight  "C:\Plans\ML242.dxf"              # DWG fixes only
+.\.venv\Scripts\python.exe cli.py ibm-preflight  "C:\Plans\ML242.dxf" --out C:\Out\ML242   # DWG fixes only (no KMZ)
 .\.venv\Scripts\python.exe cli.py ibm-export     "C:\Plans\ML242.dxf" C:\Out\ML242  # everything
 .\.venv\Scripts\python.exe cli.py ibm-export     plan.dwg out --dwg-converter "C:\...\ODAFileConverter.exe"
 .\.venv\Scripts\python.exe cli.py ibm-draft-mapping plan.dxf mapping.json            # editable overrides

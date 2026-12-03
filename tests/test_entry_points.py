@@ -289,3 +289,45 @@ def test_ibm_window_is_reused_and_its_options_fit(app):
     d3 = app._ibm_plan()                                  # closed: the next click opens a fresh one
     assert d3 is not d1
     d3.destroy()
+
+
+def test_app_preflight_writes_under_the_output_folder_in_the_chosen_mode(app, plan, tmp_path):
+    """Validation F5/F8: the window's pre-flight uses the same mode options as Convert (batched here) and writes into
+    <output folder>/preflight/<id>/, never beside the drawing; a second check keeps the first report."""
+    src_dir = Path(plan).parent
+    listing = sorted(os.listdir(src_dir))
+    d = _dialog(app, plan, tmp_path / "pf_out")
+    for _ in range(2):
+        d._preflight()
+        _pump(app)
+        _settle(app, 0.5)
+    assert not app._test_errors, app._test_errors
+    runs = sorted((tmp_path / "pf_out" / "preflight").iterdir())
+    assert len(runs) == 2 and all(list(r.glob("plan_DWG_CORRECTIONS.md")) for r in runs)
+    meta = json.loads((runs[-1] / "PREFLIGHT.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "completed" and meta["mode"] == "batched"
+    assert sorted(os.listdir(src_dir)) == listing                    # nothing written beside the drawing
+    shown = d.text.get("1.0", "end")
+    assert "Mode: batched" in shown and str(runs[-1]) in shown
+    d.destroy()
+
+
+def test_app_preflight_cancel_says_where_it_stopped(app, plan, tmp_path, monkeypatch):
+    from ibm_engine.classify import Classifier
+    real = Classifier.add_prebuilt
+
+    def add_prebuilt(self, *a, **k):
+        real(self, *a, **k)
+        app.token.cancel()
+    monkeypatch.setattr(Classifier, "add_prebuilt", add_prebuilt)
+    d = _dialog(app, plan, tmp_path / "pf_cancel")
+    d._preflight()
+    _pump(app)
+    _settle(app)
+    runs = list((tmp_path / "pf_cancel" / "preflight").iterdir())
+    meta = json.loads((runs[0] / "PREFLIGHT.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "cancelled" and meta["stopped_while"].startswith("batch 1 checks: reading the bulk in tiles")
+    assert not (runs[0] / "batch_work").exists()
+    shown = d.text.get("1.0", "end")
+    assert "Pre-flight check CANCELLED while: " + meta["stopped_while"] in shown and str(runs[0]) in shown
+    d.destroy()

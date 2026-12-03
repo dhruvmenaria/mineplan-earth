@@ -584,6 +584,77 @@ def _signature_preview(D, C, hits, png, row):
     plt.close(fig)
 
 
+PREFLIGHT = "preflight"
+
+
+def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None):
+    """Pre-flight check (steps 1-9 and the drafting checks; no KMZ) into its own new folder
+    <out_root>/preflight/<id>/: <drawing>_DWG_CORRECTIONS.md and PREFLIGHT.json (status, mode, stage reached).
+
+    The drawing's folder is never written to, and earlier pre-flight folders are kept (validation report F8).
+    The mode follows the same rule as conversion (params.batched_mode: auto = batched above batched_above_mb):
+    a large drawing is checked through the batched path in bounded memory, with the export's calibration, plates
+    and batch context (F5). A cancelled or failed check records where it stopped in PREFLIGHT.json, then re-raises.
+    source: the drawing the user chose, when dxf is a temporary DXF converted from it (names and the record)."""
+    t0 = time.time()
+    rules = rules if isinstance(rules, dict) else load_rules(rules)
+    mapping = mapping if isinstance(mapping, (dict, type(None))) else load_mapping(mapping)
+    chosen = Path(source or dxf)
+    size_mb = os.path.getsize(dxf) / 2 ** 20
+    batched = params.batched_mode == "batched" or (params.batched_mode == "auto" and size_mb > params.batched_above_mb)
+    pid = f'{time.strftime("%Y%m%d-%H%M%S")}-{safe_name(chosen.stem)[:40]}-{secrets.token_hex(2)}'
+    job = Path(out_root) / PREFLIGHT / pid
+    job.mkdir(parents=True)                           # a new, unique folder: never reuses or replaces one
+    path = job / f"{chosen.stem}_DWG_CORRECTIONS.md"
+    meta = {"preflight_id": pid, "status": "running", "engine": ENGINE_VERSION, "source": os.path.abspath(str(chosen)),
+            "input_mb": round(size_mb, 2), "mode": "batched" if batched else "single-pass", "started": _now(), "finished": None}
+    _atomic_json(job / "PREFLIGHT.json", meta)
+    step = {"name": "reading the drawing"}
+    try:
+        if batched:
+            from .large import preflight_batched
+            log(f"Pre-flight in batched mode: {size_mb:.0f} MB drawing, batches of about {params.batch_mb:g} MB")
+            res = preflight_batched(dxf, job / "batch_work", mapping, rules, params, log, step, cancel)
+            issues, scope = res["issues"], res["plates"]
+            path.write_text(f"# DWG corrections — {chosen.name} (batched pre-flight — one section per batch)\n"
+                            + "".join(f"\n\n<!-- batch {b}: plates {', '.join(pl)} -->\n\n" + text
+                                      for b, pl, text in res["corrections"]),
+                            encoding="utf-8")
+            meta.update(batches=res["batches"], peak_rss_mb=res["peak_rss_mb"],
+                        stages=[{k: r.get(k) for k in ("stage", "seconds", "process_peak_mb")} for r in res["stages"]])
+        else:
+            from .memory import peak_mb
+            D, C = analyse(dxf, mapping, rules, params, log=log, cancel=cancel)
+            try:
+                step["name"] = "drafting checks"
+                issues = collect_issues(D, C, None, Builder(D, C, params))
+                write_dwg_corrections(D, C, issues, path)
+                scope = plate_scope(D)
+            finally:
+                C.close()
+            peak = peak_mb()
+            meta["peak_rss_mb"] = round(peak, 1) if peak is not None else None     # of the whole process
+    except BaseException as exc:
+        cancelled = type(exc).__name__ in ("CancelledError", "Cancelled", "KeyboardInterrupt")
+        shutil.rmtree(job / "batch_work", ignore_errors=True)
+        meta.update(status="cancelled" if cancelled else "failed", stopped_while=step["name"], finished=_now(),
+                    seconds=round(time.time() - t0, 1), message=str(exc)[:1000])
+        if (job / "batch_work").exists():
+            meta["cleanup_left"] = str(job / "batch_work")
+        _atomic_json(job / "PREFLIGHT.json", meta)
+        try:
+            exc.preflight_dir = str(job)
+        except Exception:
+            pass
+        raise
+    red = sum(1 for i in issues if i["flag"] == "🔴")
+    meta.update(status="completed", finished=_now(), seconds=round(time.time() - t0, 1), corrections=path.name,
+                items=len(issues), red=red, plates=scope)
+    _atomic_json(job / "PREFLIGHT.json", meta)
+    return {"issues": issues, "path": str(path), "dir": str(job), "plates": scope, "mode": meta["mode"],
+            "seconds": meta["seconds"], "peak_rss_mb": meta.get("peak_rss_mb"), "batches": meta.get("batches")}
+
+
 def plate_scope(D):
     """What each plate will be exported as, shown before export: plate kind (and how it was decided), map margin
     around the lease (and where it came from) and the resulting map region. The kind sets the margin, so a wrongly read

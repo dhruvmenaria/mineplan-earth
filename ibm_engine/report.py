@@ -94,8 +94,11 @@ def write_traceability(D, C, R, out_csv):
 
 
 # ------------------------------------------------------------------ issue collection (shared by report, DWG list, preflight)
-def collect_issues(D, C, R=None, B=None):
-    """-> list of dicts: flag, what, where, detail, fix (simple language for the drafter)."""
+def collect_issues(D, C, R=None, B=None, whole=True):
+    """-> list of dicts: flag, what, where, detail, fix (simple language for the drafter).
+    whole=False: D is one batch of a large drawing; items that need facts of the whole drawing (layer use, pillar and
+    index blocks, financial years) are left to the caller, which lists them once from every batch's
+    preflight.drawing_facts. Year and plate-number gaps use every converted plate, so they are whole-drawing anyway."""
     out = []
     ref = D.ref_plate()
     if D.pillar_mismatch:
@@ -155,8 +158,8 @@ def collect_issues(D, C, R=None, B=None):
                 lab, calc, _ = it["label_area"]
                 out.append({"flag": "🟡", "what": "Area written on the plate differs from the drawn ring", "where": f'plate {plate_no(D, pk)}, handle {it["h"]}',
                             "detail": f"label {lab} ha, drawn {calc:.4f} ha", "fix": "Area text ya ring theek karein."})
-    from .preflight import run_checks
-    out += run_checks(D, C, B)
+    from .preflight import drawing_facts, financial_years_issue, run_checks
+    out += run_checks(D, C, B, whole=whole)
     # tool limitations and read errors are output problems, not drafting defects
     for pk in D.plates:
         for it in C.items.get(pk, []):
@@ -178,11 +181,10 @@ def collect_issues(D, C, R=None, B=None):
                             "fix": "RAY/XLINE map par nahi aa sakte; agar ye koi feature dikhate hain to unhe LINE/POLYLINE se draw karein."})
     if R:
         out += check_issues(D, C, R, B)
-    years = [p for p in D.plates.values() if p["kind"] == "year"]
+    years = [p for _, p in D.legend_plates() if p["kind"] == "year"]       # in batched mode also the context plates
     if years:
-        if not any(re.search(r"20\d\d\s*[-–]\s*\d\d", D.tstr(t)) for t in D.texts):
-            out.append({"flag": "🟡", "what": "No financial years on the plates", "where": "year plates",  # guide 9
-                        "detail": "year folders are YEAR_1 … YEAR_N (I–N); financial years were not invented", "fix": "Year plates par 2026-27 jaisa financial year likhein."})
+        if whole:
+            out += financial_years_issue(drawing_facts(D))
         nums = sorted(p["year"] for p in years if p.get("year"))
         gaps = [y for y in range(1, (max(nums) if nums else 0) + 1) if y not in nums]
         if gaps:
