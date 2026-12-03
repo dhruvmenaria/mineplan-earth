@@ -412,7 +412,7 @@ An independent review of branch tip `32ed4ff` (`inspection/reference_accuracy_20
 | A4: non-finite coordinates accepted | easting `nan`: scored, RMSE NaN, non-standard JSON | row refused ("not finite"), `no_independent_checkpoints`; reports are standard JSON |
 | A5: partial labels reported as whole-export accuracy | 90 of 100 labelled: 100 % | "not measured"; bounds 90–100 %, and 100 % on answered objects, marked as conditional |
 
-* **A1.** A row counts as delivered only if its handle is in a delivered placemark. A pillar letter counts as delivered if its pillar placemark exists. The partition is in the sample manifest. Left out on purpose: Mitra 1,314 rows (SHEET 1,283, EXCLUDED 28, OUTSIDE 3); `updated.dxf` 1,742 of 4,085 (SHEET 1,704, NO_EXTENT 19, EXCLUDED 11, OUTSIDE 8); BHAREWA 40,141 of 53,319 (OUTSIDE 31,026, SHEET 9,090, EXCLUDED 15, NO_EXTENT 10). The superseded samples held 46 of 274, 72 of 277 and 119 of 305 objects that were never delivered. **Engine finding, not changed here:** Mitra's traceability records the pillar letter "X" (TEXT 108FE, plate "PROPOSED FIFTH YEAR WORKING PLAN & SECTION") as carried by a pillar placemark, but that plate's pillar placemarks are A–I. The row is reported as `recorded_exported_not_found` and left out of the sample.
+* **A1.** A row counts as delivered only if its handle is in a delivered placemark. A pillar letter counts as delivered if its pillar placemark exists. The partition is in the sample manifest. Left out on purpose: Mitra 1,314 rows (SHEET 1,283, EXCLUDED 28, OUTSIDE 3); `updated.dxf` 1,742 of 4,085 (SHEET 1,704, NO_EXTENT 19, EXCLUDED 11, OUTSIDE 8); BHAREWA 40,141 of 53,319 (OUTSIDE 31,026, SHEET 9,090, EXCLUDED 15, NO_EXTENT 10). The superseded samples held 46 of 274, 72 of 277 and 119 of 305 objects that were never delivered. **Engine finding, not changed here:** Mitra's traceability records the pillar letter "X" (TEXT 108FE, plate "PROPOSED FIFTH YEAR WORKING PLAN & SECTION") as carried by a pillar placemark, but that plate's pillar placemarks are A–I. The row is reported as `recorded_exported_not_found` and left out of the sample. (Fixed afterwards: see "Pillar letters recorded as carried" below.)
 * **A2.** Per-category precision and recall, accuracy by confidence, precision among assigned objects and abstention use a linearised (Taylor) stratified variance with finite-population correction, then a Wilson interval at the effective sample size.
 * **A3.** Observations of the same delivered vertex (under one handle or several), or surveyed within 0.5 m of each other, are one site. A site counts once in every statistic, with the mean of its errors. The NSSDA minimum (20) and the tolerance count sites.
 * **A4.** Rejected: eastings and northings that are not finite numbers, latitudes and longitudes that are not finite or out of range, and a negative or non-finite `precision_m`. A tolerance must be positive and finite. An output geometry with a non-finite coordinate is refused whole for its handle, so that no vertex is renumbered. A report with a non-finite value is refused before any file is written.
@@ -432,4 +432,52 @@ Give the reviewer `*_exported_labels_v2.labels.csv` and `.INSTRUCTIONS.txt` and 
 
 **Still unmeasured.** No signed reference labels and no field checkpoints exist, so the export's classification and geographic accuracy remain unmeasured. Blank or insufficient references give no whole-export figure (tests: unlabelled sample, partial labels, UNSURE rows, no independent checkpoints, repeated sites).
 
-Full suite at `f2a517f` (run alone): **460 passed, 2 skipped** in 603 s (`inspection/reference_accuracy_fixes_20261203/full_suite_after_fixes.log`; 440 at `32ed4ff`, plus the 20 new tests). Still open: geographic and classification accuracy (unmeasured until the references exist), the engine's pillar "X" traceability record (A1 above), QP review.
+Full suite at `f2a517f` (run alone): **460 passed, 2 skipped** in 603 s (`inspection/reference_accuracy_fixes_20261203/full_suite_after_fixes.log`; 440 at `32ed4ff`, plus the 20 new tests). Still open: geographic and classification accuracy (unmeasured until the references exist), the engine's pillar "X" traceability record (A1 above; fixed in the next update), QP review.
+
+## Update — pillar letters recorded as carried by a pillar placemark (3 December 2026)
+
+The follow-up review (`inspection/reference_accuracy_followup_review_20261203/REVIEW_RESULT.md`) confirmed the A1 finding. Mitra's text "X" (`108FE`, plate 5E) was recorded as "pillar letter — carried by the pillar placemark", but that plate's pillar placemarks are A–I. Before, every single letter within 15 m of a lease corner was recorded that way. Fixed in `549baa8` (letters) and `352388d` (points on lease corners). Evidence: `inspection/pillar_letter_fix_20261203/` (README, source-context script and renderings, reruns, before/after comparison). Not merged or pushed.
+
+**What "X" is.** It is not a pillar letter. It stands beside lease corner 8, which is lettered H, and it differs from the pillar letters A–I: layer 0 in ACI 7 at height 3 and z 0, in the plain Standard font, where they are ACI 1 at height 5 and z 566.1, in Times New Roman. It lies 0.23 m from a vertex of the proposed fencing (`1413E`). No other "X" or "X'" is in the drawing, and no section line ends there. Its meaning cannot be read from the drawing, so it is kept for review: `UNRESOLVED (label)`, LOW, delivered in the UNRESOLVED-PRESERVED folder under layer "0", with decision case 12. No pillar was invented, and the single-letter section-end pattern was not applied without a partner.
+
+**Rampal**, the second real drawing, had the same fault:
+
+* Corner letters E and F (20 texts) were recorded as carried. No pillar placemark is named E or F there: the pillars are named after their printed coordinates, and letters and coordinates do not pair up (the existing 🔴). They are now `— (no pillar placemark)`. The reason names the placemark at that corner ("L" at F), and each has decision case 3.
+* "E" (`1A6919`, plate 4) beside corner A is the end of section E–E′. It is drawn in the style of that plate's section labels, and its partner "E′" (`1A6920`) is on the same plate. It is now a SECTION LINE label, as its partner is.
+
+The rule, in `classify_labels`, for a single letter within 15 m of a lease corner:
+
+| The letter is | Recorded as |
+|---|---|
+| that corner's letter, and a pillar placemark of that name is written | carried (`carried_by`) |
+| that corner's letter, but no placemark of that name is written | `PILLARTXT`, folder `— (no pillar placemark)` |
+| not that corner's letter, with its primed partner (same layer and height) on the plate | read by the ordinary label rules, with the reason |
+| not that corner's letter, with no partner | `UNRESOLVED (label)`, LOW, kept for review |
+
+**Count reconciliation.** Each plate's KMZ record now lists the pillar placemarks written in it, and the batched summary keeps the list. The completeness check (`checks.conservation`) compares the two. A letter recorded as carried by a pillar that the plate does not write is a lost text, and the plate fails. Each plate reports `pillar_letters` (carried, no placemark, claimed but not written).
+
+Real reruns compared with the engine at `42c6baa`, same source bytes:
+
+| | Mitra | Rampal |
+|---|---|---|
+| Rows that change | 1 of 4,789 | 21 of 4,737 |
+| Placemarks | +1 (X delivered for review) | +1 (E as a section label) |
+| `recorded_exported_not_found` | 1 → 0 | 21 → 0 |
+| Completeness check | passed on every plate; 0 claimed but not written | passed on every plate; 0 claimed but not written, 20 with no placemark |
+
+Every other row is unchanged. Compared with the 3 December export itself, Mitra also differs on ENVIROMENT PLAN (246 more objects converted), which comes from the misspelt-title fix `f95ffef`, not from this one. The blind samples in `samples_v2` were drawn from the 3 December exports, so a new export needs its own sample.
+
+**Points on lease corners** (`PILLARPT`, not drawn) made the same claim: every POINT within 0.5 m of a corner was "carried by the pillar placemark". It is now carried only when a written pillar placemark stands at that corner. Placemarks are written at the printed coordinates, and each belongs to its nearest corner on the plate, within the pillar-letter distance. The reason names that placemark. Without one, the point gets folder `— (no pillar placemark)` and decision case 3. The completeness check counts a point carried by an unwritten pillar as lost and reports `pillar_points` per plate. No real export has such points (Mitra and Rampal reruns unchanged: 0 rows differ).
+
+Tests: `tests/test_ibm_pillar_letters.py`, 6 new tests. Each fails on the code before its fix and passes now:
+
+* a stray letter;
+* a letter with its primed partner, and the same letter without one;
+* a corner whose pillar placemark is absent, with its count reconciliation;
+* the completeness check refusing a letter whose pillar is not written;
+* a point on a corner with and without a placemark there;
+* the completeness check refusing such a point.
+
+Engine and accuracy suites after the letter fix: 166 passed, 2 skipped. Full suite with both fixes (run alone): **466 passed, 2 skipped** in 599 s (`inspection/pillar_letter_fix_20261203/full_suite.log`; 460 before, plus the 6 new tests).
+
+Classification and geographic accuracy remain unmeasured.
