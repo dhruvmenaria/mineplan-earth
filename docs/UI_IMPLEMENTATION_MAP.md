@@ -96,3 +96,31 @@ What the owner's rule library actually contains can only be checked on their PC 
 5. Phase 5: full suite, UI checks at 1366×768 and the minimum size, representative conversions compared with the pre-refactor outputs, README and user guide.
 
 Windows-only checks (125 % and 150 % scaling, `os.startfile`, the launchers, the 1.75 GB drawing) need the owner's PC; this cloud session runs Linux under a virtual display.
+
+## 6. Status on branch `ui/guided-workflow` (4 December 2026)
+
+Built on `main` (`646b5e3`) because the feature branch was not on GitHub; it needs a rebase onto `feat/cancellable-reads-reference-accuracy` before any merge. Every change was made in this cloud session (Linux, Python 3.12, Tk 8.6 under a virtual display). Nothing here was run on Windows.
+
+| Item | Done | Where |
+|---|---|---|
+| D1 batched jobs reviewable | yes | `ibm_review.load_review` merges `batches/batchN/new_signatures.json` |
+| D2 zero-rule save | yes: warning with reasons, review stays open | `ibm_review.SaveSummary`, `review_panel` |
+| D3 shipped library written | no longer: decisions go to the user store; libraries are only read; earlier decisions inside a library are copied on the first save | `ibm_review.save_decisions` / `effective_rules` |
+| D4 partial save on conflict | rows are checked one by one; conflicts are reported as rejected, the rest saved once | `save_decisions` |
+| D5 one category for many rows | confirmation names rows, items, plates and kinds | `review_panel._set`, `describe_assignment` |
+| D6 stale result shown as current | "Results need rebuilding" with reasons (decisions, rule file, mapping, options, overlay choice, drawing size/time) until a rebuild succeeds | `ibm_review.job_staleness`, `mineplan_job.Session` |
+| D7 job cannot be rebuilt | `job.json` keeps the run request (original drawing, rule library and decision-store revision, mapping and its SHA-256, options, overlays, drawing size/time); `PREFLIGHT.json` too | `pipeline.run/preflight(request=)` |
+| D8 file actions not tied to a job | guided Results and the IBM window act on the shown job; "Open last export" follows guided exports | `guided_ui.ResultsPage`, `ibm_dialog` |
+| Review before the first export | the pre-flight writes the same signature list as an export | `pipeline.signature_rows`, `merge_signature_rows` |
+| Shell, session, persistent bar | yes | `guided_ui.py`, `mineplan_job.py`, `app.py` |
+| Legacy converter, IBM window, AI review, verification | unchanged, under Advanced | `app.py` (layout moved into the Advanced page) |
+
+Not done yet:
+
+* AI suggestions for mining-plan signatures. The existing AI flow serves the main converter only. Connecting it needs an evidence adapter for signature rows, and the Review page says this.
+* A Google Earth package preset from the main converter inside the guided steps. It stays in Advanced, because that converter needs layer, CRS and plan choices.
+* `cli.py` does not read the user decision store. `ibm-export --rules` uses the library file as before, and `ibm-rule-add` still writes into the library it is given.
+* Windows checks (125 % / 150 % scaling, `os.startfile`, launchers, a DWG with a real converter), representative real drawings and the 1.75 GB release check.
+* Verification of the newer pillar fixes and the reference-accuracy tools, which are on the feature branch that is not on GitHub.
+
+Tests added: `test_ibm_review.py`, `test_review_journey.py` (the owner's journey through the real App and IBM window, single-pass and batched), `test_session_model.py` and `test_guided_ui.py`. One existing test now opens the Advanced page first, because the legacy action row is there.
