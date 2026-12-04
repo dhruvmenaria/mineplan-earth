@@ -209,14 +209,36 @@ class SignatureReviewPanel(ttk.Frame):
             self._show_picture()
 
     def destroy(self):
-        """Release the pictures here, on the Tk thread (a Tk image freed later by the garbage collector in a worker
-        thread cannot be deleted from there)."""
+        """Release the Tk objects this panel owns here, on the Tk thread: its pictures, its variables and an open
+        Enlarge window. The panel and its callbacks form reference cycles, so these objects would otherwise be freed
+        later by the garbage collector, possibly in a worker thread, where Tk refuses the call (Windows validation of
+        4 December 2026: 'Variable.__del__ … main thread is not in main loop')."""
+        self._close_enlarged()
         try:
             self.picture.configure(image="")
         except Exception:
             pass
         self._image = self._full = None
+        self._pictures = []
         super().destroy()
+        for name, value in list(vars(self).items()):
+            if isinstance(value, tk.Variable):
+                setattr(self, name, None)                # the last reference: freed now, on this thread
+
+    def _close_enlarged(self):
+        win = getattr(self, "_enlarged", None)
+        self._enlarged = None
+        if win is None:
+            return
+        try:
+            for child in win.winfo_children():
+                if getattr(child, "image", None) is not None:
+                    child.configure(image="")
+                    child.image = None
+            if win.winfo_exists():
+                win.destroy()
+        except tk.TclError:
+            pass
 
     def _fit(self, img):
         """The picture scaled down by a whole factor so all of it fits the space the panel has now."""
@@ -240,13 +262,15 @@ class SignatureReviewPanel(ttk.Frame):
         if self._full is None:
             return
         caption = self._pictures[self._pic][0] if self._pictures else "Picture"
+        self._close_enlarged()                           # one Enlarge window at a time
         top = tk.Toplevel(self)
         top.title(caption)
         img = self._full
         lab = tk.Label(top, image=img, bg="#ffffff")
         lab.image = img
         lab.pack(fill="both", expand=True)
-        ttk.Button(top, text="Close", command=top.destroy).pack(pady=6)
+        ttk.Button(top, text="Close", command=self._close_enlarged).pack(pady=6)
+        top.protocol("WM_DELETE_WINDOW", self._close_enlarged)
         self._enlarged = top
         return top
 

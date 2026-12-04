@@ -218,3 +218,25 @@ def test_review_before_the_first_export_with_plate_kind_decisions(app, boxes, tm
     # the check was made before these decisions, so its pictures do not fit the job: withheld, with the reason
     assert review.evidence_dir is None and review.evidence_refused
     assert "the rule library or the saved decisions differ" in review.evidence_note and IR.RECHECK in review.evidence_note
+
+
+def test_a_closed_panel_frees_its_tk_objects_on_the_tk_thread(app, boxes, drawing, tmp_path):
+    """Tk variables and images of a closed review panel are freed at once (reference counting, on the Tk thread), not
+    later by the garbage collector in a worker thread, where Tk refuses the call (Windows validation, 4 Dec 2026)."""
+    import gc
+    import weakref
+    review = IR.load_review(_check(drawing, tmp_path / "out"))
+    gc.disable()
+    try:
+        top, p = _panel(app, review)
+        p.tree.selection_set("0")
+        top.update()
+        big = p._enlarge()
+        refs = [weakref.ref(p.pending), weakref.ref(p._full), weakref.ref(big)]
+        assert all(r() is not None for r in refs)
+        p.destroy()
+        top.destroy()
+        assert [r() is None for r in refs[:2]] == [True, True]
+        assert not big.winfo_exists()
+    finally:
+        gc.enable()
