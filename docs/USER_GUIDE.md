@@ -85,6 +85,18 @@ After review decisions, rules, the mapping, options or the drawing change, Resul
 
 The actions are **Open output folder**, **Open Google Earth file** (the combined KMZ when there is one), **Review remaining items** and **View full report**. All of them use the job shown.
 
+## The same result from the command line
+
+An export from the app uses the rule library plus your saved decisions. To get the same result from the command line, ask for the same decisions:
+
+```
+.venv\Scripts\python.exe cli.py ibm-export drawing.dxf out_folder --decisions user
+```
+
+`--decisions user` reads the decision store the app uses for that rule library. `--decisions path\to\file.decisions.json` reads a specific store, for example a copy kept with a project. The command prints the rule library, the decision store, its revision and how many decisions were applied, and records them in the job's `job.json`. With the same drawing, settings and decisions, it gives the same deliverables as the app.
+
+Without `--decisions` the command line uses the rule library alone, as it always did. If the store you name is missing, damaged or holds two decisions that contradict each other, nothing is converted and the message says why. The store is never treated as empty. `ibm-preflight` takes the same option.
+
 ## What the figures do not mean
 
 * An assigned category is not proof that the category is right.

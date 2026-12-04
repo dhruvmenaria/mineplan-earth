@@ -24,7 +24,11 @@ The main window opens on five steps in the left column. Short guide: `docs/USER_
    After a review save it says **Results need rebuilding** until the rebuild succeeds; the previous job stays.
 
 Review decisions are kept per user (`%APPDATA%\MinePlan Earth\ibm_rules\<template>.decisions.json`); rule-library
-files, including the shipped `ibm_engine/rules/default_template.json`, are only read. **Advanced** holds the main
+files, including the shipped `ibm_engine/rules/default_template.json`, are only read. The command line uses them only
+when asked: `cli.py ibm-export plan.dxf out --decisions user` (or `--decisions path\to\store.json`, also for
+`ibm-preflight`) builds the same rules as the app, prints the library, store and revision used, and records them in
+the job; without `--decisions` the command line uses the rule library alone, as before. A missing, damaged or
+conflicting store is refused. **Advanced** holds the main
 (legacy) converter with every earlier tool: layers, CRS, coordinate controls, AI review, government and grouped
 exports, verification and the IBM window. Its coverage figure belongs to that converter and does not include the
 review decisions made in the guided steps.

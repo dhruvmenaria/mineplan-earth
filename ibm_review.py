@@ -166,16 +166,51 @@ class RuleSources:
                 "rules_sha256": self.effective_sha256}
 
 
-def effective_rules(base_path=None):
-    """(rules dict, RuleSources): the base library with this user's saved decisions for its template appended.
-    The base file is only read. A saved decision already present in the base (a migrated copy) is not repeated."""
+def decision_conflicts(decisions):
+    """Messages for decisions that cannot both hold: the same signature and scope (and drawing), overlapping plate
+    kinds and different categories. The classifier would silently apply whichever comes first, so a rule set with
+    such a pair is refused instead (rulebook.add_decision never creates one)."""
+    groups = {}
+    for d in decisions:
+        scope = d.get("scope", "template")
+        key = (json.dumps(d.get("signature"), sort_keys=True), scope, d.get("source_sha256") if scope == "drawing" else None)
+        groups.setdefault(key, []).append(d)
+    out = []
+    for (sig, scope, _sha), ds in groups.items():
+        for a in range(len(ds)):
+            for b in range(a + 1, len(ds)):
+                d, e = ds[a], ds[b]
+                if d.get("feature") == e.get("feature"):
+                    continue
+                ka = set(d["plate_kinds"]) if d.get("plate_kinds") else None
+                kb = set(e["plate_kinds"]) if e.get("plate_kinds") else None
+                if ka is not None and kb is not None and not ka & kb:
+                    continue
+                s_ = json.loads(sig) or {}
+                out.append(f'{s_.get("type")} on layer {s_.get("layer")} (colour {s_.get("aci")}) is decided as {d.get("feature")} '
+                           f'(by {d.get("by")}, {d.get("date")}) and as {e.get("feature")} (by {e.get("by")}, {e.get("date")}) '
+                           f'for the same {scope} scope and plate kinds')
+    return out
+
+
+def effective_rules(base_path=None, store=None, require_store=False):
+    """(rules dict, RuleSources): the base library with saved decisions appended (base decisions first, then the
+    store's in the order saved: the classifier's precedence). The base file is only read. A saved decision already
+    present in the base (a migrated copy) is not repeated.
+
+    store: the decision store to use; None = this user's store for the library's template (what the app uses), or
+    a path to a store file. require_store: refuse when that store does not exist (an explicitly requested store is
+    never treated as empty). A damaged or foreign store file, and conflicting decisions, are refused (ValueError)."""
     base_path = Path(base_path or default_base_rules())
     raw = base_path.read_bytes()
     base = json.loads(raw.decode("utf-8"))
     rules = copy.deepcopy(base)
     rules.setdefault("decisions", [])
-    store = decisions_path(base)
+    store = Path(store) if store else decisions_path(base)
     doc = load_decision_store(store)
+    if doc is None and require_store:
+        raise ValueError(f"No decision store at {store}. Nothing was converted. Save review decisions in the app first, "
+                         "give the path of an existing store, or run without --decisions to use the rule library alone.")
     have = {_decision_key(d) for d in rules["decisions"]}
     applied, not_applicable = 0, []
     for d in (doc or {}).get("decisions", []):
@@ -187,6 +222,11 @@ def effective_rules(base_path=None):
         rules["decisions"].append(copy.deepcopy(d))
         have.add(_decision_key(d))
         applied += 1
+    conflicts = decision_conflicts(rules["decisions"])
+    if conflicts:
+        raise ValueError(f"The rule library {base_path} and the decision store {store} hold conflicting decisions; nothing "
+                         "was converted and no file was changed. Remove one decision of each pair:\n  "
+                         + "\n  ".join(conflicts[:10]) + (f"\n  … and {len(conflicts) - 10} more" if len(conflicts) > 10 else ""))
     src = RuleSources(base_path=str(base_path), base_sha256=_sha256_bytes(raw), base_version=base.get("version"),
                       base_decisions=len(base.get("decisions", [])), store_path=str(store), store_exists=doc is not None,
                       store_revision=int((doc or {}).get("revision", 0)), user_decisions_applied=applied,
@@ -485,6 +525,7 @@ class RunRequest:
     params: dict = field(default_factory=dict)
     overlays: bool = True
     dwg_converter: str = ""
+    decisions_store: str | None = None   # None: the user's store for the library's template; else that store file
 
     def engine_params(self):
         from ibm_engine.params import DEFAULT, Params
@@ -495,6 +536,8 @@ class RunRequest:
         rec = {"schema": REQUEST_SCHEMA, "source": self.source, "out_root": self.out_root, "rules_base": self.rules_base,
                "mapping": self.mapping, "params": dict(self.params), "overlays": bool(self.overlays),
                "dwg_converter": self.dwg_converter}
+        if self.decisions_store:
+            rec["decisions_store"] = self.decisions_store
         if sources is not None:
             rec["rules"] = sources.record()
         if mapping_sha256:
@@ -512,14 +555,15 @@ class RunRequest:
             raise ValueError("This job was not started with a recorded request (older version).")
         return cls(source=rec["source"], out_root=rec["out_root"], rules_base=rec["rules_base"], mapping=rec.get("mapping"),
                    params=dict(rec.get("params") or {}), overlays=bool(rec.get("overlays", True)),
-                   dwg_converter=rec.get("dwg_converter") or "")
+                   dwg_converter=rec.get("dwg_converter") or "", decisions_store=rec.get("decisions_store"))
 
 
 def prepare_run(request):
     """(rules dict, mapping dict, params, record) for pipeline.run / preflight: the effective rules and the request
     record that job.json keeps."""
     from ibm_engine.pipeline import load_mapping
-    rules, sources = effective_rules(request.rules_base)
+    rules, sources = effective_rules(request.rules_base, store=request.decisions_store,
+                                     require_store=bool(request.decisions_store))
     mapping = load_mapping(request.mapping) if request.mapping else None
     msha = file_sha256(request.mapping) if request.mapping else None
     return rules, mapping, request.engine_params(), request.record(sources, msha)
