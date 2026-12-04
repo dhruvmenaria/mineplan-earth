@@ -295,3 +295,39 @@ def test_export_with_unsaved_review_decisions_asks_first(shell, drawing, tmp_pat
     (title, text), = shell.boxes["ask"]
     assert title == "Unsaved review decisions" and "will not use them" in text
     assert shell.current == "review" and not (tmp_path / "out" / "jobs").exists()
+
+
+def test_every_step_says_what_is_active_and_results_say_what_opens(shell, drawing, tmp_path):
+    from guided_ui import context_lines
+    first, second = context_lines(shell.session)
+    assert first == "No drawing chosen" and "IBM mining-plan engine" in second and "(experimental)" in second
+    private = tmp_path / "plan.dxf"                                # its modification time is changed below
+    private.write_bytes(Path(drawing).read_bytes())
+    _start(shell, private, tmp_path)
+    if not shell.session.check_valid:
+        shell.run_check()
+        _pump(shell.app)
+    first, second = context_lines(shell.session)
+    assert "Drawing: plan.dxf" in first and "Job: none yet" in first and "Unresolved in the check: 9" in first
+    assert "Rules: default_template.json + no saved decisions yet" in second and str(tmp_path / "out") in second
+    shell.show("review")
+    panel = shell.pages["review"].panel
+    panel.tree.selection_set("0")
+    panel.feat.set("FENCE")
+    panel._set()
+    assert "1 review assignment(s) NOT SAVED" in shell.context.cget("text")
+    panel._clear()
+    shell.run_export("export")
+    _pump(shell.app)
+    text = shell.context.cget("text")
+    assert f"Job: {shell.session.job.name} (current)" in text and "Unresolved: 9" in text
+    res = shell.pages["results"]
+    out = IR.output_dir_of(shell.session.job)
+    assert f"Open output folder opens: {out}" in res.opens.cget("text")
+    assert "PROPOSED_ALL_YEAR_COMBINED" in res.opens.cget("text")
+    (Path(shell.session.source)).touch()                           # the drawing changes outside the app
+    shell.session._changed("external")
+    assert "(NEEDS REBUILDING)" in shell.context.cget("text")
+    shell.show("advanced")
+    assert "rules and decisions of the guided steps are not used here" in shell.context.cget("text")
+    shell.show("drawing")

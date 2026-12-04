@@ -45,6 +45,40 @@ def _hms(seconds):
     return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" if seconds >= 3600 else f"{seconds // 60}:{seconds % 60:02d}"
 
 
+def context_lines(session):
+    """Two lines for the top of every step: which drawing and job are active, how many objects stay unresolved,
+    whether review assignments are unsaved; which engine, rules (library + saved decisions and revision) and output
+    folder are used."""
+    s = session
+    if not s.source:
+        first = "No drawing chosen"
+    else:
+        first = f"Drawing: {Path(s.source).name}"
+        if s.job is not None:
+            summ = ibm_review.job_summary(s.job)
+            first += f"  ·  Job: {Path(s.job).name} ({'NEEDS REBUILDING' if s.job_reasons() else 'current'})"
+            n = summ.get("unresolved_items")
+            first += f"  ·  Unresolved: {n if n is not None else 'not listed'}"
+        else:
+            first += "  ·  Job: none yet"
+            res = (s.check or {}).get("result") or {}
+            n = ibm_review.unresolved_items(res["dir"]) if res.get("dir") else None
+            if n is not None:
+                first += f"  ·  Unresolved in the check: {n}"
+        if s.pending_decisions:
+            first += f"  ·  ✎ {s.pending_decisions} review assignment(s) NOT SAVED"
+    from ibm_engine import ENGINE_VERSION
+    try:
+        _rules, src = ibm_review.effective_rules(s.settings.rules_base)
+        rules = (f"{Path(src.base_path).name} + {src.user_decisions_applied} saved decision(s), revision {src.store_revision}"
+                 if src.store_exists else f"{Path(src.base_path).name} + no saved decisions yet")
+    except (OSError, ValueError) as exc:
+        rules = f"⚠ cannot be used: {str(exc).splitlines()[0][:160]}"
+    second = (f"Engine: IBM mining-plan engine {ENGINE_VERSION} (experimental)  ·  Rules: {rules}"
+              + (f"  ·  Output folder: {s.settings.out_root}" if s.settings.out_root else ""))
+    return first, second
+
+
 class Collapsible(ttk.Frame):
     """A titled section that starts closed; details and overrides live here so the default view stays short."""
 
@@ -574,6 +608,8 @@ class ResultsPage(Page):
         self.btn_review = actions.add(ttk.Button(actions, text="Review remaining items", command=lambda: self.shell.show("review")))
         self.btn_report = actions.add(ttk.Button(actions, text="View full report", command=self.open_report))
         self.actions = actions
+        self.opens = ttk.Label(self, text="", style="Muted.TLabel", wraplength=900, justify="left")
+        self.opens.pack(anchor="w", pady=(4, 0))
         holder = ttk.Frame(self)
         holder.pack(fill="both", expand=True, pady=(8, 0))
         canvas = tk.Canvas(holder, highlightthickness=0, bg="#ffffff")
@@ -611,6 +647,10 @@ class ResultsPage(Page):
         job = s.job
         for b in (self.btn_folder, self.btn_earth, self.btn_review, self.btn_report):
             b.configure(state="normal" if job is not None else "disabled")
+        out = self._out()
+        earth = ibm_review.google_earth_file(out) if out else None
+        self.opens.configure(text=(f"Open output folder opens: {out}\nOpen Google Earth file opens: "
+                                   f"{Path(earth).relative_to(out) if earth else 'no KMZ in this job'}") if out else "")
         if job is None:
             msg = "No export of this drawing in the output folder yet." if s.source else "Choose a drawing first."
             if s.outcome:
@@ -673,6 +713,10 @@ class GuidedShell(ttk.Frame):
         self.bar.pack(side="bottom", fill="x")
         self.content = ttk.Frame(self, style="TFrame")
         self.content.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        # what is active, on every step: drawing, job, unresolved count, unsaved decisions, engine, rules, output folder
+        self.context = ttk.Label(self.content, text="", style="Context.TLabel", justify="left", wraplength=1000,
+                                 padding=(22, 8, 22, 0))
+        self.context.pack(side="top", fill="x")
         self.nav_buttons = {}
         for name, label in STEPS:
             b = ttk.Button(self.nav, text=label, style="Nav.TButton", command=lambda n=name: self.show(n))
@@ -719,6 +763,7 @@ class GuidedShell(ttk.Frame):
         st.configure("Warn.TLabel", foreground="#7a3d00")
         st.configure("Bar.TLabel", background="#f7fafb", foreground="#3d5961")
         st.configure("Link.TButton", padding=(2, 4), background="#ffffff", foreground="#08746b", borderwidth=0)
+        st.configure("Context.TLabel", background="#ffffff", foreground="#3d5961", font=("Segoe UI", 9))
         st.configure("TRadiobutton", background="#ffffff")
         st.map("TRadiobutton", background=[("active", "#ffffff")])
 
@@ -779,6 +824,12 @@ class GuidedShell(ttk.Frame):
             self.primary_btn.pack_forget()
         self.cancel_button.configure(state="normal" if self.app.busy else "disabled")
         self.app.header_state.set(f"{Path(s.source).name} — {s.state_label}" if s.source else "No drawing chosen")
+        if self.current == "advanced":
+            self.context.configure(text="Advanced: the main (legacy) converter and earlier tools. It uses its own legend "
+                                        "matching and review windows; the rules and decisions of the guided steps are not "
+                                        "used here, and its coverage figure is not the guided result.")
+        else:
+            self.context.configure(text="\n".join(context_lines(s)))
         if not self.app.busy:
             self.activity.configure(text=self._idle_text())
 

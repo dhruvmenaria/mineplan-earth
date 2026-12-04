@@ -45,9 +45,9 @@ class SignatureReviewPanel(ttk.Frame):
         self._pictures, self._pic = [], 0
         keys = [""] + sorted(rules["features"])
 
-        intro = ttk.Label(self, text="Each row is one style of object that the plate index and the rule library do not explain. "
-                                     "Selecting a row decides nothing: look at its pictures and evidence, assign a category only "
-                                     "when you are sure, and leave the rest unresolved.", wraplength=900)
+        intro = ttk.Label(self, text="Each row is one style of object nothing explains. Selecting it decides nothing: assign a "
+                                     "category only when the pictures and evidence make you sure; leave the rest unresolved.",
+                          wraplength=900)
         intro.pack(side="top", anchor="w")
         self.bind("<Configure>", lambda e: intro.configure(wraplength=max(200, e.width - 24)), add="+")
         # the form is packed at the bottom before the table, so the table gives up space first and every control
@@ -56,12 +56,12 @@ class SignatureReviewPanel(ttk.Frame):
         form.pack(side="bottom", fill="x", pady=(6, 0))
         self.form_row = row1 = FlowRow(form, gap=6)
         row1.pack(side="top", fill="x")
-        row1.add(ttk.Button(row1, text="Preview", command=self._preview))
+        # (the export's whole-plate preview, when there is one, is shown in the picture area; _preview opens its file)
         pair = ttk.Frame(row1)
         ttk.Label(pair, text="Category:").pack(side="left")
         self.feat = ttk.Combobox(pair, values=keys, state="readonly", width=13)
         self.feat.pack(side="left", padx=4)
-        row1.add(pair, gap_before=12)
+        row1.add(pair)
         pair = ttk.Frame(row1)
         ttk.Label(pair, text="Scope:").pack(side="left")
         self.scope = ttk.Combobox(pair, values=["drawing", "template"], state="readonly", width=8)
