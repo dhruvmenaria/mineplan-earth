@@ -545,3 +545,79 @@ def compare_jobs(before, after):
     return {"comparable": not why, "why_not": why,
             "unresolved_before": before.get("unresolved_items"), "unresolved_after": after.get("unresolved_items"),
             "decisions_before": before.get("rules_decisions"), "decisions_after": after.get("rules_decisions")}
+
+
+# ---------------------------------------------------------------------------------------------- results overview
+def deliverables(output_dir):
+    """KMZ and shapefile ZIP files of an output folder (relative path, bytes), combined KMZ first."""
+    out = Path(output_dir)
+    files = [p for p in out.rglob("*") if p.is_file() and p.suffix.lower() in (".kmz", ".zip") and "batches" not in p.parts]
+    files.sort(key=lambda p: (0 if "COMBINED" in p.name.upper() else 1 if p.suffix.lower() == ".kmz" else 2, str(p)))
+    return [(str(p.relative_to(out)).replace("\\", "/"), p.stat().st_size) for p in files]
+
+
+def google_earth_file(output_dir):
+    """The KMZ to open first: the combined all-year KMZ when there is one, else the first plate KMZ."""
+    kmz = [rel for rel, _ in deliverables(output_dir) if rel.lower().endswith(".kmz")]
+    return Path(output_dir) / kmz[0] if kmz else None
+
+
+def result_overview(job_dir):
+    """The Results page's fields, each a separate answer: what was produced, what stays unresolved, what the engine
+    checked, and what is NOT established (independent accuracy, professional review, submission suitability).
+    Never one score; coverage is not presented as correctness."""
+    s = job_summary(job_dir)
+    out = Path(s["output_dir"]) if s["output_dir"] else None
+    man = (_read_json(out / "run_manifest.json", {}) or {}) if out else {}
+    st = s.get("statuses") or man.get("statuses") or {}
+    files, checks = st.get("files") or {}, st.get("checks") or {}
+    review, submission = st.get("review") or {}, st.get("submission") or {}
+    req = s.get("request") or {}
+    rules = req.get("rules") or {}
+    F = []
+    src = s.get("source") or "—"
+    F.append(("Drawing", f"{Path(src).name} (SHA-256 {str(s.get('source_sha256') or '')[:12]}…)"))
+    F.append(("Engine", f"IBM mining-plan engine {s.get('engine') or '—'}, {s.get('mode') or '—'}"))
+    if rules:
+        F.append(("Rules", f"{Path(rules.get('base_path') or '').name or '—'}: the run received {rules.get('decisions', '—')} "
+                           f"decision(s), {rules.get('user_decisions_applied', 0)} from your decision store "
+                           f"(revision {rules.get('store_revision', 0)})"))
+    else:
+        F.append(("Rules", f"{s.get('rules_decisions', '—')} decision(s) (rule source not recorded by this older job)"))
+    F.append(("Job", f"{s['job_id']}, finished {s.get('finished') or '—'}"))
+    F.append(("Output folder", str(out) if out else "—"))
+    if files:
+        done = f"{files.get('plates_exported', '—')} of {files.get('plates_requested', '—')} plate(s) exported"
+        if files.get("complete"):
+            F.append(("Output completeness", f"Complete: {done}."))
+        else:
+            gaps = [f"{k}: {v}" for k, v in (files.get("not_exported") or {}).items()] + list(files.get("omitted") or [])
+            F.append(("Output completeness", f"INCOMPLETE: {done}. " + "; ".join(gaps)[:600]))
+        years = files.get("year_shapefiles") or {}
+        if years:
+            from ibm_engine.report import YEAR_STATUS_LABEL
+            F.append(("Year shapefiles", "; ".join(f"{n}: {YEAR_STATUS_LABEL.get(y.get('status'), y.get('status'))}"
+                                                   + (" (review)" if y.get("review") else "") for n, y in sorted(years.items()))))
+    n = s.get("unresolved_items")
+    F.append(("Unresolved items", "not listed by this job" if n is None else
+              f"{n} map item(s) kept unresolved, not guessed — review them" if n else "none: every map item matched the "
+              "index, a rule or a saved decision"))
+    F.append(("Classification coverage", "Not computed by this engine. Unresolved items are counted instead; an assigned "
+                                         "category is not a check that it is right."))
+    reds = man.get("red_reasons") or []
+    F.append(("Drawing / geometry issues", f"Verdict {s.get('verdict') or '—'}; "
+              + (f"{len(reds)} kind(s) of 🔴 item: " + "; ".join(reds)[:500] if reds else "no 🔴 item")
+              + ". Details in QA_REPORT.md and DWG_CORRECTIONS.md."))
+    failed = checks.get("failed") or []
+    F.append(("Internal checks", "All passed (source ledger, conservation, round trip, projection, area, written KMZ, "
+                                 "coordinate controls)" if checks.get("passed") else "FAILED: " + ", ".join(failed)))
+    coord = "coordinate controls" not in failed and "lease boundary not established" not in failed
+    F.append(("Coordinate evidence", ("The coordinate-control check passed: the placed lease agrees with the coordinates "
+                                      "the drawing (or the mapping file) supplies. That is agreement with the drawing, not "
+                                      "survey accuracy.") if coord and checks
+              else "The coordinate-control check did not pass; see QA_REPORT.md." if checks else "—"))
+    F.append(("Independent accuracy", "Not measured: no independent survey checkpoints or signed reference labels."))
+    F.append(("Professional review", f"Required — {review.get('items', '—')} item(s) flagged. "
+                                     f"{review.get('why') or 'The engine checks internal consistency only.'}"))
+    F.append(("Submission suitability", submission.get("note") or "Not assessed."))
+    return F

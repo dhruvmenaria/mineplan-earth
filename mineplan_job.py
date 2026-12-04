@@ -70,6 +70,34 @@ class BusyError(RuntimeError):
     pass
 
 
+def key_of_record(rec):
+    """Request key of a request record (RunRequest.record, as kept in job.json and PREFLIGHT.json): everything that
+    changes a check or a conversion's content; the output folder, overlay pictures and the DWG backend path do not."""
+    r = dict(rec or {})
+    r["rules_sha256"] = (r.pop("rules", None) or {}).get("rules_sha256")
+    for k in ("out_root", "overlays", "dwg_converter"):
+        r.pop(k, None)
+    return hashlib.sha256(json.dumps(r, sort_keys=True, default=str).encode()).hexdigest()
+
+
+CHECK_RESULT = "CHECK_RESULT.json"
+
+
+def find_check(out_root, key):
+    """The newest completed check under <out_root>/preflight/ made with this request key, or None."""
+    root = Path(out_root or "") / "preflight"
+    if not out_root or not root.is_dir():
+        return None
+    for d in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True):
+        meta = ibm_review._read_json(d / "PREFLIGHT.json", {}) or {}
+        if meta.get("status") != "completed" or not meta.get("request") or key_of_record(meta["request"]) != key:
+            continue
+        res = ibm_review._read_json(d / CHECK_RESULT, None)
+        if res:
+            return res
+    return None
+
+
 class Session:
     def __init__(self, rules_base=None):
         self.source = None                       # absolute path of the drawing the user chose
@@ -107,20 +135,15 @@ class Session:
         req = self.request()
         if req is None:
             return None
-        rec = req.record()
         try:
             _rules, src = ibm_review.effective_rules(req.rules_base)
-            rec["rules_sha256"] = src.effective_sha256
-        except (OSError, ValueError) as exc:
-            rec["rules_error"] = str(exc)
-        if req.mapping:
-            try:
-                rec["mapping_sha256"] = ibm_review.file_sha256(req.mapping)
-            except OSError:
-                rec["mapping_sha256"] = None
-        for k in ("out_root", "overlays", "dwg_converter"):  # where results go and pictures do not change a check
-            rec.pop(k, None)
-        return hashlib.sha256(json.dumps(rec, sort_keys=True, default=str).encode()).hexdigest()
+        except (OSError, ValueError):
+            src = None
+        try:
+            msha = ibm_review.file_sha256(req.mapping) if req.mapping else None
+        except OSError:
+            msha = "unreadable"
+        return key_of_record(req.record(src, msha))
 
     # ------------------------------------------------------------------ changes
     def set_source(self, path):

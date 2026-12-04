@@ -367,6 +367,7 @@ def _sizes(top):
 
 def test_main_window_actions_and_status_are_visible_at_default_and_minimum_size(app):
     restore = _shown(app)
+    app.shell.show("advanced")                  # the main converter's actions are on the Advanced page of the shell
     try:
         default_size, minimum = _sizes(app)
         actions = [w for w, _ in app.action_row.items] + [app.cancel_button]
@@ -376,6 +377,7 @@ def test_main_window_actions_and_status_are_visible_at_default_and_minimum_size(
         assert len(app.action_row.rows()) >= 2                  # at the minimum width the actions wrap, none is hidden
         app.geometry(f"{default_size[0]}x{default_size[1]}")
     finally:
+        app.shell.show("drawing")
         restore()
 
 
