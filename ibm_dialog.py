@@ -550,8 +550,19 @@ class IBMDialog(tk.Toplevel):
                 existing.destroy()
         except tk.TclError:
             pass
-        self._review_window = SignatureReview(self, review, base, on_saved=self._after_save)
+        self._review_window = SignatureReview(self, review, base, on_saved=self._after_save, on_recheck=self._recheck)
         return self._review_window
+
+    def _recheck(self):
+        """'Run check again' in a review whose evidence does not fit the job: close it and run the pre-flight with this
+        window's drawing, folder and options."""
+        w = getattr(self, "_review_window", None)
+        try:
+            if w is not None and w.winfo_exists():
+                w.destroy()
+        except tk.TclError:
+            pass
+        self._preflight()
 
     def _after_save(self, summary, rebuild):
         """A review save: say what was saved, mark the shown result out of date, and rebuild it if asked."""
@@ -570,13 +581,13 @@ class SignatureReview(tk.Toplevel):
     unresolved signature is, once; decisions are saved with date, name and scope (guide 8.2). Default scope is this
     drawing only; 'template' makes a decision apply to every drawing of this drafting style."""
 
-    def __init__(self, parent, rows, rules_path, out_dir=None, on_saved=None):
+    def __init__(self, parent, rows, rules_path, out_dir=None, on_saved=None, on_recheck=None):
         from review_panel import SignatureReviewPanel
         super().__init__(parent)
         self.on_saved = on_saved
         self.title("Review unresolved signatures — decide once, saved as a rule decision")
         self.default_size = fit_window(self, 1000, 600, 720, 460)
-        self.panel = SignatureReviewPanel(self, rows, rules_path, out_dir, on_saved=self._saved)
+        self.panel = SignatureReviewPanel(self, rows, rules_path, out_dir, on_saved=self._saved, on_recheck=on_recheck)
         self.panel.pack(fill="both", expand=True, padx=10, pady=10)
         for name in ("rows", "tree", "feat", "scope", "by", "save_btn", "save_only_btn", "form_row", "save_row", "pending",
                      "assign_btn", "clear_btn"):

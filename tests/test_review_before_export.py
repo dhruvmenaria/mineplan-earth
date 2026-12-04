@@ -73,7 +73,7 @@ def test_a_job_review_uses_the_evidence_of_the_same_drawings_check(drawing, tmp_
     check = _check(drawing, out)
     R = pipeline.run(drawing, out, overlays=False, log=lambda s: None)
     review = IR.load_review(R["job_dir"])
-    assert review.evidence_dir == str(check) and "same SHA-256" in review.evidence_note
+    assert review.evidence_dir == str(check) and "same drawing and configuration" in review.evidence_note
     assert all(r.get("evidence") for r in review.rows)
     other = tmp_path / "other.dxf"
     other.write_bytes(Path(drawing).read_bytes() + b"\n999\nchanged\n")    # another drawing (other bytes) in that folder
@@ -215,4 +215,6 @@ def test_review_before_the_first_export_with_plate_kind_decisions(app, boxes, tm
     assert [(d["feature"], d["plate_kinds"]) for d in store["decisions"]] == [("FENCE", ["year"]), ("WALL", ["surface"])]
     review = IR.load_review(s.job)
     assert [r["layer"] for r in review.rows] == ["ODDITY"]                 # every MYSTERY object is decided
-    assert review.evidence_dir and all(r.get("evidence") for r in review.rows)
+    # the check was made before these decisions, so its pictures do not fit the job: withheld, with the reason
+    assert review.evidence_dir is None and review.evidence_refused
+    assert "the rule library or the saved decisions differ" in review.evidence_note and IR.RECHECK in review.evidence_note

@@ -26,12 +26,16 @@ class SignatureReviewPanel(ttk.Frame):
     COLUMNS = ("items", "type", "layer", "colour", "linetype", "pattern/block", "plates", "evidence", "category", "scope")
 
     def __init__(self, master, rows, rules_path, out_dir=None, on_saved=None, on_pending=None, messages=None,
-                 rebuild_label="Save decisions and rebuild export"):
+                 rebuild_label="Save decisions and rebuild export", on_recheck=None):
         super().__init__(master)
         self.evidence_note = ""
+        self.evidence_refused = False
+        no_evidence = False
         if isinstance(rows, ibm_review.Review):
             out_dir = out_dir or rows.output_dir
             self.evidence_note = rows.evidence_note
+            self.evidence_refused = rows.evidence_refused
+            no_evidence = rows.evidence_dir is None
             rows = rows.rows
         self.rules_path = rules_path
         rules, self.sources = ibm_review.effective_rules(rules_path)
@@ -128,6 +132,10 @@ class SignatureReviewPanel(ttk.Frame):
         self.picture.pack(side="top", fill="both", expand=True, pady=(4, 0))
         self.picture_note = ttk.Label(side, text="", foreground="#667b83", wraplength=PREVIEW_PX)
         self.picture_note.pack(side="bottom", anchor="w")
+        # without usable evidence (none, or a check that does not fit this job): say why and offer a new check
+        self.recheck_btn = ttk.Button(side, text="Run check again", command=on_recheck or (lambda: None))
+        if on_recheck is not None and no_evidence:
+            self.recheck_btn.pack(side="bottom", anchor="w", pady=(4, 0))
         self.picture.bind("<Button-1>", lambda _e: self._enlarge())
         self._full = None
         self._fitted_for = None
@@ -250,8 +258,9 @@ class SignatureReviewPanel(ttk.Frame):
             b.configure(state="normal" if many else "disabled")
         if not self._pictures:
             self.caption.configure(text="No pictures for this row.")
-            self.picture.configure(image="", text="No picture is available for this row (see the evidence below for why "
-                                                  "and what to do instead).", width=40, height=6)
+            why = (self.evidence_note[:1].upper() + self.evidence_note[1:] + "." if self.evidence_refused and self.evidence_note
+                   else "No picture is available for this row (the evidence beside it says why and what to do instead).")
+            self.picture.configure(image="", text=why, width=40, height=6)
             self.picture_note.configure(text="")
             return
         caption, path, note = self._pictures[self._pic]

@@ -378,9 +378,9 @@ class ReviewPage(Page):
     def _source(self):
         """What is reviewed: the shown job's list, or before any export the check's list (same classification)."""
         s = self.session
-        if s.job is not None:
-            return ("job", str(s.job))
         res = (s.check or {}).get("result") or {}
+        if s.job is not None:                   # a new check may bring evidence that fits the job: reload then
+            return ("job", str(s.job), res.get("dir"))
         if res.get("dir") and (Path(res["dir"]) / "new_signatures.json").is_file():
             return ("check", res["dir"])
         return None
@@ -412,7 +412,8 @@ class ReviewPage(Page):
             self.panel = SignatureReviewPanel(
                 self.holder, review, base, on_saved=self._saved,
                 on_pending=lambda n: None if self._building else self.session.set_pending(n),
-                rebuild_label="Save decisions and rebuild export" if src[0] == "job" else "Save decisions and export")
+                rebuild_label="Save decisions and rebuild export" if src[0] == "job" else "Save decisions and export",
+                on_recheck=self.shell.run_check if src[0] == "job" else None)
             self.panel.pack(fill="both", expand=True)
         except (OSError, ValueError) as exc:
             self._panel_error = f"Review cannot load the saved decisions: {exc}"

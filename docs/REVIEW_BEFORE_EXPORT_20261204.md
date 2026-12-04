@@ -59,7 +59,15 @@ Measured on a synthetic plan in this session: 21 MB, 6 batches, 24,000 unknown o
 3. Assign a category only when sure, and limit it with **Applies on** if the meaning differs between plate kinds. Otherwise leave the row unresolved. The decision applies to every object of the style in its scope.
 4. **Save decisions and export.** The first export already uses them.
 
-After an export, the review of that job uses the evidence of the newest check of the same drawing (same SHA-256) in its output folder. Evidence of another drawing is never used. With no evidence, the review says why and what to do instead.
+After an export, the review of that job uses the evidence of the newest check in its output folder that **fits the job**:
+
+* the same drawing content (SHA-256);
+* the same engine and evidence version;
+* the same configuration hash. This is the engine's own `config_hash` over the rule library and saved decisions as content, the mapping as content, and every processing setting. It is recorded by the check before anything runs, exactly as an export records it.
+
+Correct handles are not enough, because the pictures, plate kinds, variants and "Applies on" choices come from the check's own plates and classification.
+
+When no check fits, the pictures and evidence are withheld, and the review names what differs: drawing, engine, rule library or saved decisions (with the store revisions), mapping, or the processing settings that changed. It then offers **Run check again**. Evidence without provenance is never reused by a job; that includes files written by the first version of this feature. A check's own review always shows its own evidence. Saving decisions after a check therefore withholds that check's pictures from the next job until the check is run again with those decisions.
 
 ## Tests run in this session
 

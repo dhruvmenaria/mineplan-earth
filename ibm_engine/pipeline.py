@@ -684,6 +684,10 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     t0 = time.time()
     rules = rules if isinstance(rules, dict) else load_rules(rules)
     mapping = mapping if isinstance(mapping, (dict, type(None))) else load_mapping(mapping)
+    prov = None
+    if evidence:                                      # identities taken before anything runs, as run() takes them
+        from . import review_evidence
+        prov = review_evidence.provenance(None, rules, mapping, params, request)
     chosen = Path(source or dxf)
     size_mb = os.path.getsize(dxf) / 2 ** 20
     batched = params.batched_mode == "batched" or (params.batched_mode == "auto" and size_mb > params.batched_above_mb)
@@ -753,7 +757,7 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
         json.dump(sig_rows, fh, ensure_ascii=False, indent=1)
     if evidence and evidence_rows is not None:
         from . import review_evidence
-        doc = review_evidence.write(job, evidence_rows, evidence_sha)
+        doc = review_evidence.write(job, evidence_rows, evidence_sha, provenance=dict(prov, source_sha256=evidence_sha))
         meta["review_evidence"] = {"file": review_evidence.FILE, "rows": len(doc["rows"]),
                                    "pictures": sum(1 for ev in doc["rows"].values()
                                                    for x in ev["examples"] + ev["overviews"] if x.get("picture"))}

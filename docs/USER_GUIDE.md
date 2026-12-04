@@ -19,7 +19,7 @@ The result of a check is reused while the drawing, the rule library, your saved 
 
 ## 3. Review
 
-The Review step lists the kinds of object that neither the plate index nor the rule library could classify. Before the first export it uses the check's list: the check classifies the drawing the same way an export does. After an export it uses the shown job's list, with the evidence of the newest check of the same drawing. Each row is one style: a type, layer, colour and line type, with its number of objects and its plates.
+The Review step lists the kinds of object that neither the plate index nor the rule library could classify. Before the first export it uses the check's list: the check classifies the drawing the same way an export does. After an export it uses the shown job's list, with the evidence of the newest check of the same drawing made with the same rules, saved decisions, mapping and settings. If no check fits, the pictures are withheld, the review says what differs, and **Run check again** makes a check that fits. Each row is one style: a type, layer, colour and line type, with its number of objects and its plates.
 
 Select a row. You do not need AutoCAD:
 

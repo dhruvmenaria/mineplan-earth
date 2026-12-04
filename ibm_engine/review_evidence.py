@@ -39,7 +39,7 @@ CONTEXT_M = 25.0               # least margin around an example, metres
 NEAR_TEXTS = 8
 FOLDER = "review_evidence"
 FILE = "review_evidence.json"
-SCHEMA = "mineplan-review-evidence/1"
+SCHEMA = "mineplan-review-evidence/2"          # /2 adds "provenance"; a /1 file (no provenance) is never reused by a job
 LETTERS = "ABCDEFGH"
 
 
@@ -471,9 +471,25 @@ def merge(evs):
     return m
 
 
-def write(folder, evidence_by_key, source_sha256, pictures=True):
-    """folder/review_evidence.json: {schema, source_sha256, rows: {sig_id: evidence}}."""
-    doc = {"schema": SCHEMA, "source_sha256": source_sha256, "pictures": bool(pictures),
+def provenance(source_sha256, rules, mapping, params, request=None):
+    """What the evidence depends on, as content identities: the drawing (SHA-256), the engine's configuration hash
+    (rule library and saved decisions as content, mapping as content, every processing setting, engine version),
+    the components of that hash for explanations, and the evidence schema. A job may show this evidence only when
+    its own drawing and configuration hash are the same (ibm_review.evidence_compatibility)."""
+    from . import ENGINE_VERSION
+    from .pipeline import config_hash
+
+    def h(obj):
+        return None if obj is None else hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+                                                      .encode("utf-8")).hexdigest()
+    return {"source_sha256": source_sha256, "config_sha256": config_hash(rules, mapping, params), "engine": ENGINE_VERSION,
+            "evidence_schema": SCHEMA, "rules_sha256": h(rules), "mapping_sha256": h(mapping), "params": params.as_dict(),
+            "request": request}
+
+
+def write(folder, evidence_by_key, source_sha256, pictures=True, provenance=None):
+    """folder/review_evidence.json: {schema, source_sha256, provenance, rows: {sig_id: evidence}}."""
+    doc = {"schema": SCHEMA, "source_sha256": source_sha256, "pictures": bool(pictures), "provenance": provenance,
            "limits": {"examples": MAX_EXAMPLES, "overviews": MAX_OVERVIEWS, "context_objects": MAX_CONTEXT,
                       "markers": MAX_MARKERS, "rows_with_pictures": MAX_ROWS_WITH_PICTURES, "context_m": CONTEXT_M},
            "rows": {ev["sig_id"]: ev for ev in evidence_by_key.values() if ev}}

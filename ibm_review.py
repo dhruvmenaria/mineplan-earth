@@ -278,6 +278,7 @@ class Review:
     files: list
     evidence_dir: str | None = None              # the check whose review_evidence.json describes these rows
     evidence_note: str = ""                      # where the evidence comes from, or why there is none
+    evidence_refused: bool = False               # a check's evidence exists but does not fit this job (see find_evidence)
 
     @property
     def unresolved_items(self):
@@ -290,39 +291,94 @@ def load_review(path):
     review = _load_rows(path)
     if (Path(path) / "PREFLIGHT.json").is_file():          # a check folder: its own evidence
         attach_evidence(review, Path(path), "made by this check")
-    elif review.job_dir:                                    # a job: the newest check of the same drawing in its folder
-        folder = find_evidence(Path(review.job_dir).parent.parent, review.source_sha256)
+    elif review.job_dir:                                    # a job: a check of the same drawing AND configuration only
+        folder, note, refused = find_evidence(Path(review.job_dir).parent.parent, review.source_sha256, review.job_dir)
         if folder is not None:
-            attach_evidence(review, folder, f"made by the check {folder.name} of the same drawing (same SHA-256)")
+            attach_evidence(review, folder, note)
         else:
-            review.evidence_note = ("no check of this drawing in this output folder has review evidence; run the check "
-                                    "(Checks) to get examples and pictures")
+            review.evidence_note, review.evidence_refused = note, refused
     return review
 
 
 EVIDENCE_FILE = "review_evidence.json"
-EVIDENCE_SCHEMA = "mineplan-review-evidence/1"
+EVIDENCE_SCHEMAS = ("mineplan-review-evidence/1", "mineplan-review-evidence/2")   # readable for a check's own review
+REUSABLE_EVIDENCE = "mineplan-review-evidence/2"   # the only schema a job may reuse (it records its provenance)
+RECHECK = "Run the check again to see pictures and evidence made with this job's drawing and configuration."
 
 
 def _evidence_doc(folder):
     doc = _read_json(Path(folder) / EVIDENCE_FILE, None)
-    if not isinstance(doc, dict) or doc.get("schema") != EVIDENCE_SCHEMA or not isinstance(doc.get("rows"), dict):
+    if not isinstance(doc, dict) or doc.get("schema") not in EVIDENCE_SCHEMAS or not isinstance(doc.get("rows"), dict):
         return None
     return doc
 
 
-def find_evidence(out_root, source_sha256):
-    """The newest completed check under <out_root>/preflight/ whose review evidence is of this drawing (same SHA-256),
-    or None. The same drawing has the same objects and handles, whatever rules were used later."""
+def evidence_compatibility(doc, job_dir):
+    """Why a check's evidence must not be shown for this job ([] = it may). Pictures, plate kinds, variants and the
+    'Applies on' choices come from the check's own plates and classification, so correct handles are not enough: the
+    check and the job must have the same drawing content (SHA-256), the same engine and evidence version, and the
+    same configuration hash (the engine's config_hash over the rule library and saved decisions as content, the
+    mapping as content and every processing setting). Missing provenance on either side refuses."""
+    prov = doc.get("provenance") if isinstance(doc, dict) else None
+    need = ("source_sha256", "config_sha256", "engine", "evidence_schema")
+    if not isinstance(prov, dict) or not all(prov.get(k) for k in need):
+        return ["the check does not record the configuration its evidence was made with (made by an earlier version)"]
+    meta = _read_json(Path(job_dir) / "job.json", {}) or {}
+    if not meta.get("source_sha256") or not meta.get("config_sha256") or not meta.get("engine"):
+        return ["the job does not record its drawing, configuration or engine"]
+    out = output_dir_of(job_dir)
+    man = (_read_json(out / "run_manifest.json", {}) or {}) if out else {}
+    reasons = []
+    if prov["source_sha256"] != meta["source_sha256"]:
+        reasons.append("the check is of another drawing (different SHA-256)")
+    if prov["evidence_schema"] != REUSABLE_EVIDENCE:
+        reasons.append(f"the evidence is of another version ({prov['evidence_schema']})")
+    if prov["engine"] != meta["engine"]:
+        reasons.append(f"the check was made by engine {prov['engine']}, the job by engine {meta['engine']}")
+    if prov["config_sha256"] != meta["config_sha256"]:
+        detail = []
+        req, creq = meta.get("request") or {}, prov.get("request") or {}
+        jrules = (req.get("rules") or {}).get("rules_sha256") or man.get("rules_sha256")
+        if jrules and prov.get("rules_sha256") and jrules != prov["rules_sha256"]:
+            crev, jrev = (creq.get("rules") or {}).get("store_revision"), (req.get("rules") or {}).get("store_revision")
+            detail.append("the rule library or the saved decisions differ"
+                          + (f" (decision store revision {crev} at the check, {jrev} for the job)"
+                             if crev is not None and jrev is not None and crev != jrev else ""))
+        if ("mapping_sha256" in req or "mapping_sha256" in creq) and req.get("mapping_sha256") != creq.get("mapping_sha256"):
+            detail.append("the mapping differs")
+        elif req and creq and bool(req.get("mapping")) != bool(creq.get("mapping")):
+            detail.append("the mapping differs")
+        jparams = man.get("params")
+        if isinstance(jparams, dict) and isinstance(prov.get("params"), dict) and jparams != prov["params"]:
+            keys = sorted(k for k in set(jparams) | set(prov["params"]) if jparams.get(k) != prov["params"].get(k))
+            detail.append("processing settings differ (" + ", ".join(keys[:6]) + (" …" if len(keys) > 6 else "") + ")")
+        reasons.append("the configuration differs: " + ("; ".join(detail) if detail else
+                                                        "rule library, saved decisions, mapping or settings"))
+    return reasons
+
+
+def find_evidence(out_root, source_sha256, job_dir):
+    """(check folder or None, note, refused): the newest completed check under <out_root>/preflight/ whose evidence
+    fits this job (evidence_compatibility). When checks of the same drawing exist but none fits, nothing is reused:
+    refused is True and the note says why (from the newest such check) and to run the check again."""
     root = Path(out_root) / "preflight"
-    if not source_sha256 or not root.is_dir():
-        return None
-    for d in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True):
-        meta = _read_json(d / "PREFLIGHT.json", {}) or {}
-        doc = _evidence_doc(d) if meta.get("status") == "completed" else None
-        if doc and doc.get("source_sha256") == source_sha256:
-            return d
-    return None
+    same = []
+    if source_sha256 and root.is_dir():
+        for d in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True):
+            meta = _read_json(d / "PREFLIGHT.json", {}) or {}
+            doc = _evidence_doc(d) if meta.get("status") == "completed" else None
+            if doc and doc.get("source_sha256") == source_sha256:
+                same.append((d, doc))
+    if not same:
+        return None, ("no check of this drawing in this output folder has review evidence; run the check (Checks) to "
+                      "get examples and pictures"), False
+    for d, doc in same:
+        if not evidence_compatibility(doc, job_dir):
+            return d, f"made by the check {d.name} of the same drawing and configuration", False
+    d, doc = same[0]
+    why = "; ".join(evidence_compatibility(doc, job_dir))
+    return None, (f"pictures and evidence are withheld: the newest check of this drawing ({d.name}) does not fit this job — "
+                  f"{why}. {RECHECK}"), True
 
 
 def attach_evidence(review, folder, note):
