@@ -167,3 +167,20 @@ def test_a_changed_drawing_marks_the_result_out_of_date(drawing, tmp_path):
     with open(copy, "a", encoding="utf-8") as fh:
         fh.write("\n")
     assert "the drawing file changed" in IR.job_staleness(job)
+
+
+@pytest.mark.parametrize("mode", ["single", "batched"])
+def test_the_check_lists_the_same_unknown_signatures_as_the_export(drawing, tmp_path, mode):
+    """The pre-flight classifies like an export, so its signature list can be reviewed before the first export (one
+    export saved on a large drawing). Previews exist only after an export with overlay pictures."""
+    req = _request(drawing, tmp_path / "out", mode)
+    rules, mapping, params, record = IR.prepare_run(req)
+    res = pipeline.preflight(req.source, req.out_root, mapping=mapping, rules=rules, params=params, log=lambda s: None,
+                             request=record)
+    checked = IR.load_review(res["dir"])
+    exported = IR.load_review(_convert(req))
+    strip = lambda rows: sorted(({k: v for k, v in r.items() if k not in ("preview", "batches")} for r in rows), key=str)  # noqa: E731
+    assert checked.unresolved_items == exported.unresolved_items == 9
+    assert strip(checked.rows) == strip(exported.rows)
+    meta = json.loads((Path(res["dir"]) / "PREFLIGHT.json").read_text(encoding="utf-8"))
+    assert meta["signatures"] == {"rows": 2, "items": 9} and meta["request"]["source"] == str(drawing)

@@ -539,12 +539,11 @@ def runtime_info(D):
     return info
 
 
-def write_new_signatures(D, C, path, previews=True):
-    """Unknown signatures, each with the drawing's SHA-256 (decisions default to this drawing only), the plates and
-    handles it occurs on, and a preview picture of every affected entity (guide 8.2 / 8.7)."""
-    rows = []
-    pdir = Path(path).parent / "review_previews"
-    for i, (k, n) in enumerate(sorted(C.new_signatures.items(), key=lambda x: (-x[1], str(x[0])))):
+def signature_rows(D, C):
+    """[(signature key, row)] of the unknown signatures of a classified drawing, most frequent first: the drawing's
+    SHA-256 (decisions default to this drawing only), the plates and handles each occurs on. No pictures."""
+    out = []
+    for k, n in sorted(C.new_signatures.items(), key=lambda x: (-x[1], str(x[0]))):
         where = collections.defaultdict(list)
         for pk, h in C.new_sig_handles.get(k, []):
             where[D.plates[pk]["plate_no"] or pk].append(h)
@@ -553,6 +552,38 @@ def write_new_signatures(D, C, path, previews=True):
                "plate_kinds": None,
                "note": "fill 'feature' with a rule-library key (scope 'drawing' = this drawing only, 'template' = all drawings of this "
                        "drafting style), then: python cli.py ibm-rule-add new_signatures.json --by NAME"}
+        out.append((k, row))
+    return out
+
+
+def merge_signature_rows(lists):
+    """Rows of several batches as one list: the same signature's counts added and its plates and handles joined; the
+    drawing's SHA-256 is kept only when every batch agrees (a decision is never bound to a guessed drawing)."""
+    merged = {}
+    for rows in lists:
+        for r in rows:
+            k = tuple(r.get(f) for f in ("type", "layer", "aci", "true_color", "lt_class", "pattern", "block"))
+            if k not in merged:
+                merged[k] = dict(r, plates={p: list(h) for p, h in (r.get("plates") or {}).items()})
+                continue
+            m = merged[k]
+            m["count"] += r["count"]
+            for p, hs in (r.get("plates") or {}).items():
+                have = m["plates"].setdefault(p, [])
+                have.extend(h for h in hs if h not in have)
+            if m.get("source_sha256") != r.get("source_sha256"):
+                m["source_sha256"] = None
+    return sorted(merged.values(), key=lambda r: (-r["count"], str(tuple(r.get(f) for f in
+                                                                            ("type", "layer", "aci", "true_color", "lt_class",
+                                                                             "pattern", "block")))))
+
+
+def write_new_signatures(D, C, path, previews=True):
+    """Unknown signatures, each with the drawing's SHA-256 (decisions default to this drawing only), the plates and
+    handles it occurs on, and a preview picture of every affected entity (guide 8.2 / 8.7)."""
+    rows = []
+    pdir = Path(path).parent / "review_previews"
+    for i, (k, row) in enumerate(signature_rows(D, C)):
         if previews and i < 40:
             pdir.mkdir(exist_ok=True)
             row["preview"] = f"review_previews/sig_{i + 1:02d}.png"
@@ -674,6 +705,7 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
             log(f"Pre-flight in batched mode: {size_mb:.0f} MB drawing, batches of about {params.batch_mb:g} MB")
             res = preflight_batched(dxf, job / "batch_work", mapping, rules, params, log, step, cancel)
             issues, scope = res["issues"], res["plates"]
+            sig_rows = res.get("signatures") or []
             from .report import whole_drawing_corrections
             path.write_text(f"# DWG corrections — {chosen.name} (batched pre-flight — whole drawing, then one section per batch)\n"
                             + preflight_scope_markdown()
@@ -691,6 +723,7 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
                 issues = collect_issues(D, C, None, Builder(D, C, params))
                 write_dwg_corrections(D, C, issues, path, preamble=preflight_scope_markdown())
                 scope = plate_scope(D)
+                sig_rows = [row for _k, row in signature_rows(D, C)]
             finally:
                 C.close()
             peak = peak_mb()
@@ -709,8 +742,12 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
             pass
         raise
     red = sum(1 for i in issues if i["flag"] == "🔴")
+    # the same classification as an export: its unknown signatures can be reviewed before the first export
+    with open(job / "new_signatures.json", "w", encoding="utf-8") as fh:
+        json.dump(sig_rows, fh, ensure_ascii=False, indent=1)
     meta.update(status="completed", finished=_now(), seconds=round(time.time() - t0, 1), corrections=path.name,
-                items=len(issues), red=red, plates=scope)
+                items=len(issues), red=red, plates=scope,
+                signatures={"rows": len(sig_rows), "items": sum(r["count"] for r in sig_rows)})
     _atomic_json(job / "PREFLIGHT.json", meta)
     return {"issues": issues, "path": str(path), "dir": str(job), "plates": scope, "mode": meta["mode"],
             "seconds": meta["seconds"], "peak_rss_mb": meta.get("peak_rss_mb"), "batches": meta.get("batches"),

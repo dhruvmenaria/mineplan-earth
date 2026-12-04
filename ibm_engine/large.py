@@ -1013,7 +1013,7 @@ def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, 
     No KMZ, shapefile or overlay is written. -> {"issues", "corrections" (this batch's DWG_CORRECTIONS text), "plates"}"""
     from .classify import Classifier
     from .features import Builder
-    from .pipeline import plate_scope
+    from .pipeline import plate_scope, signature_rows
     from .preflight import drawing_facts
     from .report import collect_issues, write_dwg_corrections
     step = _BatchStep(step, batch["id"], "checks")
@@ -1041,6 +1041,7 @@ def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, 
         facts = drawing_facts(D)
         write_dwg_corrections(D, C, issues, md)
         scope = plate_scope(D)
+        sigs = [row for _k, row in signature_rows(D, C)]
     finally:
         left = C.close()
         if left:
@@ -1053,7 +1054,7 @@ def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, 
             f.unlink()                                     # our own temporary files
         except OSError:
             pass
-    return {"issues": issues, "corrections": text, "plates": scope, "facts": facts}
+    return {"issues": issues, "corrections": text, "plates": scope, "facts": facts, "signatures": sigs}
 
 
 def year_split_issue(batches, year_plates, what):
@@ -1089,9 +1090,11 @@ def preflight_batched(dxf, work, mapping, rules, params, log, step, cancel=None)
         issues.append({"flag": "🟡", "kind": "review", "what": "Entities whose box could not be measured while streaming", "where": "whole drawing",
                        "detail": f'{R["parse_failures"]} entities — checked in every batch so none is missed', "fix": "—"})
     issues += year_split_issue(R["batches"], R["year_plates"], "the pre-flight")
+    from .pipeline import merge_signature_rows
     return {"issues": issues, "whole": whole, "batches": R["batches"], "plates": [r for res in R["checks"] for r in res["plates"]],
             "corrections": [(b["id"], b["plates"], res["corrections"]) for b, res in zip(R["batches"], R["checks"])],
-            "stages": stages.rows, "peak_rss_mb": _r(peak_rss_mb())}
+            "stages": stages.rows, "peak_rss_mb": _r(peak_rss_mb()),
+            "signatures": merge_signature_rows(res.get("signatures") or [] for res in R["checks"])}
 
 
 # ------------------------------------------------------------------ 5. merge
