@@ -1541,6 +1541,9 @@ class App(tk.Tk):
         coverage = metrics.get("classification_coverage_out_of_100")
         lines[0:0] = [
             f"Classification coverage: {coverage:.2f}/100" if coverage is not None else "Classification coverage: not assessed",
+            "Engine: main converter. Its coverage counts its own legend matching and decisions saved in its review "
+            "windows; IBM signature decisions are not used by this converter (they apply to the IBM mining-plan export "
+            "when it is rebuilt).",
             "Independently verified accuracy: not measured",
             f"Processing time: {report.get('performance', {}).get('processing_seconds', 0):.3f} seconds",
             "Coverage measures assignments, not their correctness.", "",

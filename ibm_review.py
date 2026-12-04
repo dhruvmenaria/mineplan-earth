@@ -331,8 +331,8 @@ class SaveSummary:
                 L.append(f"  … and {len(self.rejected) - 12} more.")
         if not self.saved:
             if self.skipped and not (self.unchanged or self.rejected):
-                L.append("Selecting rows does not decide them. Choose a category for the rows you are sure about "
-                         "(Assign category), then save.")
+                L.append("Selecting rows does not decide them. Choose a category for the rows you are sure about, "
+                         "press Assign to selected, then save.")
             elif self.unchanged and not (self.skipped or self.rejected):
                 L.append("Nothing new to save: the export already uses these decisions if it was converted after they were saved.")
         if self.migrated:
@@ -428,6 +428,11 @@ class RunRequest:
             rec["rules"] = sources.record()
         if mapping_sha256:
             rec["mapping_sha256"] = mapping_sha256
+        try:                                            # a cheap change check for the drawing (no hashing on the UI thread)
+            st = Path(self.source).stat()
+            rec["source_size"], rec["source_mtime_ns"] = st.st_size, st.st_mtime_ns
+        except OSError:
+            pass
         return rec
 
     @classmethod
@@ -477,10 +482,11 @@ def job_summary(job_dir):
     }
 
 
-def job_staleness(job_dir, request=None):
+def job_staleness(job_dir, request=None, hash_source=True):
     """Why a job's result no longer matches what a conversion would use now: [] when it is current.
     Compares the job's recorded drawing and configuration hashes with the drawing, rule library, saved decisions,
-    mapping and parameters a rebuild would use (the engine's own config_hash)."""
+    mapping and parameters a rebuild would use (the engine's own config_hash). hash_source=False (the window) only
+    compares the drawing's size and modification time with those recorded when the job started."""
     from ibm_engine.pipeline import config_hash
     meta = _read_json(Path(job_dir) / "job.json", {}) or {}
     try:
@@ -505,9 +511,16 @@ def job_staleness(job_dir, request=None):
             reasons.append("the mapping file changed")
         if not reasons:
             reasons.append("the engine or its settings changed")
+    req = meta.get("request") or {}
     try:
-        if Path(request.source).is_file() and meta.get("source_sha256") and Path(request.source).suffix.lower() == ".dxf" \
-                and file_sha256(request.source) != meta["source_sha256"]:
+        src = Path(request.source)
+        if not src.is_file():
+            reasons.append("the drawing can no longer be found")
+        elif not hash_source:
+            st = src.stat()
+            if "source_size" in req and (st.st_size, st.st_mtime_ns) != (req["source_size"], req.get("source_mtime_ns")):
+                reasons.append("the drawing file was modified after this job started")
+        elif meta.get("source_sha256") and src.suffix.lower() == ".dxf" and file_sha256(src) != meta["source_sha256"]:
             reasons.append("the drawing file changed")
     except OSError:
         reasons.append("the drawing can no longer be read")
