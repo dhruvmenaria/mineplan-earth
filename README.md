@@ -2,6 +2,32 @@
 
 **Dhruv Menaria**
 
+## Everyday use: the guided steps
+
+The main window opens on five steps in the left column. Short guide: `docs/USER_GUIDE.md`.
+
+1. **Drawing**: choose the DXF (or a DWG, with an installed ODA File Converter or LibreDWG `dwg2dxf`). The drawing is
+   only read. The output folder defaults to `<drawing>_IBM_KMZ` beside it.
+2. **Checks**: the drawing is checked automatically below 150 MB; larger drawings start when you press
+   **Check drawing**. You get the plates found, 🔴 / 🟡 items and the corrections list. A check is reused while the
+   drawing, rules, decisions, mapping and options are unchanged.
+3. **Review**: the objects neither the plate index nor the rule library explains, from the check (before the first
+   export) or from the shown export, with evidence and, after an export with overlay pictures, a preview. Selecting
+   rows decides nothing: assign a category to the rows you are sure about, then **Save decisions and export** (or
+   **… and rebuild export**).
+4. **Export**: **Mining plan package** (IBM engine: KMZ per plate, combined all-year KMZ, shapefiles, QA report,
+   corrections, traceability). Processing options are under *Advanced processing options*. With strict batches on, the
+   app lists what will be left out before it starts.
+5. **Results**: separate answers for completeness, unresolved items, issues, internal checks, coordinate evidence,
+   independent accuracy (not measured), professional review (required) and submission suitability (not assessed).
+   After a review save it says **Results need rebuilding** until the rebuild succeeds; the previous job stays.
+
+Review decisions are kept per user (`%APPDATA%\MinePlan Earth\ibm_rules\<template>.decisions.json`); rule-library
+files, including the shipped `ibm_engine/rules/default_template.json`, are only read. **Advanced** holds the main
+(legacy) converter with every earlier tool: layers, CRS, coordinate controls, AI review, government and grouped
+exports, verification and the IBM window. Its coverage figure belongs to that converter and does not include the
+review decisions made in the guided steps.
+
 ### IBM mining plan — deterministic engine (no AI) — EXPERIMENTAL
 
 Status: experimental and template-specific. It is a separate button / command; the existing
@@ -308,9 +334,9 @@ Conversion and drawing preview run locally without a map or AI API key. Optional
 Claude-assisted classification sends selected evidence only when explicitly requested.
 The initial dependency installation requires internet access. Some specialized coordinate transformations may require separately supplied PROJ grid files.
 
-## Try the demo
+## Try the demo (main converter, under Advanced)
 
-1. Click **Try demo drawing**. This creates a clearly labeled synthetic drawing near Udaipur, not an actual mining lease.
+1. Open **Advanced** and click **Try demo drawing**. This creates a clearly labeled synthetic drawing near Udaipur, not an actual mining lease.
 2. It uses **EPSG:32643 (WGS 84 / UTM zone 43N)**, in metres.
 3. Click **Preview selected layers** to view the source drawing.
 4. For this synthetic file, tick **I verified the source CRS and drawing units**.
@@ -318,9 +344,9 @@ The initial dependency installation requires internet access. Some specialized c
 6. Save the file, then click **Open last export**. If Windows has no KML/KMZ association, open Google Earth Pro and use File > Open.
 7. In Google Earth's Places panel, toggle the separate layer folders. The first lease vertex is 73.7 longitude, 24.58 latitude.
 
-## Your own drawing
+## Your own drawing in the main converter (Advanced)
 
-1. Browse to a DXF and analyse its layers.
+1. Open **Advanced**, browse to a DXF and analyse its layers.
 2. Include/exclude layers with a click. Remove title blocks, legends, and other sheet furniture as appropriate.
 3. If the drawing contains repeated side-by-side plans, the app enables **Clip and align detected plan maps**. Open **Choose detected plans / map margin** to select individual years or plan types.
 4. Preview the selected content. Normal preview uses original drawing coordinates; Plan mode previews the clipped maps after alignment.
