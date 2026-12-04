@@ -242,7 +242,8 @@ def test_primary_action_and_cancel_are_reachable_on_every_step(shell, drawing, t
         panel = shell.pages["review"].panel
         for w, h in (minimum, (1366, 728)):
             app.geometry(f"{w}x{h}")
-            bad = _clipped(app, [panel.save_btn, panel.save_only_btn, panel.assign_btn, panel.by])
+            bad = _clipped(app, [panel.save_btn, panel.save_only_btn, panel.assign_btn, panel.by, panel.kinds,
+                                 panel.enlarge_btn, panel.picture, panel.evidence, panel.clear_btn])
             assert not bad, ((w, h), bad)
         app.geometry(f"{default_size[0]}x{default_size[1]}")
     finally:

@@ -18,17 +18,20 @@ from tkinter import messagebox, ttk
 import ibm_review
 from ui_layout import FlowRow
 
-PREVIEW_PX = 220
+PREVIEW_PX = 380
+ALL_KINDS = "all plate kinds"
 
 
 class SignatureReviewPanel(ttk.Frame):
-    COLUMNS = ("items", "type", "layer", "colour", "linetype", "pattern/block", "plates", "category", "scope")
+    COLUMNS = ("items", "type", "layer", "colour", "linetype", "pattern/block", "plates", "evidence", "category", "scope")
 
     def __init__(self, master, rows, rules_path, out_dir=None, on_saved=None, on_pending=None, messages=None,
                  rebuild_label="Save decisions and rebuild export"):
         super().__init__(master)
+        self.evidence_note = ""
         if isinstance(rows, ibm_review.Review):
             out_dir = out_dir or rows.output_dir
+            self.evidence_note = rows.evidence_note
             rows = rows.rows
         self.rules_path = rules_path
         rules, self.sources = ibm_review.effective_rules(rules_path)
@@ -39,12 +42,12 @@ class SignatureReviewPanel(ttk.Frame):
         self.box = messages or messagebox          # the owner's message-box module (tests replace it)
         self.last_summary = None
         self._image = None
+        self._pictures, self._pic = [], 0
         keys = [""] + sorted(rules["features"])
 
-        intro = ttk.Label(self, text="Each row is a kind of object (type, layer, colour, line type) that neither the plate index "
-                                     "nor the rule library explains. Selecting rows decides nothing. Look at the preview and "
-                                     "evidence, choose a category, press Assign to selected, and leave rows you are not sure "
-                                     "about unresolved. Saved decisions change the export when it is rebuilt.", wraplength=900)
+        intro = ttk.Label(self, text="Each row is one style of object that the plate index and the rule library do not explain. "
+                                     "Selecting a row decides nothing: look at its pictures and evidence, assign a category only "
+                                     "when you are sure, and leave the rest unresolved.", wraplength=900)
         intro.pack(side="top", anchor="w")
         self.bind("<Configure>", lambda e: intro.configure(wraplength=max(200, e.width - 24)), add="+")
         # the form is packed at the bottom before the table, so the table gives up space first and every control
@@ -56,14 +59,20 @@ class SignatureReviewPanel(ttk.Frame):
         row1.add(ttk.Button(row1, text="Preview", command=self._preview))
         pair = ttk.Frame(row1)
         ttk.Label(pair, text="Category:").pack(side="left")
-        self.feat = ttk.Combobox(pair, values=keys, state="readonly", width=16)
+        self.feat = ttk.Combobox(pair, values=keys, state="readonly", width=13)
         self.feat.pack(side="left", padx=4)
         row1.add(pair, gap_before=12)
         pair = ttk.Frame(row1)
         ttk.Label(pair, text="Scope:").pack(side="left")
-        self.scope = ttk.Combobox(pair, values=["drawing", "template"], state="readonly", width=9)
+        self.scope = ttk.Combobox(pair, values=["drawing", "template"], state="readonly", width=8)
         self.scope.set("drawing")
         self.scope.pack(side="left", padx=4)
+        row1.add(pair, gap_before=12)
+        pair = ttk.Frame(row1)
+        ttk.Label(pair, text="Applies on:").pack(side="left")
+        self.kinds = ttk.Combobox(pair, values=[ALL_KINDS], state="readonly", width=17)
+        self.kinds.set(ALL_KINDS)
+        self.kinds.pack(side="left", padx=4)
         row1.add(pair, gap_before=12)
         self.assign_btn = row1.add(ttk.Button(row1, text="Assign to selected", command=self._set))
         self.clear_btn = row1.add(ttk.Button(row1, text="Leave unresolved", command=self._clear))
@@ -81,6 +90,7 @@ class SignatureReviewPanel(ttk.Frame):
                                             command=lambda: self._save(True)))
         ttk.Label(form, textvariable=self.pending, foreground="#667b83").pack(side="top", anchor="w", pady=(4, 0))
 
+        # three columns, so the rows, the picture and the evidence are all visible at 1366 × 768
         split = ttk.Panedwindow(self, orient="horizontal")
         split.pack(side="top", fill="both", expand=True, pady=(6, 0))
         table = ttk.Frame(split)
@@ -88,7 +98,8 @@ class SignatureReviewPanel(ttk.Frame):
         self.tree = ttk.Treeview(table, columns=self.COLUMNS, show="headings", height=6)
         for c in self.COLUMNS:
             self.tree.heading(c, text=c)
-            self.tree.column(c, width={"layer": 110, "category": 120, "plates": 110, "items": 55}.get(c, 75), minwidth=45)
+            self.tree.column(c, width={"layer": 100, "category": 110, "plates": 70, "items": 45, "evidence": 85,
+                                       "type": 85}.get(c, 60), minwidth=40)
         for i, r in enumerate(self.rows):
             self.tree.insert("", "end", iid=str(i), values=self._values(r))
         ys = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
@@ -99,13 +110,37 @@ class SignatureReviewPanel(ttk.Frame):
         xs.grid(row=1, column=0, sticky="ew")
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
-        side = ttk.Frame(split, padding=(8, 0, 0, 0))
-        split.add(side, weight=2)
-        self.picture = tk.Label(side, text="Select a row to see its preview.", bg="#181d22", fg="#cfe5e5",
-                                width=40, height=6)
-        self.picture.pack(side="top", fill="x")
-        self.evidence = tk.Text(side, wrap="word", height=8, relief="flat", bg="#f8fbfc", font=("Consolas", 9))
-        self.evidence.pack(side="top", fill="both", expand=True, pady=(6, 0))
+        side = ttk.Frame(split, padding=(8, 0, 0, 0), width=PREVIEW_PX + 20)
+        split.add(side, weight=0)
+        self.side = side
+        self.nav = nav = ttk.Frame(side)
+        nav.pack(side="top", fill="x")
+        self.prev_btn = ttk.Button(nav, text="◀", width=3, command=lambda: self._step(-1))
+        self.prev_btn.pack(side="left")
+        self.next_btn = ttk.Button(nav, text="▶", width=3, command=lambda: self._step(1))
+        self.next_btn.pack(side="right")
+        self.enlarge_btn = ttk.Button(nav, text="Enlarge", command=self._enlarge, state="disabled")
+        self.enlarge_btn.pack(side="right", padx=(0, 4))
+        self.caption = ttk.Label(nav, text="Select a row to see its pictures and evidence.", wraplength=PREVIEW_PX - 70)
+        self.caption.pack(side="left", fill="x", expand=True, padx=6)
+        self.picture = tk.Label(side, text="", bg="#ffffff", fg="#3d5961", width=40, height=6, justify="left",
+                                wraplength=PREVIEW_PX - 20, cursor="hand2")
+        self.picture.pack(side="top", fill="both", expand=True, pady=(4, 0))
+        self.picture_note = ttk.Label(side, text="", foreground="#667b83", wraplength=PREVIEW_PX)
+        self.picture_note.pack(side="bottom", anchor="w")
+        self.picture.bind("<Button-1>", lambda _e: self._enlarge())
+        self._full = None
+        self._fitted_for = None
+        side.bind("<Configure>", lambda _e: self._refit(), add="+")
+        facts = ttk.Frame(split, padding=(8, 0, 0, 0))
+        split.add(facts, weight=3)
+        ys2 = ttk.Scrollbar(facts, orient="vertical")
+        self.evidence = tk.Text(facts, wrap="word", height=8, relief="flat", bg="#f8fbfc", font=("Segoe UI", 9),
+                                yscrollcommand=ys2.set)
+        ys2.configure(command=self.evidence.yview)
+        ys2.pack(side="right", fill="y")
+        self.evidence.pack(side="left", fill="both", expand=True)
+        self.evidence.insert("1.0", "Select a row to see what is known about it.")
         self.evidence.configure(state="disabled")
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._show_selected())
         self._update_pending()
@@ -113,9 +148,10 @@ class SignatureReviewPanel(ttk.Frame):
     # ------------------------------------------------------------------ rows
     @staticmethod
     def _values(r):
+        scope = r.get("scope", "drawing") + (f" · {', '.join(r['plate_kinds'])} only" if r.get("plate_kinds") else "")
         return (r.get("count", ""), r.get("type", ""), r.get("layer", ""), r.get("aci", ""), r.get("lt_class", ""),
                 r.get("pattern") or r.get("block") or "", ", ".join(r.get("plates") or {}),
-                r.get("feature") or "— unresolved", r.get("scope", "drawing"))
+                ibm_review.evidence_status(r), r.get("feature") or "— unresolved", scope)
 
     def _selected_rows(self):
         return [int(i) for i in self.tree.selection()]
@@ -141,32 +177,99 @@ class SignatureReviewPanel(ttk.Frame):
         if not sel:
             return
         r = self.rows[sel[0]]
-        handles = "; ".join(f"plate {k}: {', '.join(v[:8])}{' …' if len(v) > 8 else ''}" for k, v in (r.get("plates") or {}).items())
-        text = [f"{len(sel)} row(s) selected." if len(sel) > 1 else "",
-                f"Type: {r.get('type')}   Layer: {r.get('layer')}   Colour (ACI): {r.get('aci')}"
-                + (f"   True colour: {r.get('true_color')}" if r.get("true_color") is not None else ""),
-                f"Line type class: {r.get('lt_class')}   Pattern / block: {r.get('pattern') or r.get('block') or '—'}",
-                f"Items: {r.get('count')} (counted per plate)   Plates: {', '.join(r.get('plates') or {}) or '—'}",
-                f"Handles: {handles or '—'}",
-                f"Decision so far: {r.get('feature') or 'unresolved'} (scope {r.get('scope', 'drawing')})"]
+        lines = ibm_review.describe_evidence(r, self.evidence_note)
+        if len(sel) > 1:
+            lines.insert(0, f"{len(sel)} rows selected; the evidence below is of the first.")
         self.evidence.configure(state="normal")
         self.evidence.delete("1.0", "end")
-        self.evidence.insert("1.0", "\n".join(t for t in text if t))
+        self.evidence.insert("1.0", "\n".join(lines))
         self.evidence.configure(state="disabled")
-        p = self._preview_path(r)
+        kinds = [ALL_KINDS] + [f"{k} plates only" for k in sorted({k for i in sel for k in ibm_review.row_plate_kinds(self.rows[i])})
+                               if len(ibm_review.row_plate_kinds(self.rows[sel[0]])) > 1 or len(sel) > 1]
+        self.kinds.configure(values=kinds)
+        if self.kinds.get() not in kinds:
+            self.kinds.set(ALL_KINDS)
+        self._pictures = ibm_review.evidence_pictures(r)
+        if not self._pictures and self._preview_path(r) is not None:     # an export's whole-plate preview, if any
+            self._pictures = [("Export preview: the plates with these objects in red", self._preview_path(r), None)]
+        self._pic = 0
+        self._show_picture()
+
+    def _step(self, d):
+        if self._pictures:
+            self._pic = (self._pic + d) % len(self._pictures)
+            self._show_picture()
+
+    def destroy(self):
+        """Release the pictures here, on the Tk thread (a Tk image freed later by the garbage collector in a worker
+        thread cannot be deleted from there)."""
+        try:
+            self.picture.configure(image="")
+        except Exception:
+            pass
+        self._image = self._full = None
+        super().destroy()
+
+    def _fit(self, img):
+        """The picture scaled down by a whole factor so all of it fits the space the panel has now."""
+        aw = max(150, self.side.winfo_width() - 16)
+        ah = max(120, self.side.winfo_height() - self.nav.winfo_height() - self.picture_note.winfo_reqheight() - 12)
+        factor = max(1, -(-img.width() // aw), -(-img.height() // ah), -(-max(img.width(), img.height()) // PREVIEW_PX))
+        self._fitted_for = (aw, ah)
+        return img.subsample(factor, factor) if factor > 1 else img
+
+    def _refit(self):
+        if self._full is None:
+            return
+        aw = max(150, self.side.winfo_width() - 16)
+        ah = max(120, self.side.winfo_height() - self.nav.winfo_height() - self.picture_note.winfo_reqheight() - 12)
+        if self._fitted_for != (aw, ah):
+            self._image = self._fit(self._full)
+            self.picture.configure(image=self._image)
+
+    def _enlarge(self):
+        """The current picture at full size in its own window (no other program needed)."""
+        if self._full is None:
+            return
+        caption = self._pictures[self._pic][0] if self._pictures else "Picture"
+        top = tk.Toplevel(self)
+        top.title(caption)
+        img = self._full
+        lab = tk.Label(top, image=img, bg="#ffffff")
+        lab.image = img
+        lab.pack(fill="both", expand=True)
+        ttk.Button(top, text="Close", command=top.destroy).pack(pady=6)
+        self._enlarged = top
+        return top
+
+    def _show_picture(self):
         self._image = None
-        if p is not None:
+        self._full = None
+        many = len(self._pictures) > 1
+        for b in (self.prev_btn, self.next_btn):
+            b.configure(state="normal" if many else "disabled")
+        if not self._pictures:
+            self.caption.configure(text="No pictures for this row.")
+            self.picture.configure(image="", text="No picture is available for this row (see the evidence below for why "
+                                                  "and what to do instead).", width=40, height=6)
+            self.picture_note.configure(text="")
+            return
+        caption, path, note = self._pictures[self._pic]
+        self.caption.configure(text=f"{caption}  ({self._pic + 1}/{len(self._pictures)})")
+        if path is not None and Path(path).is_file():
             try:
-                img = tk.PhotoImage(file=str(p))
-                factor = max(1, -(-max(img.width(), img.height()) // PREVIEW_PX))
-                self._image = img.subsample(factor, factor) if factor > 1 else img
+                self._full = tk.PhotoImage(file=str(path))
+                self.update_idletasks()
+                self._image = self._fit(self._full)
             except tk.TclError:
-                self._image = None
+                self._image = self._full = None
+        self.enlarge_btn.configure(state="normal" if self._full is not None else "disabled")
         if self._image is not None:
             self.picture.configure(image=self._image, text="", width=0, height=0)
         else:
-            self.picture.configure(image="", text="No preview picture for this row.\n(Convert with overlay pictures on.)",
-                                   width=40, height=6)
+            why = note or ("the picture file is missing" if path is not None else "no picture was made")
+            self.picture.configure(image="", text=f"No picture: {why}.", width=40, height=6)
+        self.picture_note.configure(text=note or "")
 
     def _preview(self):
         sel = self.tree.selection()
@@ -201,15 +304,24 @@ class SignatureReviewPanel(ttk.Frame):
                     f"Assign {feature} (scope: {scope}) to {head}?\n\n" + "\n".join(kinds) +
                     "\n\nCheck each row's preview first: different kinds of object rarely share one category.", parent=self):
                 return
+        kind = None if self.kinds.get() in ("", ALL_KINDS) else self.kinds.get().rsplit(" plates only", 1)[0]
+        if kind is not None:
+            missing = [self.rows[i] for i in sel if kind not in ibm_review.row_plate_kinds(self.rows[i])]
+            if missing:
+                self.box.showinfo("Assign category", f"{len(missing)} selected row(s) have no objects on {kind} plates, so a "
+                                  f"decision limited to {kind} plates would never apply to them. Select only rows that "
+                                  "occur on those plates.", parent=self)
+                return
         for i in sel:
             self.rows[i]["feature"], self.rows[i]["scope"] = feature, scope
+            self.rows[i]["plate_kinds"] = [kind] if kind else None
             self.tree.item(str(i), values=self._values(self.rows[i]))
         self._update_pending()
         self._show_selected()
 
     def _clear(self):
         for i in self._selected_rows():
-            self.rows[i]["feature"] = ""
+            self.rows[i]["feature"], self.rows[i]["plate_kinds"] = "", None
             self.tree.item(str(i), values=self._values(self.rows[i]))
         self._update_pending()
         self._show_selected()

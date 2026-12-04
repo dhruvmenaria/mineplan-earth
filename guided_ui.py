@@ -332,9 +332,8 @@ class ReviewPage(Page):
         self.state = ttk.Label(self, text="", wraplength=820)
         self.state.pack(anchor="w", pady=(2, 6))
         self.note = ttk.Label(self, wraplength=820, style="Muted.TLabel",
-                              text="Manual review is the default. AI suggestions exist for the main converter (Advanced); "
-                                   "they are not connected to mining-plan signatures, so nothing here is sent anywhere.")
-        self.note.pack(anchor="w")
+                              text="Manual review; nothing here is sent anywhere. (AI suggestions serve only the main converter, "
+                                   "under Advanced.)")
         self.holder = ttk.Frame(self)
         self.holder.pack(fill="both", expand=True, pady=(6, 0))
         self.panel = None
@@ -414,15 +413,16 @@ class ReviewPage(Page):
         else:
             items = sum(int(r.get("count") or 0) for r in self.panel.rows)
             kinds = f"{len(self.panel.rows)} kind(s) of unresolved object, {items} item(s)"
+            manual = " Manual review: nothing here is sent anywhere."
             if src[0] == "job":
                 stale = s.job_reasons()
                 self.state.configure(text=f"Job {Path(src[1]).name}: {kinds}."
-                                          + (" ⚠ This job needs rebuilding: " + "; ".join(stale) + "." if stale else ""))
+                                          + (" ⚠ This job needs rebuilding: " + "; ".join(stale) + "." if stale else "") + manual)
             else:
                 self.state.configure(text=f"Found by the check (no export yet): {kinds}. Decisions you save apply to the "
                                           "first export." + ("" if s.check_valid else " ⚠ This list was made before the "
                                                              "latest decisions or settings; run the check again to see "
-                                                             "what is still unresolved."))
+                                                             "what is still unresolved.") + manual)
         if self.panel is not None:
             busy = "disabled" if self.app.busy else "normal"
             for b in (self.panel.save_btn, self.panel.save_only_btn):

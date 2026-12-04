@@ -236,6 +236,8 @@ class Review:
     source_sha256: str | None
     mode: str
     files: list
+    evidence_dir: str | None = None              # the check whose review_evidence.json describes these rows
+    evidence_note: str = ""                      # where the evidence comes from, or why there is none
 
     @property
     def unresolved_items(self):
@@ -243,9 +245,70 @@ class Review:
 
 
 def load_review(path):
-    """Unknown signatures of a job, ready for review. Single-pass jobs have <output>/new_signatures.json; batched jobs
-    keep one per batch under batches/batchN/ (the top level only has new_signatures_summary.json, without handles or
-    the drawing's SHA-256). Batch rows are merged by signature: counts added, plates and handles joined; previews keep
+    """Unknown signatures of a job or a check, ready for review, with the check's review evidence attached (see
+    attach_evidence)."""
+    review = _load_rows(path)
+    if (Path(path) / "PREFLIGHT.json").is_file():          # a check folder: its own evidence
+        attach_evidence(review, Path(path), "made by this check")
+    elif review.job_dir:                                    # a job: the newest check of the same drawing in its folder
+        folder = find_evidence(Path(review.job_dir).parent.parent, review.source_sha256)
+        if folder is not None:
+            attach_evidence(review, folder, f"made by the check {folder.name} of the same drawing (same SHA-256)")
+        else:
+            review.evidence_note = ("no check of this drawing in this output folder has review evidence; run the check "
+                                    "(Checks) to get examples and pictures")
+    return review
+
+
+EVIDENCE_FILE = "review_evidence.json"
+EVIDENCE_SCHEMA = "mineplan-review-evidence/1"
+
+
+def _evidence_doc(folder):
+    doc = _read_json(Path(folder) / EVIDENCE_FILE, None)
+    if not isinstance(doc, dict) or doc.get("schema") != EVIDENCE_SCHEMA or not isinstance(doc.get("rows"), dict):
+        return None
+    return doc
+
+
+def find_evidence(out_root, source_sha256):
+    """The newest completed check under <out_root>/preflight/ whose review evidence is of this drawing (same SHA-256),
+    or None. The same drawing has the same objects and handles, whatever rules were used later."""
+    root = Path(out_root) / "preflight"
+    if not source_sha256 or not root.is_dir():
+        return None
+    for d in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True):
+        meta = _read_json(d / "PREFLIGHT.json", {}) or {}
+        doc = _evidence_doc(d) if meta.get("status") == "completed" else None
+        if doc and doc.get("source_sha256") == source_sha256:
+            return d
+    return None
+
+
+def attach_evidence(review, folder, note):
+    """Give each row its evidence (row["evidence"], pictures relative to row["evidence_dir"]). A check made before
+    review evidence existed has none; the review says so instead of showing nothing."""
+    from ibm_engine.review_evidence import sig_id
+    doc = _evidence_doc(folder)
+    if doc is None:
+        review.evidence_note = ("this check has no review evidence (it was made by an earlier version, or with evidence "
+                                "switched off); run the check again to get examples and pictures")
+        return review
+    if review.source_sha256 and doc.get("source_sha256") and doc["source_sha256"] != review.source_sha256:
+        review.evidence_note = "the evidence found is of another drawing and is not used"
+        return review
+    for r in review.rows:
+        ev = doc["rows"].get(sig_id(signature_of(r)))
+        if ev is not None:
+            r["evidence"], r["evidence_dir"] = ev, str(folder)
+    review.evidence_dir, review.evidence_note = str(folder), note
+    return review
+
+
+def _load_rows(path):
+    """Unknown signatures of a job or a check. Single-pass jobs and checks have new_signatures.json; batched jobs keep
+    one per batch under batches/batchN/ (the top level only has new_signatures_summary.json, without handles or the
+    drawing's SHA-256). Batch rows are merged by signature: counts added, plates and handles joined; previews keep
     their path relative to the output folder."""
     job = job_dir_of(path)
     out = output_dir_of(job) if job else None
@@ -629,3 +692,95 @@ def result_overview(job_dir):
                                      f"{review.get('why') or 'The engine checks internal consistency only.'}"))
     F.append(("Submission suitability", submission.get("note") or "Not assessed."))
     return F
+
+
+# ---------------------------------------------------------------------------------------------- evidence for a row
+def evidence_pictures(row):
+    """[(caption, path or None, note)] of a row: plate overviews first, then the examples."""
+    ev = row.get("evidence") or {}
+    base = Path(row.get("evidence_dir") or ".")
+    out = []
+    for o in ev.get("overviews") or []:
+        out.append((f"Plate {o['plate']} ({o['kind']}): where the {o.get('objects', '')} object(s) of this style are",
+                    base / o["picture"] if o.get("picture") else None, o.get("picture_note")))
+    for e in ev.get("examples") or []:
+        out.append((f"Example {e['letter']}: plate {e['plate']} ({e['kind']}), handle {e['handle']}",
+                    base / e["picture"] if e.get("picture") else None, e.get("picture_note")))
+    return out
+
+
+def _span(r, unit):
+    if not r:
+        return None
+    lo, hi = r
+    return f"{lo:g} {unit}" if lo == hi else f"{lo:g}–{hi:g} {unit}"
+
+
+def evidence_status(row):
+    """Short status of a row's evidence for the table: mixed / examples / facts only / none."""
+    ev = row.get("evidence")
+    if not ev:
+        return "none"
+    if ev.get("ambiguity"):
+        return "⚠ mixed"
+    return "examples" if any(e.get("picture") for e in ev.get("examples") or []) else "facts only"
+
+
+def row_plate_kinds(row):
+    return list((row.get("evidence") or {}).get("plate_kinds") or [])
+
+
+def describe_evidence(row, note=""):
+    """Plain-text evidence of one row: one object or many, variants, ambiguity, index entries, examples, handles, and
+    what to do when there is no evidence. Never suggests a category."""
+    ev = row.get("evidence")
+    plates = row.get("plates") or {}
+    n = int(row.get("count") or 0)
+    style = (f'{row.get("type")}, layer {row.get("layer")}, colour {row.get("aci")}, {row.get("lt_class")}'
+             + (f', pattern {row["pattern"]}' if row.get("pattern") else "") + (f', block {row["block"]}' if row.get("block") else ""))
+    per_plate = ", ".join(f"{p}: {len(h)}" for p, h in plates.items())
+    L = []
+    if n == 1:
+        L.append(f"This row is ONE object ({style}) on plate {next(iter(plates), '—')}.")
+    else:
+        L.append(f"This row is {n} objects of one style ({style}) on {len(plates)} plate(s) ({per_plate}).")
+        L.append(f"Assigning a category applies it to all {n} objects of this style in its scope. The same style does not "
+                 "always mean the same thing: look at the examples first.")
+    if ev:
+        for a in ev.get("ambiguity") or []:
+            L.append(f"⚠ Possible ambiguity: {a}. One category may be wrong for some of them: limit the decision with "
+                     "'Applies on', or leave the row unresolved and ask the drafter to separate them (layer or colour).")
+        if ev.get("scope_note"):
+            L.append(f"Plate kinds: {ev['scope_note']} ('Applies on').")
+        L.append("Variants:")
+        for v in ev.get("variants") or []:
+            size = ", ".join(x for x in (_span(v.get("length_m"), "m"), _span(v.get("area_m2"), "m²")) if x)
+            meanings = "; ".join(v.get("index_meanings") or []) or "none"
+            L.append(f"  • {v['objects']} × {v['shape']} on {v['plate_kind']} plate(s) {', '.join(map(str, v['plates']))}"
+                     + (f" — {size}" if size else "") + f"; index meanings that fit: {meanings}")
+        same_c, same_l = ev.get("index_same_colour") or [], ev.get("index_same_linetype") or []
+        L.append("Index entries on these plates with the same colour: " + ("; ".join(same_c) if same_c else "none")
+                 + ". With the same type and line type: " + ("; ".join(same_l) if same_l else "none")
+                 + ". (Listed for comparison; not a suggestion.)")
+        if ev.get("examples"):
+            L.append("Examples:")
+            for e in ev["examples"]:
+                size = ", ".join(x for x in ((f"{e['length_m']:g} m" if e.get("length_m") is not None else ""),
+                                             (f"{e['area_m2']:g} m²" if e.get("area_m2") is not None else "")) if x)
+                texts = ", ".join(f'"{t["text"]}"' for t in e.get("nearby_texts") or []) or "none"
+                L.append(f"  {e['letter']}  plate {e['plate']} ({e['kind']}), handle {e['handle']}: {e['shape']}"
+                         + (f", {size}" if size else "") + f". Unresolved because: {e.get('reason') or '—'}."
+                         + (f" Index meanings that fit: {'; '.join(e['index_meanings'])}." if e.get("index_meanings") else "")
+                         + f" Texts nearby: {texts}." + (f" ({e['picture_note']})" if e.get("picture_note") else ""))
+        if ev.get("pictures_note"):
+            L.append(f"Pictures: {ev['pictures_note']}.")
+    else:
+        L.append("No examples or pictures for this row" + (f": {note}" if note else "") + ".")
+        L.append("Instead: the handles below identify the objects in the drawing; an export with overlay pictures on "
+                 "draws each plate with them in red; DWG_CORRECTIONS.md lists them for the drafter.")
+    L.append("Leave unresolved keeps these objects in the export, listed as unresolved; nothing is guessed.")
+    L.append("Handles: " + "; ".join(f"plate {p}: {', '.join(h[:10])}{' …' if len(h) > 10 else ''}"
+                                    for p, h in plates.items()))
+    if ev and note:
+        L.append(f"Evidence: {note}.")
+    return L
