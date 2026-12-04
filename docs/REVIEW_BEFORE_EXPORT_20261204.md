@@ -1,4 +1,4 @@
-# Review before the first export: pictures and evidence
+# Follow-up to the guided UI integration: review before export, GUI/CLI rule parity, workflow polish
 
 Branch `feat/review-previews-20261204`, from `integration/guided-ui-20261204` at `9803bb5`. Not merged or pushed. The work was done in a Linux cloud session, using Python 3.12 and Tk 8.6 under a virtual display. Nothing here was run on Windows or on the owner's real drawings.
 
@@ -69,6 +69,45 @@ After an export, the review of that job uses the evidence of the newest check of
 | `test_rulebook_plate_kinds.py` | 4 passed: both kept, overlap refused, covered and widened decisions, export with FENCE on year plates and WALL on the surface plan |
 | `test_review_before_export.py` | 6 passed: evidence on check and job reviews, explanations without evidence, the panel's pictures, Enlarge and Applies on, and the guided journey with plate-kind decisions before the first export |
 | Existing engine, window and review tests | 137 passed, 3 skipped (engine); 69 passed together with the new UI and review tests |
+
+## GUI / CLI rule parity (`2a60b42`)
+
+I chose the smallest explicit option: `--decisions` on `ibm-export` and `ibm-preflight`. An exported effective library was the alternative, but it would be a second copy to keep in step.
+
+* **The option.** `--decisions user` uses the per-user store the app uses for the library's template. `--decisions PATH` uses a specific store file.
+* **Same code as the app.** The rules are built by the app's code (`ibm_review.effective_rules`): the library's decisions first, then the store's in the order saved. That is the classifier's precedence. Drawing and template scope, source hashes, reviewer, date and plate kinds are kept as saved.
+* **Sources shown.** The library, store, revision and counts are printed in the command output (`rules`) and recorded in `job.json` / `PREFLIGHT.json`. An explicit store is recorded too, so a rebuild uses the same one.
+* **Without the option, nothing changes.** The rule library alone, as before, with no request recorded. A test compares its deliverables with a library-only engine run.
+* **Refusals.** A store asked for but missing, a damaged or foreign store, and conflicting decisions are refused with the reason. Conflicting means the same signature, scope and drawing, overlapping plate kinds and different categories. Nothing is converted and no file is changed. The app refuses a conflicting store the same way; the classifier would otherwise silently apply whichever decision came first.
+* **The two schemas stay separate.** The main converter's review rules are a different schema; they are not merged with these and are not read here.
+* **Tests** (`test_cli_decisions.py`, 11 passed). The app's export path and the CLI give identical deliverables (KMZ, shapefile ZIPs, traceability, signature lists, decisions, corrections) and identical rules and configuration hashes, with `--decisions user` and with a store path. Also covered: the pre-flight naming its sources, a missing store, damaged stores (4 kinds), a conflicting store, and decisions limited to different plate kinds.
+
+## Workflow polish (`22ff9ca`)
+
+* **Context line.** A line above every guided step names:
+  * the drawing;
+  * the job, and whether it needs rebuilding;
+  * the unresolved count (of the job, or of the check before an export);
+  * unsaved review assignments;
+  * the engine (experimental);
+  * the rules (library + saved decisions and revision, or why they cannot be used);
+  * the output folder.
+* **Advanced.** On the Advanced page the line says that the main converter does not use the guided steps' rules and decisions, and that its coverage is not the guided result.
+* **Results.** Results show the exact folder and Google Earth file each button opens.
+* **Review row.** The decision controls fit one row at 1366 × 768. The redundant Preview button is gone; an export's preview picture shows in the picture area.
+
+## Windows, DWG and large-file checks: still open
+
+None of these could be run in this session, which has no Windows desktop, no installed DWG converter and none of the owner's drawings:
+
+* actual 125 % and 150 % Windows display scaling, and the supported minimum size on a real display;
+* the native Windows journeys: file picking, check, review with pictures and Enlarge, Applies on, save, rebuild, export, opening outputs, Cancel with its progress, elapsed time and activity text;
+* the launchers (`Start MinePlan Earth.cmd`, `Setup or Repair.cmd`, `IBM Export (drop DXF here).cmd`, `Open Guided MinePlan Earth.cmd`);
+* real DWG conversion with an installed ODA File Converter or LibreDWG;
+* the full conversion of the 1.75 GB drawing, as a release check, and a check of that drawing with review evidence (time and memory);
+* failed or cancelled jobs preserving the last successful output, on Windows. This is covered here by the synthetic tests of the guided steps and the engine.
+
+The layout tests check that controls are reachable at the default, minimum and 1366 × 728 sizes under a Linux virtual display. They are not DPI validation.
 
 ## Not established, and next
 
