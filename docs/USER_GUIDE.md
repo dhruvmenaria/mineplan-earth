@@ -23,7 +23,7 @@ The Review step lists the kinds of object that neither the plate index nor the r
 
 Select a row. You do not need AutoCAD:
 
-* **Pictures** (◀ ▶ to move between them; **Enlarge**, or a click on the picture, opens it full size):
+* **Pictures** (◀ ▶ to move between them; **Enlarge**, or a click on the picture, opens a zoom view with a more detailed copy: Fit, − and + (or the mouse wheel), 100 %, drag to move, Esc to close). A very large object is drawn simplified (not every vertex) and the picture says so:
   * a plate overview with every object of this style marked in red;
   * up to three examples, each a close view with the example in red, other objects of the same style in orange, the rest of the drawing in grey, the lease boundary in black and the texts written nearby.
 * **Evidence** beside the pictures:

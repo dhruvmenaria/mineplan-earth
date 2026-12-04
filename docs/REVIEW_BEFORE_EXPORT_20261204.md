@@ -117,6 +117,39 @@ None of these could be run in this session, which has no Windows desktop, no ins
 
 The layout tests check that controls are reachable at the default, minimum and 1366 × 728 sizes under a Linux virtual display. They are not DPI validation.
 
+## After the Windows validation of 4 December 2026 (`feat/preview-usability-20261204`)
+
+The owner's validation of `d836924` was imported as `integration/review-previews-20261204` at `3979062`. It found:
+
+* all 83 real deliverables and the 4 traceability files identical;
+* the Windows suite at 544 passed, 2 skipped;
+* the real Mitra check giving 17 rows, 287 objects and 59 pictures.
+
+It listed five follow-ups. This branch takes up the first three:
+
+| Commit | Change |
+|---|---|
+| `bf19fbc` | **Tk teardown.** A closed review panel frees its Tk variables, pictures and zoom view at once on the Tk thread. Before, the garbage collector could free them later in a worker thread, giving the "Variable.__del__ … main thread is not in main loop" warning seen on Windows and Linux. The plate-kind journey and a new test fail on the old code with that warning treated as an error, and pass now. The 63 window and evidence tests pass with that setting. |
+| `6a0f00b` | **Vertex limits for review pictures.** An object is drawn with at most 20,000 vertices; beyond that, every k-th vertex is drawn. A picture holds at most 200,000 vertices; objects that do not fit are left out. Both are said on the picture and recorded per example. Drawing only: geometry, measures and classification are unchanged, and the export's own preview still draws every vertex. When a row gives fewer than three examples, its longest and shortest objects are added. |
+| `a2dff59` | **Detailed copies.** Each review picture is also saved at twice the detail (`_large.png`) for zooming. |
+| `15e21b1` | **Zoom view and panes.** Enlarge opens a zoom view: Fit, 25 %–400 %, mouse wheel, drag, Esc. Panes are allocated by the pictures' square shape, so at 1366 × 728 the evidence column grows from about 360 to about 455 px. The caption has its own line. |
+
+Exports with overlays remain byte-identical to `9803bb5` on the shared synthetic drawing: 21 files and 7 pictures single-pass, 19 files and 5 pictures batched. This was checked after `6a0f00b`; the later commits do not touch the export path.
+
+Measured on synthetic drawings in this session, each run in a separate process. These are not measurements of the 1.75 GB drawing.
+
+| Drawing | Check without evidence | Check with evidence |
+|---|---|---|
+| One 300,000-vertex polyline plus 2,000 small objects of one style, single pass | 6.6 s, 242 MB | 7.6 s, 240 MB. Every picture drew 20–26 thousand vertices, the huge line simplified. |
+| 21 MB, 6 batches, 24,000 unknown objects of one style | 62.5 s, 310 MB | 82.2 s, 398 MB, 8.3 MB of pictures. Before the detailed copies the same drawing measured +8.2 s and +77 MB; part of the difference is machine variance. |
+
+Still open from the validation:
+
+* **Windows scaling.** Actual 125 % and 150 % Windows display scaling.
+* **The 1.75 GB drawing.** A complete check of it with evidence: time, memory and cancellation during the picture stage. The owner's PC had little free memory during validation, so this needs a quiet machine.
+* **DWG.** Real DWG conversion with an installed backend, and a clean-machine setup.
+* **Shared styles.** A shared style can still mean different things on one plate kind. Plate-kind scope cannot split such objects: leave them unresolved until there is a supported narrower decision or corrected source evidence.
+
 ## Not established, and next
 
 * **Not tested on Windows.** No real drawing, Windows display, 125 % or 150 % scaling, or the 1.75 GB drawing was tried with this branch. These need the owner's PC.
