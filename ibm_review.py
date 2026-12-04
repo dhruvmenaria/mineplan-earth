@@ -1,0 +1,534 @@
+"""IBM signature review as a service, independent of Tk.
+
+The IBM window and the guided workflow call these functions; they never parse log text for business state.
+
+* prepare   load_review(job)            rows of a job's unknown signatures, single-pass or batched
+* rules     effective_rules(base)       the rule library a run uses: base library + this user's saved decisions
+* save      save_decisions(base, rows)  validates every row, writes once, returns a SaveSummary; never writes a
+                                        shipped or chosen rule library file (only the user's decision store)
+* request   RunRequest                  what a job was started with, stored in job.json, so it can be rebuilt
+* state     job_summary / job_staleness / compare_jobs
+
+Decisions keep the engine's own format (rulebook.add_decision: signature, feature, by, date, scope, source SHA-256,
+plate kinds, note) and the engine's precedence: base-library decisions first, then the user's in the order saved,
+exactly as if they had been appended to the library file. Unresolved items stay unresolved until a person decides;
+nothing here assigns a category.
+"""
+from __future__ import annotations
+
+import copy
+import dataclasses
+import datetime as _dt
+import hashlib
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+USER_DATA_ENV = "MINEPLAN_USER_DATA"
+DECISIONS_SCHEMA = "mineplan-ibm-decisions/1"
+REQUEST_SCHEMA = "mineplan-run-request/1"
+SIG_KEYS = ("type", "layer", "aci", "true_color", "lt_class", "pattern", "block")
+
+
+# ---------------------------------------------------------------------------------------------- small helpers
+def _read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return default
+
+
+def _atomic_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_json(obj):
+    return _sha256_bytes(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
+
+
+_FILE_HASHES = {}
+
+
+def file_sha256(path):
+    """SHA-256 of a file, cached by (path, size, modification time) so a 1.75 GB drawing is hashed once per change."""
+    p = Path(path)
+    st = p.stat()
+    key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+    if key not in _FILE_HASHES:
+        h = hashlib.sha256()
+        with open(p, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        _FILE_HASHES[key] = h.hexdigest()
+    return _FILE_HASHES[key]
+
+
+def signature_of(row):
+    return tuple(row.get(k) for k in SIG_KEYS)
+
+
+def _decision_key(d):
+    return json.dumps(d, sort_keys=True, ensure_ascii=False, default=str)
+
+
+# ---------------------------------------------------------------------------------------------- rule stores
+def shipped_rules_dir():
+    from ibm_engine.pipeline import RULES_DIR
+    return Path(RULES_DIR)
+
+
+def default_base_rules():
+    return shipped_rules_dir() / "default_template.json"
+
+
+def user_data_dir():
+    """Writable per-user folder: %APPDATA%\\MinePlan Earth on Windows; MINEPLAN_USER_DATA overrides it."""
+    env = os.environ.get(USER_DATA_ENV, "").strip()
+    if env:
+        return Path(env)
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "MinePlan Earth"
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "mineplan-earth"
+
+
+def is_shipped(path):
+    try:
+        return Path(path).resolve().parent == shipped_rules_dir().resolve()
+    except OSError:
+        return False
+
+
+def _template_of(rules):
+    name = str(rules.get("template") or "default")
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in name)[:60] or "default"
+
+
+def decisions_path(rules):
+    """The user's decision store for a rule library's drafting template."""
+    return user_data_dir() / "ibm_rules" / f"{_template_of(rules)}.decisions.json"
+
+
+def load_decision_store(path):
+    doc = _read_json(path, None)
+    if doc is None:
+        return None
+    if not isinstance(doc, dict) or doc.get("schema") != DECISIONS_SCHEMA or not isinstance(doc.get("decisions"), list):
+        raise ValueError(f"The decision store {path} is not a MinePlan Earth decision file; it was left unchanged.")
+    return doc
+
+
+@dataclass
+class RuleSources:
+    """Where the rules of a run come from (shown in the window, stored in the run request)."""
+    base_path: str
+    base_sha256: str
+    base_version: object
+    base_decisions: int
+    store_path: str
+    store_exists: bool
+    store_revision: int
+    user_decisions_applied: int
+    not_applicable: list = field(default_factory=list)   # user decisions whose feature this library does not have
+    effective_sha256: str = ""
+    decisions: int = 0                                   # decisions the run receives (base + user)
+
+    def line(self):
+        where = f"{self.user_decisions_applied} of your saved decisions (revision {self.store_revision}) from {self.store_path}" \
+            if self.store_exists else f"no saved decisions yet (they will be kept in {self.store_path})"
+        extra = f"; {len(self.not_applicable)} saved decision(s) name a category this library does not have and are not used" \
+            if self.not_applicable else ""
+        return f"Rule library: {self.base_path} ({self.base_decisions} decision(s) inside it); {where}{extra}."
+
+    def record(self):
+        return {"base_path": self.base_path, "base_sha256": self.base_sha256, "base_version": self.base_version,
+                "store_path": self.store_path, "store_revision": self.store_revision,
+                "user_decisions_applied": self.user_decisions_applied, "decisions": self.decisions,
+                "rules_sha256": self.effective_sha256}
+
+
+def effective_rules(base_path=None):
+    """(rules dict, RuleSources): the base library with this user's saved decisions for its template appended.
+    The base file is only read. A saved decision already present in the base (a migrated copy) is not repeated."""
+    base_path = Path(base_path or default_base_rules())
+    raw = base_path.read_bytes()
+    base = json.loads(raw.decode("utf-8"))
+    rules = copy.deepcopy(base)
+    rules.setdefault("decisions", [])
+    store = decisions_path(base)
+    doc = load_decision_store(store)
+    have = {_decision_key(d) for d in rules["decisions"]}
+    applied, not_applicable = 0, []
+    for d in (doc or {}).get("decisions", []):
+        if d.get("feature") not in rules.get("features", {}):
+            not_applicable.append(d)
+            continue
+        if _decision_key(d) in have:
+            continue
+        rules["decisions"].append(copy.deepcopy(d))
+        have.add(_decision_key(d))
+        applied += 1
+    src = RuleSources(base_path=str(base_path), base_sha256=_sha256_bytes(raw), base_version=base.get("version"),
+                      base_decisions=len(base.get("decisions", [])), store_path=str(store), store_exists=doc is not None,
+                      store_revision=int((doc or {}).get("revision", 0)), user_decisions_applied=applied,
+                      not_applicable=not_applicable, effective_sha256=_sha256_json(rules),
+                      decisions=len(rules["decisions"]))
+    return rules, src
+
+
+# ---------------------------------------------------------------------------------------------- jobs
+def job_dir_of(path):
+    """The jobs/<id> folder for a job folder, its output folder or a file inside it; None if there is none."""
+    p = Path(path)
+    for cand in [p] + list(p.parents)[:4]:
+        if (cand / "job.json").is_file():
+            return cand
+    return None
+
+
+def output_dir_of(job_dir):
+    job_dir = Path(job_dir)
+    meta = _read_json(job_dir / "job.json", {}) or {}
+    if meta.get("output"):
+        out = job_dir.parent.parent / meta["output"]
+        if out.is_dir():
+            return out
+    for name in ("output", "output_INCOMPLETE", "partial_output_DO_NOT_USE"):
+        if (job_dir / name).is_dir():
+            return job_dir / name
+    return None
+
+
+def current_job(out_root):
+    """jobs/<id> named by <out_root>/CURRENT.json (the last published result), or None."""
+    cur = _read_json(Path(out_root) / "CURRENT.json", {}) or {}
+    if not cur.get("job_id"):
+        return None
+    d = Path(out_root) / "jobs" / cur["job_id"]
+    return d if d.is_dir() else None
+
+
+# ---------------------------------------------------------------------------------------------- prepare review
+@dataclass
+class Review:
+    job_dir: str | None
+    output_dir: str
+    rows: list
+    source_sha256: str | None
+    mode: str
+    files: list
+
+    @property
+    def unresolved_items(self):
+        return sum(int(r.get("count") or 0) for r in self.rows)
+
+
+def load_review(path):
+    """Unknown signatures of a job, ready for review. Single-pass jobs have <output>/new_signatures.json; batched jobs
+    keep one per batch under batches/batchN/ (the top level only has new_signatures_summary.json, without handles or
+    the drawing's SHA-256). Batch rows are merged by signature: counts added, plates and handles joined; previews keep
+    their path relative to the output folder."""
+    job = job_dir_of(path)
+    out = output_dir_of(job) if job else None
+    out = Path(out or path)
+    top = out / "new_signatures.json"
+    if top.is_file():
+        rows = _read_json(top, [])
+        return Review(str(job) if job else None, str(out), rows, next((r.get("source_sha256") for r in rows), None),
+                      "single-pass", [str(top)])
+    files = sorted((out / "batches").glob("batch*/new_signatures.json"), key=lambda p: (len(p.parent.name), p.parent.name))
+    if not files:
+        if (out / "new_signatures_summary.json").is_file():
+            raise ValueError("This output has only a signature summary (no per-batch lists), so its signatures cannot be "
+                             "reviewed here. Convert the drawing again to get a reviewable list.")
+        raise FileNotFoundError(f"No list of unknown signatures in {out}.")
+    merged, order = {}, []
+    for f in files:
+        for r in _read_json(f, []):
+            k = signature_of(r)
+            if k not in merged:
+                row = copy.deepcopy(r)
+                row["plates"] = {p: list(h) for p, h in (r.get("plates") or {}).items()}
+                if r.get("preview"):
+                    row["preview"] = str(Path("batches") / f.parent.name / r["preview"]).replace("\\", "/")
+                row["batches"] = [f.parent.name]
+                merged[k] = row
+                order.append(k)
+                continue
+            row = merged[k]
+            row["count"] = int(row.get("count") or 0) + int(r.get("count") or 0)
+            for p, hs in (r.get("plates") or {}).items():
+                have = row["plates"].setdefault(p, [])
+                have.extend(h for h in hs if h not in have)
+            if not row.get("preview") and r.get("preview"):
+                row["preview"] = str(Path("batches") / f.parent.name / r["preview"]).replace("\\", "/")
+            row["batches"].append(f.parent.name)
+            if row.get("source_sha256") != r.get("source_sha256"):
+                row["source_sha256"] = None              # never guess which drawing a decision belongs to
+    rows = sorted((merged[k] for k in order), key=lambda r: (-int(r.get("count") or 0), str(signature_of(r))))
+    return Review(str(job) if job else None, str(out), rows, next((r.get("source_sha256") for r in rows), None),
+                  "batched", [str(f) for f in files])
+
+
+def unresolved_items(output_dir):
+    """Map items no rule or index could classify, counted per plate (the sum of the signature rows), or None when the
+    output has no signature list."""
+    out = Path(output_dir)
+    top = out / "new_signatures.json"
+    if top.is_file():
+        return sum(int(r.get("count") or 0) for r in _read_json(top, []))
+    summary = out / "new_signatures_summary.json"
+    if summary.is_file():
+        return sum(int(r.get("count") or 0) for r in _read_json(summary, []))
+    return None
+
+
+# ---------------------------------------------------------------------------------------------- save decisions
+@dataclass
+class SaveSummary:
+    saved: list = field(default_factory=list)       # rows that became new decisions
+    unchanged: list = field(default_factory=list)   # rows already decided the same way
+    skipped: list = field(default_factory=list)     # (row, why) left unresolved on purpose
+    rejected: list = field(default_factory=list)    # (row, why) refused (conflict, unknown category, no drawing hash)
+    store_path: str = ""
+    revision_before: int = 0
+    revision_after: int = 0
+    migrated: int = 0                               # decisions copied from the base library when the store was created
+    written: bool = False
+
+    @property
+    def objects_saved(self):
+        return sum(int(r.get("count") or 0) for r in self.saved)
+
+    def lines(self):
+        def name(r):
+            return f'{r.get("type")} on layer {r.get("layer")} (colour {r.get("aci")}, {r.get("count")} item(s))'
+        L = []
+        if self.saved:
+            L.append(f"Saved {len(self.saved)} decision(s) covering {self.objects_saved} item(s) "
+                     f"(decision store revision {self.revision_before} → {self.revision_after}).")
+        else:
+            L.append("No decision was saved.")
+        if self.unchanged:
+            L.append(f"Unchanged: {len(self.unchanged)} row(s) were already decided the same way.")
+        if self.skipped:
+            L.append(f"Skipped: {len(self.skipped)} row(s) — no category chosen; they stay unresolved.")
+        if self.rejected:
+            L.append(f"Rejected: {len(self.rejected)} row(s):")
+            L += [f"  • {name(r)}: {why}" for r, why in self.rejected[:12]]
+            if len(self.rejected) > 12:
+                L.append(f"  … and {len(self.rejected) - 12} more.")
+        if not self.saved:
+            if self.skipped and not (self.unchanged or self.rejected):
+                L.append("Selecting rows does not decide them. Choose a category for the rows you are sure about "
+                         "(Assign category), then save.")
+            elif self.unchanged and not (self.skipped or self.rejected):
+                L.append("Nothing new to save: the export already uses these decisions if it was converted after they were saved.")
+        if self.migrated:
+            L.append(f"{self.migrated} decision(s) already stored inside the rule library were copied into your decision store, "
+                     "so an app update cannot lose them. The rule library file itself was not changed.")
+        if self.written:
+            L.append(f"Decision store: {self.store_path}")
+            L.append("The existing export does not change until it is rebuilt.")
+        return L
+
+
+def save_decisions(base_path, rows, by, date=None):
+    """Save every row whose 'feature' is filled in as a decision in the user's decision store for the base library's
+    template. Every row is checked before anything is written; a conflicting or invalid row is reported and the
+    others are still saved. Rows without a category are skipped (never guessed). The base library is only read."""
+    from ibm_engine import rulebook
+    base_path = Path(base_path or default_base_rules())
+    base = json.loads(base_path.read_text(encoding="utf-8"))
+    rules, _src = effective_rules(base_path)
+    store = decisions_path(base)
+    doc = load_decision_store(store)
+    summary = SaveSummary(store_path=str(store), revision_before=int((doc or {}).get("revision", 0)))
+    chosen = [r for r in rows if (r.get("feature") or "").strip()]
+    if chosen and not (by or "").strip():
+        raise ValueError("Write your name in 'Decided by' — every decision keeps who decided and when.")
+    scratch = copy.deepcopy(rules)
+    before = len(scratch.get("decisions", []))
+    for r in rows:
+        feature = (r.get("feature") or "").strip()
+        if not feature:
+            summary.skipped.append((r, "no category chosen"))
+            continue
+        try:
+            added = rulebook.add_decision(scratch, r, feature, by, date=date, scope=r.get("scope") or "drawing",
+                                          source_sha256=r.get("source_sha256"), plate_kinds=r.get("plate_kinds"))
+        except ValueError as exc:
+            summary.rejected.append((r, str(exc)))
+            continue
+        (summary.saved if added else summary.unchanged).append(r)
+    new = scratch.get("decisions", [])[before:]
+    if not new:
+        summary.revision_after = summary.revision_before
+        return summary
+    if doc is None:
+        migrated = [copy.deepcopy(d) for d in base.get("decisions", [])]
+        doc = {"schema": DECISIONS_SCHEMA, "template": base.get("template", "default"), "revision": 0, "decisions": migrated,
+               "history": [], "migrated_from": ({"path": str(base_path), "sha256": file_sha256(base_path),
+                                                 "decisions": len(migrated), "date": _dt.date.today().isoformat()}
+                                                if migrated else None)}
+        summary.migrated = len(migrated)
+    doc["decisions"].extend(new)
+    doc["revision"] = int(doc.get("revision", 0)) + 1
+    doc.setdefault("history", []).append({"revision": doc["revision"], "date": date or _dt.date.today().isoformat(),
+                                          "by": by.strip(), "added": len(new), "base_library": str(base_path)})
+    _atomic_json(store, doc)
+    summary.revision_after, summary.written = doc["revision"], True
+    return summary
+
+
+def describe_assignment(rows):
+    """What assigning one category to these rows covers, for the confirmation of a multi-row assignment."""
+    objects = sum(int(r.get("count") or 0) for r in rows)
+    plates = sorted({p for r in rows for p in (r.get("plates") or {})})
+    kinds = sorted({f'{r.get("type")} / {r.get("layer")} / colour {r.get("aci")}' for r in rows})
+    head = f"{len(rows)} signature row(s), {objects} item(s) on plate(s) {', '.join(plates) or '—'}"
+    shown = kinds[:10] + ([f"… and {len(kinds) - 10} more kinds"] if len(kinds) > 10 else [])
+    return head, shown
+
+
+# ---------------------------------------------------------------------------------------------- run requests
+@dataclass(frozen=True)
+class RunRequest:
+    """What a conversion is started with. Stored in job.json, so the job can be rebuilt with the same input and
+    settings after its review decisions are saved."""
+    source: str                 # the drawing the user chose (DXF, or DWG converted by the installed backend)
+    out_root: str
+    rules_base: str             # base rule library (only read); the user's decisions for its template are added
+    mapping: str | None = None
+    params: dict = field(default_factory=dict)
+    overlays: bool = True
+    dwg_converter: str = ""
+
+    def engine_params(self):
+        from ibm_engine.params import DEFAULT, Params
+        known = {f.name for f in dataclasses.fields(Params)}
+        return dataclasses.replace(DEFAULT, **{k: v for k, v in (self.params or {}).items() if k in known})
+
+    def record(self, sources=None, mapping_sha256=None):
+        rec = {"schema": REQUEST_SCHEMA, "source": self.source, "out_root": self.out_root, "rules_base": self.rules_base,
+               "mapping": self.mapping, "params": dict(self.params), "overlays": bool(self.overlays),
+               "dwg_converter": self.dwg_converter}
+        if sources is not None:
+            rec["rules"] = sources.record()
+        if mapping_sha256:
+            rec["mapping_sha256"] = mapping_sha256
+        return rec
+
+    @classmethod
+    def from_record(cls, rec):
+        if not rec or rec.get("schema") != REQUEST_SCHEMA:
+            raise ValueError("This job was not started with a recorded request (older version).")
+        return cls(source=rec["source"], out_root=rec["out_root"], rules_base=rec["rules_base"], mapping=rec.get("mapping"),
+                   params=dict(rec.get("params") or {}), overlays=bool(rec.get("overlays", True)),
+                   dwg_converter=rec.get("dwg_converter") or "")
+
+
+def prepare_run(request):
+    """(rules dict, mapping dict, params, record) for pipeline.run / preflight: the effective rules and the request
+    record that job.json keeps."""
+    from ibm_engine.pipeline import load_mapping
+    rules, sources = effective_rules(request.rules_base)
+    mapping = load_mapping(request.mapping) if request.mapping else None
+    msha = file_sha256(request.mapping) if request.mapping else None
+    return rules, mapping, request.engine_params(), request.record(sources, msha)
+
+
+def request_of_job(job_dir):
+    meta = _read_json(Path(job_dir) / "job.json", {}) or {}
+    return RunRequest.from_record(meta.get("request"))
+
+
+# ---------------------------------------------------------------------------------------------- state of a job
+def job_summary(job_dir):
+    """Structured facts about one job, from its own records (job.json, run_manifest.json, signature lists)."""
+    job_dir = Path(job_dir)
+    meta = _read_json(job_dir / "job.json", {}) or {}
+    out = output_dir_of(job_dir)
+    man = _read_json(out / "run_manifest.json", {}) if out else {}
+    man = man or {}
+    req = meta.get("request") or {}
+    return {
+        "job_id": meta.get("job_id") or job_dir.name, "job_dir": str(job_dir), "status": meta.get("status"),
+        "finished": meta.get("finished"), "source": req.get("source") or meta.get("source"),
+        "source_sha256": meta.get("source_sha256"), "config_sha256": meta.get("config_sha256"),
+        "engine": meta.get("engine"), "mode": meta.get("mode"), "verdict": meta.get("verdict"),
+        "output_dir": str(out) if out else None, "published": meta.get("status") == "succeeded",
+        "unresolved_items": unresolved_items(out) if out else None,
+        "rules_decisions": (req.get("rules") or {}).get("decisions", man.get("rules_decisions")),
+        "rules_sha256": (req.get("rules") or {}).get("rules_sha256", man.get("rules_sha256")),
+        "params": man.get("params"), "request": req or None,
+        "statuses": meta.get("statuses"),
+    }
+
+
+def job_staleness(job_dir, request=None):
+    """Why a job's result no longer matches what a conversion would use now: [] when it is current.
+    Compares the job's recorded drawing and configuration hashes with the drawing, rule library, saved decisions,
+    mapping and parameters a rebuild would use (the engine's own config_hash)."""
+    from ibm_engine.pipeline import config_hash
+    meta = _read_json(Path(job_dir) / "job.json", {}) or {}
+    try:
+        request = request or request_of_job(job_dir)
+    except ValueError:
+        return []                                       # nothing recorded to compare with: not claimed either way
+    reasons = []
+    try:
+        rules, mapping, params, rec = prepare_run(request)
+    except (OSError, ValueError) as exc:
+        return [f"the rule library or mapping can no longer be read ({exc})"]
+    old = (meta.get("request") or {}).get("rules") or {}
+    if config_hash(rules, mapping, params) != meta.get("config_sha256"):
+        new = rec.get("rules") or {}
+        if old.get("store_revision") != new.get("store_revision") or old.get("rules_sha256") != new.get("rules_sha256"):
+            if old.get("base_sha256") and old.get("base_sha256") != new.get("base_sha256"):
+                reasons.append("the rule library file changed")
+            if old.get("store_revision") != new.get("store_revision"):
+                reasons.append(f"review decisions were saved (decision store revision {old.get('store_revision', 0)} → "
+                               f"{new.get('store_revision', 0)})")
+        if (meta.get("request") or {}).get("mapping_sha256") != rec.get("mapping_sha256"):
+            reasons.append("the mapping file changed")
+        if not reasons:
+            reasons.append("the engine or its settings changed")
+    try:
+        if Path(request.source).is_file() and meta.get("source_sha256") and Path(request.source).suffix.lower() == ".dxf" \
+                and file_sha256(request.source) != meta["source_sha256"]:
+            reasons.append("the drawing file changed")
+    except OSError:
+        reasons.append("the drawing can no longer be read")
+    return reasons
+
+
+def compare_jobs(before, after):
+    """Unresolved items before → after, only when the two jobs differ in their rules alone (same drawing, engine,
+    parameters and mapping). Returns {"comparable", "why_not", ...counts}."""
+    why = []
+    if before.get("source_sha256") != after.get("source_sha256"):
+        why.append("different drawing")
+    if before.get("engine") != after.get("engine"):
+        why.append("different engine version")
+    if before.get("params") != after.get("params"):
+        why.append("different processing settings")
+    rb, ra = before.get("request") or {}, after.get("request") or {}
+    if rb.get("mapping_sha256") != ra.get("mapping_sha256"):
+        why.append("different mapping file")
+    if before.get("unresolved_items") is None or after.get("unresolved_items") is None:
+        why.append("an unresolved-item count is missing")
+    return {"comparable": not why, "why_not": why,
+            "unresolved_before": before.get("unresolved_items"), "unresolved_after": after.get("unresolved_items"),
+            "decisions_before": before.get("rules_decisions"), "decisions_after": after.get("rules_decisions")}

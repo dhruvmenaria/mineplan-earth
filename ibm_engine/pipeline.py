@@ -116,7 +116,7 @@ class JobFailed(EngineError):
     pass
 
 
-def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overlays=True, cancel=None, job_id=None):
+def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overlays=True, cancel=None, job_id=None, request=None):
     """One run = one job directory <out>/jobs/<job_id>/ (never reused, never deleted by the tool).
 
     The job writes into jobs/<id>/staging. Only after every plate, check and report has finished is staging
@@ -124,7 +124,9 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
     at it. A failed, cancelled or unpublishable run gets status failed / cancelled / publication_failed in its
     job.json, keeps its partial files under partial_output_DO_NOT_USE/ and never changes CURRENT.json, so the
     last successful result stays the current one. <out>/LATEST_ATTEMPT.json always names the newest attempt.
-    Files in <out> that the tool did not create are never touched."""
+    Files in <out> that the tool did not create are never touched.
+    request: what the caller started the job with (the drawing it chose, rule library, mapping, options), kept in
+    job.json so the job can be rebuilt with the same input and settings; it does not change the outputs."""
     t0 = time.time()
     root = Path(out_dir)
     (root / JOBS).mkdir(parents=True, exist_ok=True)
@@ -140,6 +142,8 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
     meta = {"job_id": job_id, "status": "running", "engine": ENGINE_VERSION, "source": os.path.abspath(str(dxf)),
             "source_sha256": src_sha, "config_sha256": cfg, "started": _now(), "finished": None, "output": None,
             "verdict": None, "message": None}
+    if request is not None:
+        meta["request"] = request
     _atomic_json(job / "job.json", meta)
     _atomic_json(root / LATEST, {"job_id": job_id, "path": f"{JOBS}/{job_id}", "status": "running", "started": meta["started"]})
     step = {"name": "reading the drawing"}
