@@ -566,161 +566,42 @@ class IBMDialog(tk.Toplevel):
 
 
 class SignatureReview(tk.Toplevel):
-    """Decide what each unresolved signature is, once; decisions are saved with date, name and scope (guide 8.2).
-
-    Selecting rows decides nothing: a row is decided only when a category is assigned to it. Assigning one category
-    to several rows asks for confirmation that names what the rows cover. Rows left without a category stay
-    unresolved. Default scope is this drawing only; 'template' makes a decision apply to every drawing of this
-    drafting style."""
+    """The signature review (review_panel.SignatureReviewPanel) in its own window, for the IBM window. Decide what each
+    unresolved signature is, once; decisions are saved with date, name and scope (guide 8.2). Default scope is this
+    drawing only; 'template' makes a decision apply to every drawing of this drafting style."""
 
     def __init__(self, parent, rows, rules_path, out_dir=None, on_saved=None):
+        from review_panel import SignatureReviewPanel
         super().__init__(parent)
-        if isinstance(rows, ibm_review.Review):
-            out_dir = out_dir or rows.output_dir
-            rows = rows.rows
-        self.rules_path = rules_path
-        rules, self.sources = ibm_review.effective_rules(rules_path)
-        self.rows = [dict(r, feature=r.get("feature") or "", scope=r.get("scope") or "drawing") for r in rows]
-        self.out_dir = Path(out_dir) if out_dir else None
         self.on_saved = on_saved
         self.title("Review unresolved signatures — decide once, saved as a rule decision")
         self.default_size = fit_window(self, 1000, 600, 720, 460)
-        keys = [""] + sorted(rules["features"])
-        top = ttk.Frame(self, padding=10)
-        top.pack(fill="both", expand=True)
-        intro = ttk.Label(top, text="Each row is a kind of object (type, layer, colour, line type) that neither the plate index "
-                                    "nor the rule library explains. Selecting rows decides nothing. Check a row's Preview, "
-                                    "choose a category, press Assign to selected, and leave rows you are not sure about "
-                                    "unresolved. Saved decisions change the export when it is rebuilt.", wraplength=960)
-        intro.pack(side="top", anchor="w")
-        top.bind("<Configure>", lambda e: intro.configure(wraplength=max(200, e.width - 24)), add="+")
-        # The form is packed at the bottom before the table, so the table gives up space first and every control stays
-        # visible at the default and minimum size (validation F6); the table scrolls instead; both rows wrap.
-        form = ttk.Frame(top)
-        form.pack(side="bottom", fill="x", pady=(6, 0))
-        self.form_row = row1 = FlowRow(form, gap=6)
-        row1.pack(side="top", fill="x")
-        row1.add(ttk.Button(row1, text="Preview", command=self._preview))
-        pair = ttk.Frame(row1)
-        ttk.Label(pair, text="Category:").pack(side="left")
-        self.feat = ttk.Combobox(pair, values=keys, state="readonly", width=16)
-        self.feat.pack(side="left", padx=4)
-        row1.add(pair, gap_before=12)
-        pair = ttk.Frame(row1)
-        ttk.Label(pair, text="Scope:").pack(side="left")
-        self.scope = ttk.Combobox(pair, values=["drawing", "template"], state="readonly", width=9)
-        self.scope.set("drawing")
-        self.scope.pack(side="left", padx=4)
-        row1.add(pair, gap_before=12)
-        self.assign_btn = row1.add(ttk.Button(row1, text="Assign to selected", command=self._set))
-        self.clear_btn = row1.add(ttk.Button(row1, text="Leave unresolved", command=self._clear))
-        self.pending = tk.StringVar()
-        self.save_row = row2 = FlowRow(form, gap=6)
-        row2.pack(side="top", fill="x", pady=(6, 0))
-        pair = ttk.Frame(row2)
-        ttk.Label(pair, text="Decided by:").pack(side="left")
-        self.by = ttk.Entry(pair, width=18)
-        self.by.pack(side="left", padx=4)
-        row2.add(pair)
-        self.save_only_btn = row2.add(ttk.Button(row2, text="Save decisions only", command=lambda: self._save(False)),
-                                      gap_before=12)
-        self.save_btn = row2.add(ttk.Button(row2, text="Save decisions and rebuild export", style="Accent.TButton",
-                                            command=lambda: self._save(True)))
-        ttk.Label(form, textvariable=self.pending, foreground="#667b83").pack(side="top", anchor="w", pady=(4, 0))
-        table = ttk.Frame(top)
-        table.pack(side="top", fill="both", expand=True, pady=(6, 0))
-        cols = ("items", "type", "layer", "colour", "linetype", "pattern/block", "plates", "category", "scope")
-        self.tree = ttk.Treeview(table, columns=cols, show="headings", height=6)
-        for c in cols:
-            self.tree.heading(c, text=c)
-            self.tree.column(c, width={"layer": 120, "category": 130, "plates": 160}.get(c, 80), minwidth=50)
-        for i, r in enumerate(self.rows):
-            self.tree.insert("", "end", iid=str(i), values=self._values(r))
-        ys = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        xs = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        ys.grid(row=0, column=1, sticky="ns")
-        xs.grid(row=1, column=0, sticky="ew")
-        table.rowconfigure(0, weight=1)
-        table.columnconfigure(0, weight=1)
-        self._update_pending()
+        self.panel = SignatureReviewPanel(self, rows, rules_path, out_dir, on_saved=self._saved)
+        self.panel.pack(fill="both", expand=True, padx=10, pady=10)
+        for name in ("rows", "tree", "feat", "scope", "by", "save_btn", "save_only_btn", "form_row", "save_row", "pending",
+                     "assign_btn", "clear_btn"):
+            setattr(self, name, getattr(self.panel, name))
 
-    @staticmethod
-    def _values(r):
-        return (r.get("count", ""), r.get("type", ""), r.get("layer", ""), r.get("aci", ""), r.get("lt_class", ""),
-                r.get("pattern") or r.get("block") or "", ", ".join(r.get("plates") or {}),
-                r.get("feature") or "— unresolved", r.get("scope", "drawing"))
-
-    def _selected_rows(self):
-        return [int(i) for i in self.tree.selection()]
-
-    def _update_pending(self):
-        chosen = [r for r in self.rows if r.get("feature")]
-        items = sum(int(r.get("count") or 0) for r in chosen)
-        left = len(self.rows) - len(chosen)
-        self.pending.set((f"{len(chosen)} row(s) assigned ({items} item(s)) — not saved yet. " if chosen
-                          else "No category assigned yet. ") + f"{left} row(s) will stay unresolved.")
-
-    def _preview(self):
-        sel = self.tree.selection()
-        if not sel:
-            return
-        r = self.rows[int(sel[0])]
-        p = (self.out_dir / r["preview"]) if (self.out_dir and r.get("preview")) else None
-        if p is None or not p.exists():
-            messagebox.showinfo("Preview", "No preview picture (run the conversion with overlay pictures switched on).\n\nHandles: "
-                                + "; ".join(f"plate {k}: {', '.join(v[:12])}" for k, v in (r.get("plates") or {}).items()), parent=self)
-            return
-        try:
-            os.startfile(str(p))
-        except (OSError, AttributeError):
-            messagebox.showinfo("Preview", str(p), parent=self)
+    @property
+    def last_summary(self):
+        return self.panel.last_summary
 
     def _set(self):
-        sel = self._selected_rows()
-        if not sel:
-            messagebox.showinfo("Assign category", "Select one or more rows first.", parent=self)
-            return
-        feature, scope = self.feat.get(), self.scope.get() or "drawing"
-        if not feature:
-            messagebox.showinfo("Assign category", "Choose a category first. Rows you are not sure about can stay unresolved.",
-                                parent=self)
-            return
-        if len(sel) > 1:
-            head, kinds = ibm_review.describe_assignment([self.rows[i] for i in sel])
-            if not messagebox.askyesno(
-                    "Assign one category to several rows?",
-                    f"Assign {feature} (scope: {scope}) to {head}?\n\n" + "\n".join(kinds) +
-                    "\n\nCheck each row's preview first: different kinds of object rarely share one category.", parent=self):
-                return
-        for i in sel:
-            self.rows[i]["feature"], self.rows[i]["scope"] = feature, scope
-            self.tree.item(str(i), values=self._values(self.rows[i]))
-        self._update_pending()
+        self.panel._set()
 
     def _clear(self):
-        for i in self._selected_rows():
-            self.rows[i]["feature"] = ""
-            self.tree.item(str(i), values=self._values(self.rows[i]))
-        self._update_pending()
+        self.panel._clear()
+
+    def _preview(self):
+        self.panel._preview()
 
     def _save(self, rebuild=True):
-        if any(r.get("feature") and r.get("scope") == "template" for r in self.rows):
-            if not messagebox.askyesno("Template scope", "Some decisions are set to 'template': they will apply to EVERY drawing "
-                                                         "converted with this rule library. Continue?", parent=self):
-                return
-        try:
-            summary = ibm_review.save_decisions(self.rules_path, self.rows, self.by.get())
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Save decisions", str(exc), parent=self)
-            return
-        self.last_summary = summary
-        if not summary.saved:                    # never a "Saved" message for a save of nothing; the window stays open
-            messagebox.showwarning("Nothing saved", "\n".join(summary.lines()), parent=self)
-            return
+        return self.panel._save(rebuild)
+
+    def _saved(self, summary, rebuild):
+        master = self.master
         self.destroy()
         if self.on_saved is not None:
             self.on_saved(summary, rebuild)
         else:
-            messagebox.showinfo("Decisions saved", "\n".join(summary.lines()), parent=self.master)
+            messagebox.showinfo("Decisions saved", "\n".join(summary.lines()), parent=master)
