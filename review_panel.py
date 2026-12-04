@@ -18,7 +18,7 @@ from tkinter import messagebox, ttk
 import ibm_review
 from ui_layout import FlowRow
 
-PREVIEW_PX = 300
+PREVIEW_PX = 220
 
 
 class SignatureReviewPanel(ttk.Frame):
@@ -102,7 +102,7 @@ class SignatureReviewPanel(ttk.Frame):
         side = ttk.Frame(split, padding=(8, 0, 0, 0))
         split.add(side, weight=2)
         self.picture = tk.Label(side, text="Select a row to see its preview.", bg="#181d22", fg="#cfe5e5",
-                                width=40, height=12)
+                                width=40, height=6)
         self.picture.pack(side="top", fill="x")
         self.evidence = tk.Text(side, wrap="word", height=8, relief="flat", bg="#f8fbfc", font=("Consolas", 9))
         self.evidence.pack(side="top", fill="both", expand=True, pady=(6, 0))
@@ -166,7 +166,7 @@ class SignatureReviewPanel(ttk.Frame):
             self.picture.configure(image=self._image, text="", width=0, height=0)
         else:
             self.picture.configure(image="", text="No preview picture for this row.\n(Convert with overlay pictures on.)",
-                                   width=40, height=12)
+                                   width=40, height=6)
 
     def _preview(self):
         sel = self.tree.selection()

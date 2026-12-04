@@ -275,3 +275,22 @@ def test_review_before_the_first_export_applies_to_that_export(shell, drawing, t
     assert s.state == "completed" and s.job is not None and shell.current == "results"
     assert IR.job_summary(s.job)["unresolved_items"] == 3
     assert (json.loads((s.job / "job.json").read_text(encoding="utf-8"))["request"]["rules"]["user_decisions_applied"] == 1)
+
+
+def test_export_with_unsaved_review_decisions_asks_first(shell, drawing, tmp_path):
+    _start(shell, drawing, tmp_path)
+    if not shell.session.check_valid:
+        shell.run_check()
+        _pump(shell.app)
+    shell.show("review")
+    panel = shell.pages["review"].panel
+    panel.tree.selection_set("0")
+    panel.feat.set("FENCE")
+    panel._set()
+    assert shell.session.pending_decisions == 1
+    shell.boxes["answers"].append(False)
+    shell.run_export("export")
+    _pump(shell.app)
+    (title, text), = shell.boxes["ask"]
+    assert title == "Unsaved review decisions" and "will not use them" in text
+    assert shell.current == "review" and not (tmp_path / "out" / "jobs").exists()

@@ -888,6 +888,11 @@ class GuidedShell(ttk.Frame):
         if self.app.busy:
             return
         s = self.session
+        if s.pending_decisions and not messagebox.askyesno(
+                "Unsaved review decisions", f"{s.pending_decisions} row(s) have a category assigned in Review but not saved. "
+                "This export will not use them. Export anyway?", parent=self):
+            self.show("review")
+            return
         if s.settings.strict and not messagebox.askyesno(
                 "Strict batches", "Strict batches are on. This export will NOT include:\n\n• "
                 + "\n• ".join(mineplan_job.omitted_by_strict()) + "\n\nThe report will record what was left out. Continue?",
