@@ -42,6 +42,19 @@ def test_fresh_session_is_empty_and_a_drawing_starts_unchecked(drawing):
     assert s.request().source == str(Path(drawing).resolve())
 
 
+def test_external_source_edit_invalidates_cached_current_result(drawing, tmp_path):
+    source = tmp_path / "copy.dxf"
+    source.write_bytes(Path(drawing).read_bytes())
+    s = Session()
+    s.set_source(source)
+    s.update_settings(out_root=str(tmp_path / "out"), overlays=False)
+    _export(s)
+    assert s.state == "completed" and not s.job_reasons()
+    source.write_bytes(source.read_bytes() + b"\n")
+    assert s.state == "out_of_date"
+    assert "modified" in " ".join(s.job_reasons())
+
+
 def test_one_operation_at_a_time_and_its_request_is_frozen(drawing, tmp_path):
     s = Session()
     s.set_source(drawing)

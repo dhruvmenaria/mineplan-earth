@@ -47,6 +47,20 @@ def _shipped_bytes():
     return IR.default_base_rules().read_bytes()
 
 
+@pytest.mark.parametrize("contents", ["{invalid JSON", "null", "[]"])
+def test_existing_invalid_decision_store_is_not_treated_as_missing(user_store, contents):
+    rules = json.loads(IR.default_base_rules().read_text(encoding="utf-8"))
+    path = IR.decisions_path(rules)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="decision"):
+        IR.effective_rules()
+    with pytest.raises(ValueError, match="decision"):
+        IR.save_decisions(IR.default_base_rules(), [], by="Reviewer")
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("mode", ["single", "batched"])
 def test_review_is_available_in_both_modes(drawing, tmp_path, mode):
     job = _convert(_request(drawing, tmp_path / "out", mode))

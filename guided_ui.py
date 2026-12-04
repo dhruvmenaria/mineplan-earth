@@ -339,6 +339,7 @@ class ReviewPage(Page):
         self.holder.pack(fill="both", expand=True, pady=(6, 0))
         self.panel = None
         self._panel_src = None
+        self._panel_error = None
         self._building = False
 
     def _source(self):
@@ -352,6 +353,7 @@ class ReviewPage(Page):
         return None
 
     def _build_panel(self, src):
+        self._panel_error = None
         if self.panel is not None:
             self.panel.destroy()
             self.panel = None
@@ -379,6 +381,8 @@ class ReviewPage(Page):
                 on_pending=lambda n: None if self._building else self.session.set_pending(n),
                 rebuild_label="Save decisions and rebuild export" if src[0] == "job" else "Save decisions and export")
             self.panel.pack(fill="both", expand=True)
+        except (OSError, ValueError) as exc:
+            self._panel_error = f"Review cannot load the saved decisions: {exc}"
         finally:
             self._building = False
 
@@ -398,7 +402,9 @@ class ReviewPage(Page):
         src = self._source()
         if src != self._panel_src:
             self._build_panel(src)
-        if src is None:
+        if self._panel_error:
+            self.state.configure(text=self._panel_error)
+        elif src is None:
             self.state.configure(text="Nothing to review yet. Check the drawing (Checks) or export it: both list the objects "
                                       "that neither the plate index nor the rule library explains.")
         elif self.panel is None:
@@ -795,6 +801,9 @@ class GuidedShell(ttk.Frame):
                 since = time.monotonic() - getattr(self.app, "_last_activity", time.monotonic())
                 self.activity.configure(text=f"{op['kind'].capitalize()}: {self.app.status.get()[:160]} — "
                                              f"{_hms(time.time() - op['started'])} elapsed — last update {int(since)} s ago")
+            elif not self.app.busy:
+                # Refresh metadata-based validity even when an external program changes the source or rules.
+                self.refresh()
         finally:
             self.after(500, self._tick)
 

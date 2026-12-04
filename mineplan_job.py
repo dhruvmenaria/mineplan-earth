@@ -109,6 +109,7 @@ class Session:
         self.outcome = None                      # {"kind", "status", "message"} of the last run that did not succeed
         self.pending_decisions = 0               # review assignments made but not saved
         self._job_reasons = None                 # cached staleness of self.job for the current request
+        self._job_reasons_key = None
         self._listeners = []
 
     # ------------------------------------------------------------------ observers
@@ -236,7 +237,10 @@ class Session:
         """Why the shown job does not match what a conversion would use now ([] when current)."""
         if self.job is None:
             return []
-        if self._job_reasons is None:
+        # The source, mapping or decisions can change outside this session. The request key uses cheap source
+        # metadata and small rule/mapping hashes, never reads the large drawing on the Tk thread.
+        key = (str(self.job), self.request_key(), self.settings.overlays)
+        if self._job_reasons is None or key != self._job_reasons_key:
             req = self.request()
             reasons = ibm_review.job_staleness(self.job, request=req, hash_source=False) if req else []
             try:
@@ -246,6 +250,7 @@ class Session:
             except ValueError:
                 pass
             self._job_reasons = reasons
+            self._job_reasons_key = key
         return list(self._job_reasons)
 
     @property

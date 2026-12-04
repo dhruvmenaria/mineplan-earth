@@ -121,9 +121,17 @@ def decisions_path(rules):
 
 
 def load_decision_store(path):
-    doc = _read_json(path, None)
-    if doc is None:
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"The decision store {path} cannot be read; it was left unchanged: {exc}") from exc
+    try:
+        doc = json.loads(text)
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError(f"The decision store {path} is damaged; it was left unchanged: {exc}") from exc
     if not isinstance(doc, dict) or doc.get("schema") != DECISIONS_SCHEMA or not isinstance(doc.get("decisions"), list):
         raise ValueError(f"The decision store {path} is not a MinePlan Earth decision file; it was left unchanged.")
     return doc
