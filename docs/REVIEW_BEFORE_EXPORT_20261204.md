@@ -152,6 +152,14 @@ Still open from the validation:
 
 ## Not established, and next
 
+**Windows follow-up:** the later [independent validation](PREVIEW_USABILITY_WINDOWS_VALIDATION_20261204.md)
+records the Windows tests and real-drawing comparisons. It also corrects the original vertex-limit claim above:
+`6a0f00b` could exceed the advertised limits for long and multipart objects, and did not budget outlines. The
+integration now shares hard budgets across paths and outlines instead of using every-k-th sampling. The viewer
+also fits after its Windows viewport is sized. The remaining large-drawing, display-scaling and accuracy limits
+are described in that validation report. The bullets below describe what was unestablished when this branch
+was first sent.
+
 * **Not tested on Windows.** No real drawing, Windows display, 125 % or 150 % scaling, or the 1.75 GB drawing was tried with this branch. These need the owner's PC.
 * **Real drawings.** The owner's comparison script should be rerun on Mitra, SHIVSHANKAR, 03-2020 and updated.dxf. Exports are expected to stay byte-identical, because evidence is written only by checks. The 17 Mitra rows (287 objects) are the first real test of how useful the pictures are.
 * **Pictures at 1366 × 768.** Pictures are scaled down to fit at this size; Enlarge shows them full size. An option for larger review pictures may be wanted after real use.
