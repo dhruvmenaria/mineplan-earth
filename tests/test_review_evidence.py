@@ -184,6 +184,53 @@ def test_the_export_preview_still_draws_every_vertex():
         plt.close(fig)
 
 
+@pytest.mark.parametrize("kind", ["long", "segments", "block"])
+def test_vertex_limit_is_a_hard_total_across_all_paths(kind):
+    class Axes:
+        vertices = 0
+
+        def plot(self, x, y, *args, **kwargs):
+            self.vertices += len(x) if hasattr(x, "__len__") else 1
+
+    if kind == "long":
+        item = {"geoms": [("line", [(i, 0) for i in range(40_000)])]}
+    elif kind == "segments":
+        item = {"geoms": [("line", [(i, 0), (i, 1)]) for i in range(15_000)]}
+    else:
+        item = {"geoms": [("point", [(0, 0)])],
+                "children": [{"kind": "line", "pts": [(i, 0), (i, 1)]} for i in range(15_000)]}
+    ax = Axes()
+    drawn, simplified = RE.plot_item(ax, item, "red", 1, 1, children=True, max_vertices=20_000)
+    assert simplified and drawn == ax.vertices and drawn <= 20_000
+
+
+def test_target_and_lease_cannot_exceed_a_smaller_picture_budget(drawing, tmp_path, monkeypatch):
+    monkeypatch.setattr(RE, "MAX_OBJECT_VERTICES", 20_000)
+    monkeypatch.setattr(RE, "MAX_PICTURE_VERTICES", 3)
+    _, _, doc = _check(drawing, tmp_path / "small_budget")
+    for ev in doc["rows"].values():
+        for ex in ev["examples"]:
+            assert ex["drawing"]["vertices_drawn"] <= 3
+
+
+def test_overview_outlines_and_markers_share_the_picture_budget(tmp_path, monkeypatch):
+    import math
+    from types import SimpleNamespace
+    from shapely.geometry import Polygon
+    ring = [(math.cos(i / 100 * 2 * math.pi), math.sin(i / 100 * 2 * math.pi)) for i in range(100)]
+    drawing = SimpleNamespace(plates={"p": {"plate_no": "3", "title": "Surface", "kind": "surface",
+                                             "region": Polygon(ring), "lease_ring": ring}})
+    items = SimpleNamespace(by_h={str(i): {"_box": (0, 0, 1, 1)} for i in range(3)})
+    actual = []
+    monkeypatch.setattr(RE, "MAX_OBJECT_VERTICES", 4)
+    monkeypatch.setattr(RE, "MAX_PICTURE_VERTICES", 10)
+    monkeypatch.setattr(RE, "_save", lambda fig, *args: actual.append(sum(len(l.get_xdata()) for l in fig.axes[0].lines)))
+    result = RE._overview_picture(drawing, items, "p", list(items.by_h),
+                                  [{"window": [0, 0, 1, 1], "letter": "A"}], tmp_path, "test")
+    assert actual[0] <= 10
+    assert "vertex budget" in result["picture_note"]
+
+
 def test_every_review_picture_has_a_detailed_copy(drawing, tmp_path):
     _, d, doc = _check(drawing, tmp_path / "out")
     pics = [x["picture"] for ev in doc["rows"].values() for x in ev["examples"] + ev["overviews"] if x.get("picture")]

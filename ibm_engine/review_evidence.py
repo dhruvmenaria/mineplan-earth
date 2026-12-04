@@ -18,7 +18,7 @@ draws bounded pictures of a few examples:
 Bounds. Nothing here reads the drawing again. Single-pass checks use the items already in memory; batched checks use
 the plate stores (R-tree box query, geometry loaded through the bounded geometry cache). An example window draws at
 most MAX_CONTEXT objects (thinned evenly in handle order beyond that, and said on the picture) and at most
-MAX_PICTURE_VERTICES vertices, each object at most MAX_OBJECT_VERTICES (every k-th vertex beyond that; said on the
+MAX_PICTURE_VERTICES vertices, each object at most MAX_OBJECT_VERTICES (sampled endpoints and paths; said on the
 picture, recorded in the example's "drawing" statistics); an overview marks at
 most MAX_MARKERS objects from their stored boxes (no geometry is loaded for it). Pictures are made for the first
 MAX_ROWS_WITH_PICTURES rows (most objects first). A picture that cannot be drawn is reported with its reason; the
@@ -39,7 +39,7 @@ MAX_OVERVIEWS = 2
 MAX_CONTEXT = 2500
 MAX_MARKERS = 3000
 MAX_ROWS_WITH_PICTURES = 40
-MAX_OBJECT_VERTICES = 20_000   # one object in a review picture: beyond this, every k-th vertex is drawn (and said)
+MAX_OBJECT_VERTICES = 20_000   # hard total across all paths of one object; sampled for drawing only
 MAX_PICTURE_VERTICES = 200_000  # one review picture: objects that no longer fit are not drawn (and said)
 CONTEXT_M = 25.0               # least margin around an example, metres
 NEAR_TEXTS = 8
@@ -66,47 +66,57 @@ def vertex_count(it, children=False):
     return n
 
 
-def _every(r, step):
-    """Every step-th vertex of a line, always with its last vertex (drawing only; the geometry is not changed)."""
-    if step <= 1 or len(r) <= 2:
-        return r
-    out = list(r[::step])
-    if out[-1] != r[-1]:
-        out.append(r[-1])
-    return out
+def _limited_paths(paths, budget):
+    """Fit all paths into a hard vertex budget without joining disconnected lines. Keep endpoints of retained
+    lines; if even endpoints do not fit, retain evenly spaced paths. Only drawing copies are sampled."""
+    if sum(len(r) for r in paths) <= budget:
+        return paths
+    if budget <= 0:
+        return []
+    if sum(min(2, len(r)) for r in paths) > budget:
+        count = min(len(paths), max(1, budget // 2))
+        paths = [paths[i * len(paths) // count] for i in range(count)]
+    minima = [min(2, len(r)) for r in paths]
+    if sum(minima) > budget:
+        return []
+    room = [len(r) - m for r, m in zip(paths, minima)]
+    total = sum(room)
+    remaining = budget - sum(minima)
+    quotas = [m + min(n, remaining * n // total if total else 0) for m, n in zip(minima, room)]
+    left = budget - sum(quotas)
+    for i, r in enumerate(paths):
+        if not left:
+            break
+        add = min(left, len(r) - quotas[i])
+        quotas[i] += add
+        left -= add
+    return [r if q >= len(r) else [r[i * (len(r) - 1) // (q - 1)] for i in range(q)]
+            for r, q in zip(paths, quotas)]
 
 
 def plot_item(ax, it, color, lw, zorder, points=True, children=False, max_vertices=None):
     """Draw one classifier item's extracted geometry: lines and rings, hatch boundaries, and (points=True) single
     points. pipeline._signature_preview draws with it too. children=True also draws the line work of a block
     insert's children, so a symbol is visible. max_vertices (review pictures only): an item with more vertices is
-    drawn with every k-th vertex of each line; None (the export's preview) draws every vertex, as before.
+    drawn within a shared budget across all paths; None (the export's preview) draws every vertex, as before.
     -> (vertices drawn, simplified)."""
-    step = 1
-    if max_vertices:
-        n = vertex_count(it, children)
-        if n > max_vertices:
-            step = -(-n // max_vertices)
-    drawn = 0
-    for k, g in it["geoms"]:
-        for r in (g["rings"] if k == "hatch" else [g]):
-            if len(r) >= 2:
-                r = _every(r, step)
-                xs, ys = zip(*r)
-                ax.plot(xs, ys, color=color, lw=lw, zorder=zorder)
-                drawn += len(r)
-            elif len(r) == 1 and points:
-                ax.plot(*r[0], "o", color=color, zorder=zorder)
-                drawn += 1
+    paths = [r for k, g in it["geoms"] for r in (g["rings"] if k == "hatch" else [g])
+             if len(r) >= 2 or (len(r) == 1 and points)]
     if children:
-        for ch in it.get("children") or []:
-            pts = ch.get("pts") or []
-            if ch.get("kind") != "text" and len(pts) >= 2:
-                pts = _every(pts, step)
-                xs, ys = zip(*pts)
-                ax.plot(xs, ys, color=color, lw=lw, zorder=zorder)
-                drawn += len(pts)
-    return drawn, step > 1
+        paths += [ch["pts"] for ch in it.get("children") or []
+                  if ch.get("kind") != "text" and len(ch.get("pts") or []) >= 2]
+    original = sum(len(r) for r in paths)
+    if max_vertices is not None:
+        paths = _limited_paths(paths, max(0, int(max_vertices)))
+    drawn = 0
+    for r in paths:
+        if len(r) >= 2:
+            xs, ys = zip(*r)
+            ax.plot(xs, ys, color=color, lw=lw, zorder=zorder)
+        else:
+            ax.plot(*r[0], "o", color=color, zorder=zorder)
+        drawn += len(r)
+    return drawn, drawn < original
 
 
 # ---------------------------------------------------------------------------------------------- facts
@@ -226,6 +236,8 @@ class _PlateItems:
 
 
 def _thin(items, cap):
+    if cap <= 0:
+        return [], bool(items)
     if len(items) <= cap:
         return items, False
     step = len(items) / cap
@@ -370,8 +382,8 @@ def _fig():
 
 def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
     """One example window. Bounded twice: at most MAX_CONTEXT objects (thinned evenly in handle order), and at most
-    MAX_PICTURE_VERTICES vertices, each object at most MAX_OBJECT_VERTICES (drawn with every k-th vertex beyond
-    that). The example comes first, then objects of the same style, then the rest; whatever is left out or
+    MAX_PICTURE_VERTICES vertices, each object at most MAX_OBJECT_VERTICES (paths and vertices are sampled beyond
+    that). The target and lease outline come first, then same-style objects and the rest; whatever is left out or
     simplified is said on the picture and recorded. -> (picture, note, drawing statistics)."""
     plt = _fig()
     items = [it for it in P.window(win) if not (it is target or it["h"] == target["h"])]
@@ -381,8 +393,14 @@ def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
     items.sort(key=lambda it: not _same_signature(it, key))     # same style first; handle order within each group
     fig, ax = plt.subplots(figsize=(4.4, 4.4))
     try:
-        used, simp = plot_item(ax, target, "red", 2.6, 4, children=True, max_vertices=MAX_OBJECT_VERTICES)
+        used, simp = plot_item(ax, target, "red", 2.6, 4, children=True,
+                               max_vertices=min(MAX_OBJECT_VERTICES, MAX_PICTURE_VERTICES))
         simplified, drawn, over = int(simp), 0, 0
+        lease = list(D.plates[pk]["lease_ring"])
+        lease_vertices, lease_simplified = plot_item(
+            ax, {"geoms": [("line", lease + [lease[0]])]}, "k", 1, 3,
+            max_vertices=min(MAX_OBJECT_VERTICES, max(0, MAX_PICTURE_VERTICES - used)))
+        used += lease_vertices
         for it in items:
             mine = _same_signature(it, key)
             want = min(vertex_count(it, children=mine), MAX_OBJECT_VERTICES)
@@ -392,8 +410,6 @@ def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
             v, simp = plot_item(ax, it, "#ef8a17" if mine else "0.8", 1.4 if mine else 0.5, 2 if mine else 1, points=mine,
                                 children=mine, max_vertices=MAX_OBJECT_VERTICES)
             used, simplified, drawn = used + v, simplified + simp, drawn + 1
-        lx, ly = zip(*D.plates[pk]["lease_ring"])
-        ax.plot(list(lx) + [lx[0]], list(ly) + [ly[0]], color="k", lw=1, zorder=3)
         for _d, _h, s, (x, y) in near:
             ax.text(x, y, s, fontsize=6, color="0.25", zorder=5, clip_on=True)
         ax.set_xlim(win[0], win[2])
@@ -407,7 +423,8 @@ def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
                      fontsize=7)
         notes = ([f"context thinned: {len(items)} of {total} objects drawn"] if thinned else []) + \
                 ([f"{simplified} object(s) drawn simplified (not every vertex)"] if simplified else []) + \
-                ([f"vertex limit reached: {over} object(s) not drawn"] if over else [])
+                ([f"vertex limit reached: {over} object(s) not drawn"] if over else []) + \
+                (["lease outline simplified by the vertex budget"] if lease_simplified else [])
         note = "; ".join(notes) or None
         if note:
             fig.text(0.5, 0.01, note, ha="center", fontsize=6, color="0.3")
@@ -416,23 +433,18 @@ def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
     finally:
         plt.close(fig)
     return rel, note, {"objects_in_window": total, "objects_drawn": drawn, "simplified": simplified,
-                       "not_drawn_vertex_limit": over, "vertices_drawn": used}
+                       "not_drawn_vertex_limit": over, "vertices_drawn": used,
+                       "lease_vertices_drawn": lease_vertices, "lease_simplified": lease_simplified}
 
 
 def _overview_picture(D, P, pk, handles, examples, folder, sid):
     plt = _fig()
     hs = list(handles)
-    marked, thinned = _thin(hs, MAX_MARKERS)
+    windows = examples[:max(0, MAX_PICTURE_VERTICES // 5)]
+    marked, thinned = _thin(hs, min(MAX_MARKERS, max(0, MAX_PICTURE_VERTICES - 5 * len(windows))))
     p = D.plates[pk]
     fig, ax = plt.subplots(figsize=(4.4, 4.4))
     try:
-        reg = p.get("region")
-        if reg is not None and not reg.is_empty:
-            for poly in getattr(reg, "geoms", [reg]):
-                xs, ys = poly.exterior.xy
-                ax.plot(xs, ys, color="0.75", lw=0.6, zorder=1)
-        lx, ly = zip(*p["lease_ring"])
-        ax.plot(list(lx) + [lx[0]], list(ly) + [ly[0]], color="k", lw=1, zorder=2)
         xs, ys = [], []
         for h in marked:
             it = P.by_h.get(h)
@@ -440,8 +452,21 @@ def _overview_picture(D, P, pk, handles, examples, folder, sid):
             if b is not None:
                 xs.append((b[0] + b[2]) / 2)
                 ys.append((b[1] + b[3]) / 2)
+        remaining = max(0, MAX_PICTURE_VERTICES - len(xs) - 5 * len(windows))
+        outline_simplified = False
+        reg = p.get("region")
+        if reg is not None and not reg.is_empty:
+            for poly in getattr(reg, "geoms", [reg]):
+                n, simplified = plot_item(ax, {"geoms": [("line", poly.exterior.coords)]}, "0.75", 0.6, 1,
+                                          max_vertices=min(MAX_OBJECT_VERTICES, remaining))
+                remaining -= n
+                outline_simplified |= simplified
+        lease = list(p["lease_ring"])
+        n, simplified = plot_item(ax, {"geoms": [("line", lease + [lease[0]])]}, "k", 1, 2,
+                                  max_vertices=min(MAX_OBJECT_VERTICES, remaining))
+        outline_simplified |= simplified
         ax.plot(xs, ys, "o", color="red", ms=3, zorder=3)
-        for e in examples:
+        for e in windows:
             x0, y0, x1, y1 = e["window"]
             ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], color="#1f6fb2", lw=1, zorder=4)
             ax.text(x0, y1, e["letter"], color="#1f6fb2", fontsize=8, va="bottom", zorder=5)
@@ -450,7 +475,10 @@ def _overview_picture(D, P, pk, handles, examples, folder, sid):
         ax.set_yticks([])
         ax.set_title(f'Plate {p["plate_no"] or pk} ({p["kind"]}): {len(hs)} object(s) of this style (red)\n'
                      f'blue boxes = example windows; black = lease boundary', fontsize=7)
-        note = f"{len(marked)} of {len(hs)} objects marked" if thinned else None
+        notes = ([f"{len(marked)} of {len(hs)} objects marked"] if thinned else []) + \
+                (["outlines simplified by the vertex budget"] if outline_simplified else []) + \
+                (["example windows omitted by the vertex budget"] if len(windows) < len(examples) else [])
+        note = "; ".join(notes) or None
         if note:
             fig.text(0.5, 0.01, note, ha="center", fontsize=6, color="0.3")
         rel = f"{FOLDER}/{sid}_plate_{_safe(str(p['plate_no'] or pk))}.png"
