@@ -639,7 +639,7 @@ def preflight_scope_markdown():
             + "".join(f"> * {item}\n" for item in PREFLIGHT_CHECKS["deferred_to_export"]))
 
 
-def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None):
+def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None, request=None):
     """Pre-flight check (steps 1-9 and the drafting checks; no KMZ) into its own new folder
     <out_root>/preflight/<id>/: <drawing>_DWG_CORRECTIONS.md and PREFLIGHT.json (status, mode, stage reached).
     Output checks need a conversion; the result, the record and the list say which (PREFLIGHT_CHECKS).
@@ -648,7 +648,9 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     The mode follows the same rule as conversion (params.batched_mode: auto = batched above batched_above_mb):
     a large drawing is checked through the batched path in bounded memory, with the export's calibration, plates
     and batch context (F5). A cancelled or failed check records where it stopped in PREFLIGHT.json, then re-raises.
-    source: the drawing the user chose, when dxf is a temporary DXF converted from it (names and the record)."""
+    source: the drawing the user chose, when dxf is a temporary DXF converted from it (names and the record).
+    request: what the caller started the check with, kept in PREFLIGHT.json so a later check of the same drawing
+    and settings can be recognised; it does not change the check."""
     t0 = time.time()
     rules = rules if isinstance(rules, dict) else load_rules(rules)
     mapping = mapping if isinstance(mapping, (dict, type(None))) else load_mapping(mapping)
@@ -662,6 +664,8 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     meta = {"preflight_id": pid, "status": "running", "engine": ENGINE_VERSION, "source": os.path.abspath(str(chosen)),
             "input_mb": round(size_mb, 2), "mode": "batched" if batched else "single-pass", "started": _now(), "finished": None,
             "checks": PREFLIGHT_CHECKS}
+    if request is not None:
+        meta["request"] = request
     _atomic_json(job / "PREFLIGHT.json", meta)
     step = {"name": "reading the drawing"}
     try:
