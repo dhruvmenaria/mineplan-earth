@@ -182,3 +182,12 @@ def test_the_export_preview_still_draws_every_vertex():
         assert simplified and n <= 1_003 and len(ax.lines[-2].get_xdata()) == n - 1
     finally:
         plt.close(fig)
+
+
+def test_every_review_picture_has_a_detailed_copy(drawing, tmp_path):
+    _, d, doc = _check(drawing, tmp_path / "out")
+    pics = [x["picture"] for ev in doc["rows"].values() for x in ev["examples"] + ev["overviews"] if x.get("picture")]
+    assert pics
+    for rel in pics:
+        small, large = d / rel, d / RE.large_name(rel)
+        assert large.is_file() and large.stat().st_size > small.stat().st_size

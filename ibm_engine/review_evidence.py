@@ -412,8 +412,7 @@ def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
         if note:
             fig.text(0.5, 0.01, note, ha="center", fontsize=6, color="0.3")
         rel = f"{FOLDER}/{sid}_{_safe(ex['handle'])}.png"
-        (Path(folder) / FOLDER).mkdir(parents=True, exist_ok=True)
-        fig.savefig(Path(folder) / rel, dpi=80, bbox_inches="tight")
+        _save(fig, folder, rel)
     finally:
         plt.close(fig)
     return rel, note, {"objects_in_window": total, "objects_drawn": drawn, "simplified": simplified,
@@ -455,8 +454,7 @@ def _overview_picture(D, P, pk, handles, examples, folder, sid):
         if note:
             fig.text(0.5, 0.01, note, ha="center", fontsize=6, color="0.3")
         rel = f"{FOLDER}/{sid}_plate_{_safe(str(p['plate_no'] or pk))}.png"
-        (Path(folder) / FOLDER).mkdir(parents=True, exist_ok=True)
-        fig.savefig(Path(folder) / rel, dpi=80, bbox_inches="tight")
+        _save(fig, folder, rel)
     finally:
         plt.close(fig)
     return {**_plate(D, pk), "picture": rel, "picture_note": note, "objects": len(hs)}
@@ -474,6 +472,21 @@ def _ambiguity(variants):
     note = (f"it occurs on plates of different kinds ({', '.join(kinds)}); a decision can be limited to one plate kind"
             if len(kinds) > 1 else None)
     return amb, note
+
+
+DPI = 80              # the picture shown in the review panel
+DPI_LARGE = 160       # the same picture with twice the detail, for Enlarge (<name>_large.png): a Tk image cannot be
+                      # scaled down smoothly, so the panel gets its own sharp picture and the zoom view a detailed one
+
+
+def large_name(rel):
+    return rel[:-4] + "_large.png"
+
+
+def _save(fig, folder, rel):
+    (Path(folder) / FOLDER).mkdir(parents=True, exist_ok=True)
+    fig.savefig(Path(folder) / rel, dpi=DPI, bbox_inches="tight")
+    fig.savefig(Path(folder) / large_name(rel), dpi=DPI_LARGE, bbox_inches="tight")
 
 
 def _same_signature(it, key):
