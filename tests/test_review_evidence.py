@@ -129,3 +129,56 @@ def test_the_drawing_is_only_read(drawing, tmp_path):
     before = (Path(drawing).read_bytes(), Path(drawing).stat().st_mtime_ns)
     _check(drawing, tmp_path / "ro", "batched")
     assert (Path(drawing).read_bytes(), Path(drawing).stat().st_mtime_ns) == before
+
+
+# ------------------------------------------------------------------ vertex limits (validation follow-up, 4 Dec 2026)
+def _huge_unknown(path, vertices=120_000):
+    """A plan whose first plate holds one enormous open polyline in a style nothing explains (layer ODDLINES,
+    colour 33), plus two small objects of the same style."""
+    import ibm_bigent as BIG
+    return BIG.make_fixture(str(path), entities=[
+        lambda w, ox: BIG.lwpolyline(w, BIG.zigzag(vertices, ox), layer="ODDLINES", color=33),
+        lambda w, ox: BIG.lwpolyline(w, [(ox + 30, 30), (ox + 40, 34), (ox + 44, 50)], layer="ODDLINES", color=33),
+        lambda w, ox: BIG.lwpolyline(w, [(ox + 60, 30), (ox + 70, 34), (ox + 74, 50)], layer="ODDLINES", color=33)])
+
+
+@pytest.mark.parametrize("mode", ["single", "batched"])
+def test_a_huge_object_is_drawn_simplified_within_the_vertex_limits(tmp_path, mode):
+    dxf = _huge_unknown(tmp_path / "huge.dxf")
+    _, d, doc = _check(dxf, tmp_path / "out", mode)
+    ev = _by_layer(doc)["ODDLINES"]
+    assert doc["limits"]["object_vertices"] == RE.MAX_OBJECT_VERTICES
+    drawn = [e["drawing"] for e in ev["examples"] if e.get("drawing")]
+    assert drawn and all(x["vertices_drawn"] <= RE.MAX_PICTURE_VERTICES for x in drawn)
+    huge = [e for e in ev["examples"] if (e.get("length_m") or 0) > 1000]
+    assert huge, ev["examples"]                                    # the enormous line is one of the examples
+    assert huge[0]["drawing"]["simplified"] >= 1 and "drawn simplified (not every vertex)" in huge[0]["picture_note"]
+    assert huge[0]["drawing"]["vertices_drawn"] <= RE.MAX_OBJECT_VERTICES + 3 * (RE.MAX_OBJECT_VERTICES // 1000 + 2)
+    assert (d / huge[0]["picture"]).is_file()
+
+
+def test_objects_beyond_the_picture_vertex_limit_are_left_out_and_said(drawing, tmp_path, monkeypatch):
+    monkeypatch.setattr(RE, "MAX_OBJECT_VERTICES", 4)
+    monkeypatch.setattr(RE, "MAX_PICTURE_VERTICES", 6)
+    _, d, doc = _check(drawing, tmp_path / "tight")
+    notes = [e["picture_note"] or "" for ev in doc["rows"].values() for e in ev["examples"]]
+    assert any("vertex limit reached:" in n and "object(s) not drawn" in n for n in notes), notes
+    for ev in doc["rows"].values():
+        for e in ev["examples"]:
+            x = e["drawing"]
+            assert x["objects_drawn"] + x["not_drawn_vertex_limit"] <= x["objects_in_window"]
+
+
+def test_the_export_preview_still_draws_every_vertex():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    it = {"geoms": [("line", [(float(i), float(i % 7)) for i in range(50_000)]), ("point", [(1.0, 2.0)])]}
+    fig, ax = plt.subplots()
+    try:
+        assert RE.plot_item(ax, it, "red", 1, 1) == (50_001, False)                    # no limit: as before
+        assert RE.vertex_count(it) == 50_001
+        n, simplified = RE.plot_item(ax, it, "red", 1, 1, max_vertices=1_000)
+        assert simplified and n <= 1_003 and len(ax.lines[-2].get_xdata()) == n - 1
+    finally:
+        plt.close(fig)

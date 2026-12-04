@@ -17,7 +17,9 @@ draws bounded pictures of a few examples:
 
 Bounds. Nothing here reads the drawing again. Single-pass checks use the items already in memory; batched checks use
 the plate stores (R-tree box query, geometry loaded through the bounded geometry cache). An example window draws at
-most MAX_CONTEXT objects (thinned evenly in handle order beyond that, and said on the picture); an overview marks at
+most MAX_CONTEXT objects (thinned evenly in handle order beyond that, and said on the picture) and at most
+MAX_PICTURE_VERTICES vertices, each object at most MAX_OBJECT_VERTICES (every k-th vertex beyond that; said on the
+picture, recorded in the example's "drawing" statistics); an overview marks at
 most MAX_MARKERS objects from their stored boxes (no geometry is loaded for it). Pictures are made for the first
 MAX_ROWS_WITH_PICTURES rows (most objects first). A picture that cannot be drawn is reported with its reason; the
 facts stay. Geometry, classification and coordinates are only read, never changed.
@@ -29,12 +31,16 @@ import json
 import math
 from pathlib import Path
 
+from .util import hkey
+
 SIG_FIELDS = ("type", "layer", "aci", "true_color", "lt_class", "pattern", "block")
 MAX_EXAMPLES = 3
 MAX_OVERVIEWS = 2
 MAX_CONTEXT = 2500
 MAX_MARKERS = 3000
 MAX_ROWS_WITH_PICTURES = 40
+MAX_OBJECT_VERTICES = 20_000   # one object in a review picture: beyond this, every k-th vertex is drawn (and said)
+MAX_PICTURE_VERTICES = 200_000  # one review picture: objects that no longer fit are not drawn (and said)
 CONTEXT_M = 25.0               # least margin around an example, metres
 NEAR_TEXTS = 8
 FOLDER = "review_evidence"
@@ -52,23 +58,55 @@ def key_of_row(row):
 
 
 # ---------------------------------------------------------------------------------------------- drawing helper
-def plot_item(ax, it, color, lw, zorder, points=True, children=False):
+def vertex_count(it, children=False):
+    """Vertices plot_item would draw for an item (all its lines, rings, hatch boundaries and points)."""
+    n = sum(len(r) for k, g in it["geoms"] for r in (g["rings"] if k == "hatch" else [g]))
+    if children:
+        n += sum(len(ch.get("pts") or []) for ch in it.get("children") or [] if ch.get("kind") != "text")
+    return n
+
+
+def _every(r, step):
+    """Every step-th vertex of a line, always with its last vertex (drawing only; the geometry is not changed)."""
+    if step <= 1 or len(r) <= 2:
+        return r
+    out = list(r[::step])
+    if out[-1] != r[-1]:
+        out.append(r[-1])
+    return out
+
+
+def plot_item(ax, it, color, lw, zorder, points=True, children=False, max_vertices=None):
     """Draw one classifier item's extracted geometry: lines and rings, hatch boundaries, and (points=True) single
     points. pipeline._signature_preview draws with it too. children=True also draws the line work of a block
-    insert's children, so a symbol is visible."""
+    insert's children, so a symbol is visible. max_vertices (review pictures only): an item with more vertices is
+    drawn with every k-th vertex of each line; None (the export's preview) draws every vertex, as before.
+    -> (vertices drawn, simplified)."""
+    step = 1
+    if max_vertices:
+        n = vertex_count(it, children)
+        if n > max_vertices:
+            step = -(-n // max_vertices)
+    drawn = 0
     for k, g in it["geoms"]:
         for r in (g["rings"] if k == "hatch" else [g]):
             if len(r) >= 2:
+                r = _every(r, step)
                 xs, ys = zip(*r)
                 ax.plot(xs, ys, color=color, lw=lw, zorder=zorder)
+                drawn += len(r)
             elif len(r) == 1 and points:
                 ax.plot(*r[0], "o", color=color, zorder=zorder)
+                drawn += 1
     if children:
         for ch in it.get("children") or []:
             pts = ch.get("pts") or []
             if ch.get("kind") != "text" and len(pts) >= 2:
+                pts = _every(pts, step)
                 xs, ys = zip(*pts)
                 ax.plot(xs, ys, color=color, lw=lw, zorder=zorder)
+                drawn += len(pts)
+    return drawn, step > 1
 
 
 # ---------------------------------------------------------------------------------------------- facts
@@ -251,6 +289,19 @@ def build(D, C, keys, folder, pictures=True, cancel=None, log=None):
             if f["pk"] not in seen_pl and f not in chosen:
                 chosen.append(f)
                 seen_pl.add(f["pk"])
+        if len(chosen) < MAX_EXAMPLES:
+            # then the longest and the shortest object of the row, so an unusually large or small object of this
+            # style is seen on its own (lengths from the stored record or the shape in memory; no geometry is loaded)
+            def length(f):
+                n = dict.get(f["it"], "_len", None)
+                if n is None:
+                    sh = dict.get(f["it"], "shape", None)
+                    n = sh.length if sh is not None and not sh.is_empty else 0.0
+                return n
+            ranked = sorted(facts, key=lambda f: (length(f), hkey(f["h"])))
+            for f in (ranked[-1:] + ranked[:1]):
+                if len(chosen) < MAX_EXAMPLES and f not in chosen:
+                    chosen.append(f)
         ambiguity, scope_note = _ambiguity(var_out)
         plates = []
         for pk, _h in hits:
@@ -286,8 +337,8 @@ def build(D, C, keys, folder, pictures=True, cancel=None, log=None):
                 ex["nearby_texts"] = [{"text": s, "handle": th} for _d, th, s, _p in near]
                 if draw:
                     try:
-                        ex["picture"], ex["picture_note"] = _example_picture(D, plate_items(pk), pk, it, k, win, near, ex,
-                                                                             folder, sid)
+                        ex["picture"], ex["picture_note"], ex["drawing"] = _example_picture(
+                            D, plate_items(pk), pk, it, k, win, near, ex, folder, sid)
                     except Exception as exc:          # a picture is evidence, never a reason for the check to fail
                         ex["picture_note"] = f"the picture could not be drawn ({type(exc).__name__}: {str(exc)[:120]})"
             ev["examples"].append(ex)
@@ -318,20 +369,29 @@ def _fig():
 
 
 def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
+    """One example window. Bounded twice: at most MAX_CONTEXT objects (thinned evenly in handle order), and at most
+    MAX_PICTURE_VERTICES vertices, each object at most MAX_OBJECT_VERTICES (drawn with every k-th vertex beyond
+    that). The example comes first, then objects of the same style, then the rest; whatever is left out or
+    simplified is said on the picture and recorded. -> (picture, note, drawing statistics)."""
     plt = _fig()
-    items = P.window(win)
+    items = [it for it in P.window(win) if not (it is target or it["h"] == target["h"])]
     total = len(items)
+    same = sum(1 for it in items if _same_signature(it, key))
     items, thinned = _thin(items, MAX_CONTEXT)
-    same = 0
+    items.sort(key=lambda it: not _same_signature(it, key))     # same style first; handle order within each group
     fig, ax = plt.subplots(figsize=(4.4, 4.4))
     try:
+        used, simp = plot_item(ax, target, "red", 2.6, 4, children=True, max_vertices=MAX_OBJECT_VERTICES)
+        simplified, drawn, over = int(simp), 0, 0
         for it in items:
-            if it is target or it["h"] == target["h"]:
-                continue
             mine = _same_signature(it, key)
-            same += mine
-            plot_item(ax, it, "#ef8a17" if mine else "0.8", 1.4 if mine else 0.5, 2 if mine else 1, points=mine, children=mine)
-        plot_item(ax, target, "red", 2.6, 4, children=True)
+            want = min(vertex_count(it, children=mine), MAX_OBJECT_VERTICES)
+            if used + want > MAX_PICTURE_VERTICES:
+                over += 1
+                continue
+            v, simp = plot_item(ax, it, "#ef8a17" if mine else "0.8", 1.4 if mine else 0.5, 2 if mine else 1, points=mine,
+                                children=mine, max_vertices=MAX_OBJECT_VERTICES)
+            used, simplified, drawn = used + v, simplified + simp, drawn + 1
         lx, ly = zip(*D.plates[pk]["lease_ring"])
         ax.plot(list(lx) + [lx[0]], list(ly) + [ly[0]], color="k", lw=1, zorder=3)
         for _d, _h, s, (x, y) in near:
@@ -345,7 +405,10 @@ def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
         ax.set_title(f'Example {ex["letter"]}: plate {ex["plate"]} ({ex["kind"]}), handle {ex["handle"]}\n'
                      f'red = this object; orange = {same} other object(s) of this style here; window ≈ {size:.0f} m',
                      fontsize=7)
-        note = f"context thinned: {len(items)} of {total} objects drawn" if thinned else None
+        notes = ([f"context thinned: {len(items)} of {total} objects drawn"] if thinned else []) + \
+                ([f"{simplified} object(s) drawn simplified (not every vertex)"] if simplified else []) + \
+                ([f"vertex limit reached: {over} object(s) not drawn"] if over else [])
+        note = "; ".join(notes) or None
         if note:
             fig.text(0.5, 0.01, note, ha="center", fontsize=6, color="0.3")
         rel = f"{FOLDER}/{sid}_{_safe(ex['handle'])}.png"
@@ -353,7 +416,8 @@ def _example_picture(D, P, pk, target, key, win, near, ex, folder, sid):
         fig.savefig(Path(folder) / rel, dpi=80, bbox_inches="tight")
     finally:
         plt.close(fig)
-    return rel, note
+    return rel, note, {"objects_in_window": total, "objects_drawn": drawn, "simplified": simplified,
+                       "not_drawn_vertex_limit": over, "vertices_drawn": used}
 
 
 def _overview_picture(D, P, pk, handles, examples, folder, sid):
@@ -491,7 +555,8 @@ def write(folder, evidence_by_key, source_sha256, pictures=True, provenance=None
     """folder/review_evidence.json: {schema, source_sha256, provenance, rows: {sig_id: evidence}}."""
     doc = {"schema": SCHEMA, "source_sha256": source_sha256, "pictures": bool(pictures), "provenance": provenance,
            "limits": {"examples": MAX_EXAMPLES, "overviews": MAX_OVERVIEWS, "context_objects": MAX_CONTEXT,
-                      "markers": MAX_MARKERS, "rows_with_pictures": MAX_ROWS_WITH_PICTURES, "context_m": CONTEXT_M},
+                      "markers": MAX_MARKERS, "rows_with_pictures": MAX_ROWS_WITH_PICTURES, "context_m": CONTEXT_M,
+                      "object_vertices": MAX_OBJECT_VERTICES, "picture_vertices": MAX_PICTURE_VERTICES},
            "rows": {ev["sig_id"]: ev for ev in evidence_by_key.values() if ev}}
     with open(Path(folder) / FILE, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, ensure_ascii=False, indent=1, default=str)
