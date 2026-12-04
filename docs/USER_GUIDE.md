@@ -19,12 +19,32 @@ The result of a check is reused while the drawing, the rule library, your saved 
 
 ## 3. Review
 
-The Review step lists the kinds of object that neither the plate index nor the rule library could classify. Before the first export it uses the check's list: the check classifies the drawing the same way an export does. After an export it uses the shown job's list. Each row shows a type, layer, colour and line type, with its number of items and its plates. Select a row to see its evidence. A preview picture appears after an export made with overlay pictures on.
+The Review step lists the kinds of object that neither the plate index nor the rule library could classify. Before the first export it uses the check's list: the check classifies the drawing the same way an export does. After an export it uses the shown job's list, with the evidence of the newest check of the same drawing. Each row is one style: a type, layer, colour and line type, with its number of objects and its plates.
+
+Select a row. You do not need AutoCAD:
+
+* **Pictures** (◀ ▶ to move between them; **Enlarge**, or a click on the picture, opens it full size):
+  * a plate overview with every object of this style marked in red;
+  * up to three examples, each a close view with the example in red, other objects of the same style in orange, the rest of the drawing in grey, the lease boundary in black and the texts written nearby.
+* **Evidence** beside the pictures:
+  * whether the row is one object or many, and on which plates;
+  * its variants: objects of the style that differ in plate kind, shape or the index meanings that fit them;
+  * a ⚠ warning when the objects differ in shape or meaning;
+  * the plate index entries with the same colour or line type, for comparison only;
+  * for each example: its plate, shape, size, why it stayed unresolved and the texts near it;
+  * the handles of all the row's objects.
+
+The table's **evidence** column shows *⚠ mixed* when a row may hold objects with different meanings.
+
+A row is one style, and a category you assign applies to **every** object of that style in its scope. The same style does not always mean the same thing, so look at the examples before deciding:
 
 * **Selecting rows decides nothing.** Choose a category, then press **Assign to selected**. Assigning one category to several rows asks you to confirm what those rows cover.
-* Leave rows you are not sure about unresolved. Unresolved items are kept in the export; they are not guessed.
+* **Applies on** limits a decision to one plate kind. For example, a style can be a fence on the year plates and a wall on the surface plan: assign one category with *year plates only*, save, then assign the other with *surface plates only*.
+* Leave a row **unresolved** when its examples disagree or you are not sure. Its objects are kept in the export and listed as unresolved; nothing is guessed. If one style is used for different things, ask the drafter to separate them by layer or colour.
 * Scope **drawing** applies a decision to this drawing only. Scope **template** applies it to every drawing converted with the same rule library.
 * Write your name in **Decided by** and press **Save decisions and export** (before the first export) or **Save decisions and rebuild export** (after one). The summary lists what was saved, what was unchanged, what was skipped and what was rejected, with the reason for each. If nothing was saved, it says why.
+
+A row may have no pictures: the check was made by an earlier version, it is beyond the first 40 rows, or a picture could not be drawn. The evidence then says why. Run the check again, or use the handles: an export with overlay pictures on draws each plate with them in red, and DWG_CORRECTIONS.md lists them for the drafter.
 
 Decisions are saved in your own decision store (`%APPDATA%\MinePlan Earth\ibm_rules\`), never in the rule-library file. They apply to the next export or rebuild.
 

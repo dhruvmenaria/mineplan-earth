@@ -1,0 +1,79 @@
+# Review before the first export: pictures and evidence
+
+Branch `feat/review-previews-20261204`, from `integration/guided-ui-20261204` at `9803bb5`. Not merged or pushed. The work was done in a Linux cloud session, using Python 3.12 and Tk 8.6 under a virtual display. Nothing here was run on Windows or on the owner's real drawings.
+
+## Problem
+
+The check (pre-flight) already listed the unresolved signatures, so they could be reviewed before the first export. A row only said "this type, layer, colour and line type was not explained". Pictures existed only after an export made with overlay pictures, and those drew whole plates. A reviewer without AutoCAD could not decide from that, and nothing showed whether all objects of a style meant the same thing.
+
+## What was inspected first
+
+* `pipeline._signature_preview`, the export's preview. It draws every item of up to four plates in grey and the row's objects in red. That suits an export with overlays (overlay pictures cost about 640 MB on the 1.75 GB drawing). It is not suitable before export.
+* The check's context:
+  * The single-pass check holds the classified items in memory.
+  * The batched check holds one batch's base drawing (texts, legends) and its plate stores, with an R-tree on item boxes, geometry loaded on demand through a bounded cache, and each record's box kept in memory.
+  * Each unresolved item keeps its reason (`note`) and the index meanings that fit it (`cands`).
+  * Each plate keeps its index rows with their swatch signatures.
+* `rulebook.add_decision` refused a second decision for a signature even when the two were limited to different plate kinds. The classifier itself applies plate kinds.
+
+## What was built
+
+| Commit | Layer | Change |
+|---|---|---|
+| `2057dfe` | engine | `ibm_engine/review_evidence.py`, run by the check. It writes `review_evidence.json` and pictures into the check's own folder. Exports are unchanged. |
+| `a9d5661` | engine | Two decisions for one signature conflict only when their plate kinds overlap. |
+| `890cedf` | UI | The review panel shows the pictures and evidence and offers "Applies on". The loader attaches evidence to check and job reviews. |
+
+For each row, the evidence records:
+
+* **Objects and plates:** how many objects the row is, and on which plates.
+* **Variants:** groups of the row's objects that differ in plate kind, shape (closed outline, open line, point, hatched area, symbol) or index meanings. Each variant has its length and area ranges and its reasons.
+* **Ambiguity:** reported when objects differ in shape or in the index meanings that fit them.
+* **Scope note:** when the objects lie on plates of different kinds. That is not a conflict by itself, and a decision can be limited to one kind.
+* **Examples:** up to three, chosen deterministically to cover different variants and plates. Each has its plate and kind, shape, size, reason, index meanings, nearby texts and handle, and a window picture.
+* **Plate overviews:** up to two, marking every object of the row.
+* **Index entries** of those plates that share the row's colour, or its type and line type. These are listed and never chosen.
+
+Pictures and evidence are made only for unknown signatures (rows), never for classified objects.
+
+## Bounds and safety
+
+* **No second read.** The drawing is not read again; only the check's in-memory items and plate stores are used.
+* **Window size.** A window draws at most 2,500 objects. Beyond that it thins evenly in handle order and says so on the picture.
+* **Overviews.** An overview marks at most 3,000 objects, from stored boxes, so no geometry is loaded for it.
+* **Picture limit.** Pictures are made for the first 40 rows, most objects first. Rows beyond that keep their facts and say why they have no pictures.
+* **Failures and cancel.** A picture that cannot be drawn is reported with its reason, and the check still completes. Cancel stops the check, which is recorded as cancelled with no evidence file.
+* **Read only.** Geometry, coordinates, classification and the other check results are only read. The drawing is not changed; a test compares its bytes and modification time.
+* **Same in both modes.** Evidence is identical in single-pass and batched mode on the synthetic plan. Batched evidence is merged per signature.
+* **Exports unchanged.** Evidence is never written into an export. The export's own preview now draws through the same item helper (`review_evidence.plot_item`). An export with overlays from `9803bb5` and from this branch, on the same synthetic drawing, gives byte-identical files and pictures: 21 files and 7 pictures single-pass, 19 files and 5 pictures batched.
+* **No parameter change.** No engine parameter was added, because a new one would change every job's configuration hash. `pipeline.preflight(evidence=False)` turns the evidence off.
+
+Measured on a synthetic plan in this session: 21 MB, 6 batches, 24,000 unknown objects of one style, separate processes. The batched check took 56.1 s without evidence and 64.3 s with it, with peak memory 310 MB and 387 MB. The added memory is mostly the plotting library. Each overview reported "3000 of 4000 objects marked". This is not a measurement of the 1.75 GB drawing.
+
+## How review works now
+
+1. Choose the drawing; the check runs (automatically below 150 MB).
+2. In Review, select a row:
+   * The pictures show where the style occurs and close views of the examples. **Enlarge** opens a picture full size in its own window.
+   * The evidence explains one object or many, the variants, a possible ambiguity, comparable index entries, each example's facts and texts, and the handles.
+3. Assign a category only when sure, and limit it with **Applies on** if the meaning differs between plate kinds. Otherwise leave the row unresolved. The decision applies to every object of the style in its scope.
+4. **Save decisions and export.** The first export already uses them.
+
+After an export, the review of that job uses the evidence of the newest check of the same drawing (same SHA-256) in its output folder. Evidence of another drawing is never used. With no evidence, the review says why and what to do instead.
+
+## Tests run in this session
+
+| Test set | Result |
+|---|---|
+| `test_review_evidence.py` | 8 passed: same evidence in both modes, ambiguity, bounds, failed picture, export without evidence, cancel, drawing read only |
+| `test_rulebook_plate_kinds.py` | 4 passed: both kept, overlap refused, covered and widened decisions, export with FENCE on year plates and WALL on the surface plan |
+| `test_review_before_export.py` | 6 passed: evidence on check and job reviews, explanations without evidence, the panel's pictures, Enlarge and Applies on, and the guided journey with plate-kind decisions before the first export |
+| Existing engine, window and review tests | 137 passed, 3 skipped (engine); 69 passed together with the new UI and review tests |
+
+## Not established, and next
+
+* **Not tested on Windows.** No real drawing, Windows display, 125 % or 150 % scaling, or the 1.75 GB drawing was tried with this branch. These need the owner's PC.
+* **Real drawings.** The owner's comparison script should be rerun on Mitra, SHIVSHANKAR, 03-2020 and updated.dxf. Exports are expected to stay byte-identical, because evidence is written only by checks. The 17 Mitra rows (287 objects) are the first real test of how useful the pictures are.
+* **Pictures at 1366 × 768.** Pictures are scaled down to fit at this size; Enlarge shows them full size. An option for larger review pictures may be wanted after real use.
+* **Narrower decisions.** Decisions can be limited by plate kind. Two meanings of one style on the same plate kind cannot be split by a decision. The row is then left unresolved and the drawing should be corrected, as the evidence says.
+* **No accuracy shown.** Evidence helps a person decide. It does not show that a decision is right. Classification and geographic accuracy remain unmeasured.
