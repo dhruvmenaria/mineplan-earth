@@ -1007,7 +1007,8 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
     return summary
 
 
-def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, log, cancel, facts=None, step=None):
+def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, log, cancel, facts=None, step=None,
+                evidence=None):
     """Pre-flight for one batch: the same base drawing, context, tiles and plate stores as pass B, the same
     classification, then the drafting checks of a single-pass pre-flight (report.collect_issues without outputs).
     No KMZ, shapefile or overlay is written. -> {"issues", "corrections" (this batch's DWG_CORRECTIONS text), "plates"}"""
@@ -1042,6 +1043,12 @@ def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, 
         write_dwg_corrections(D, C, issues, md)
         scope = plate_scope(D)
         sigs = [row for _k, row in signature_rows(D, C)]
+        ev = None
+        if evidence is not None:                           # review evidence from this batch's plates, while they are loaded
+            step["name"] = "review evidence"
+            from . import review_evidence
+            ev = review_evidence.build(D, C, list(C.new_signatures), evidence, cancel=cancel, log=log)
+        sha = D.sha256
     finally:
         left = C.close()
         if left:
@@ -1054,7 +1061,8 @@ def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, 
             f.unlink()                                     # our own temporary files
         except OSError:
             pass
-    return {"issues": issues, "corrections": text, "plates": scope, "facts": facts, "signatures": sigs}
+    return {"issues": issues, "corrections": text, "plates": scope, "facts": facts, "signatures": sigs, "evidence": ev,
+            "source_sha256": sha}
 
 
 def year_split_issue(batches, year_plates, what):
@@ -1069,14 +1077,15 @@ def year_split_issue(batches, year_plates, what):
              "fix": f"Run {what} without strict batches to compare every year plate."}]
 
 
-def preflight_batched(dxf, work, mapping, rules, params, log, step, cancel=None):
+def preflight_batched(dxf, work, mapping, rules, params, log, step, cancel=None, evidence_dir=None):
     """Pre-flight of a large drawing in bounded memory: the batched export's streaming index, global analysis,
     batch plan and pass A (same calibration, plates and context), then pass_checks per batch instead of pass B.
     Issues found in several batches (whole-drawing items) are listed once. The temporary folder is removed.
     -> {"issues", "batches", "corrections" [(batch, plates, text)], "plates" (scope rows), "stages", "peak_rss_mb"}"""
     from .preflight import merge_facts, whole_drawing_issues
     stages = Stages(log)
-    R = run_batched(dxf, None, mapping, rules, params, log, False, step, cancel=cancel, work=work, until="checks", stages=stages)
+    R = run_batched(dxf, None, mapping, rules, params, log, False, step, cancel=cancel, work=work, until="checks", stages=stages,
+                    evidence=evidence_dir)
     # whole-drawing items once, from every batch's facts (a batch alone sees only its share of the drawing)
     whole = whole_drawing_issues(merge_facts(res["facts"] for res in R["checks"]))
     issues, seen = list(whole), set()
@@ -1094,7 +1103,20 @@ def preflight_batched(dxf, work, mapping, rules, params, log, step, cancel=None)
     return {"issues": issues, "whole": whole, "batches": R["batches"], "plates": [r for res in R["checks"] for r in res["plates"]],
             "corrections": [(b["id"], b["plates"], res["corrections"]) for b, res in zip(R["batches"], R["checks"])],
             "stages": stages.rows, "peak_rss_mb": _r(peak_rss_mb()),
-            "signatures": merge_signature_rows(res.get("signatures") or [] for res in R["checks"])}
+            "signatures": merge_signature_rows(res.get("signatures") or [] for res in R["checks"]),
+            "evidence": _merged_evidence(R["checks"]) if evidence_dir is not None else None,
+            "source_sha256": next((res.get("source_sha256") for res in R["checks"]), None)}
+
+
+def _merged_evidence(checks):
+    """{signature key: evidence} over every batch: a signature found in several batches is merged."""
+    from .review_evidence import merge
+    keys = []
+    for res in checks:
+        for k in (res.get("evidence") or {}):
+            if k not in keys:
+                keys.append(k)
+    return {k: merge([(res.get("evidence") or {}).get(k) for res in checks]) for k in keys}
 
 
 # ------------------------------------------------------------------ 5. merge
@@ -1422,7 +1444,8 @@ def remove_tree(path, tries=5):
     return not path.exists()
 
 
-def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=None, provenance=None, work=None, until=None, stages=None):
+def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=None, provenance=None, work=None, until=None, stages=None,
+                evidence=None):
     """Everything between job creation and publication, for one large drawing.
     until = "index" | "global" | "plan" | "passA" stops after that stage (probe); "checks" runs the pre-flight checks
     per batch instead of pass B and merge (preflight_batched; out is not used); None runs to the end.
@@ -1487,7 +1510,8 @@ def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=No
                 step["name"] = f"batch {b['id']} checks (classify, drafting checks)"
                 chk()
                 checks.append(stages.run(f"4C batch {b['id']}/{len(batches)}: classify, drafting checks", pass_checks, ix, work, glob,
-                                         plates, b, context, rules, mapping, params, log, chk, stages.facts, step=step))
+                                         plates, b, context, rules, mapping, params, log, chk, stages.facts, step=step,
+                                         evidence=evidence))
             return {"checks": checks, "stages": stages.rows, "parse_failures": ix.parse_failures,
                     "year_plates": {k: p["kind"] == "year" for k, p in plates.items()},
                     "batches": [{k: b.get(k) for k in ("id", "plates", "source_mb", "subset_mb", "entities", "over_budget")} for b in batches]}

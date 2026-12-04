@@ -603,17 +603,12 @@ def _signature_preview(D, C, hits, png, row):
             plates.append(pk)
     plates = plates[:4]
     fig, axes = plt.subplots(1, len(plates), figsize=(5.5 * len(plates), 5.5), squeeze=False)
+    from .review_evidence import plot_item
     for ax, pk in zip(axes[0], plates):
         hs = {h for p2, h in hits if p2 == pk}
         for it in C.items[pk]:
             hit = it["h"] in hs
-            for k, g in it["geoms"]:
-                for r in (g["rings"] if k == "hatch" else [g]):
-                    if len(r) >= 2:
-                        xs, ys = zip(*r)
-                        ax.plot(xs, ys, color="red" if hit else "0.8", lw=2.4 if hit else 0.6, zorder=3 if hit else 1)
-                    elif len(r) == 1 and hit:
-                        ax.plot(*r[0], "o", color="red", zorder=3)
+            plot_item(ax, it, "red" if hit else "0.8", 2.4 if hit else 0.6, 3 if hit else 1, points=hit)
         lx, ly = zip(*D.plates[pk]["lease_ring"])
         ax.plot(list(lx) + [lx[0]], list(ly) + [ly[0]], color="k", lw=1)
         ax.set_aspect("equal")
@@ -670,7 +665,8 @@ def preflight_scope_markdown():
             + "".join(f"> * {item}\n" for item in PREFLIGHT_CHECKS["deferred_to_export"]))
 
 
-def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None, request=None):
+def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None, request=None,
+              evidence=True):
     """Pre-flight check (steps 1-9 and the drafting checks; no KMZ) into its own new folder
     <out_root>/preflight/<id>/: <drawing>_DWG_CORRECTIONS.md and PREFLIGHT.json (status, mode, stage reached).
     Output checks need a conversion; the result, the record and the list say which (PREFLIGHT_CHECKS).
@@ -681,7 +677,10 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     and batch context (F5). A cancelled or failed check records where it stopped in PREFLIGHT.json, then re-raises.
     source: the drawing the user chose, when dxf is a temporary DXF converted from it (names and the record).
     request: what the caller started the check with, kept in PREFLIGHT.json so a later check of the same drawing
-    and settings can be recognised; it does not change the check."""
+    and settings can be recognised; it does not change the check.
+    evidence: also write review evidence for each unknown signature (review_evidence.py: facts, examples, bounded
+    pictures) from the classified drawing already in memory, so the rows can be reviewed before the first export.
+    It reads nothing more from the drawing and changes no geometry, classification or other check result."""
     t0 = time.time()
     rules = rules if isinstance(rules, dict) else load_rules(rules)
     mapping = mapping if isinstance(mapping, (dict, type(None))) else load_mapping(mapping)
@@ -703,9 +702,11 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
         if batched:
             from .large import preflight_batched
             log(f"Pre-flight in batched mode: {size_mb:.0f} MB drawing, batches of about {params.batch_mb:g} MB")
-            res = preflight_batched(dxf, job / "batch_work", mapping, rules, params, log, step, cancel)
+            res = preflight_batched(dxf, job / "batch_work", mapping, rules, params, log, step, cancel,
+                                    evidence_dir=job if evidence else None)
             issues, scope = res["issues"], res["plates"]
             sig_rows = res.get("signatures") or []
+            evidence_rows, evidence_sha = res.get("evidence"), res.get("source_sha256")
             from .report import whole_drawing_corrections
             path.write_text(f"# DWG corrections — {chosen.name} (batched pre-flight — whole drawing, then one section per batch)\n"
                             + preflight_scope_markdown()
@@ -724,6 +725,11 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
                 write_dwg_corrections(D, C, issues, path, preamble=preflight_scope_markdown())
                 scope = plate_scope(D)
                 sig_rows = [row for _k, row in signature_rows(D, C)]
+                evidence_rows, evidence_sha = None, D.sha256
+                if evidence:
+                    step["name"] = "review evidence (examples and pictures of unknown signatures)"
+                    from . import review_evidence
+                    evidence_rows = review_evidence.build(D, C, list(C.new_signatures), job, cancel=cancel, log=log)
             finally:
                 C.close()
             peak = peak_mb()
@@ -745,6 +751,12 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     # the same classification as an export: its unknown signatures can be reviewed before the first export
     with open(job / "new_signatures.json", "w", encoding="utf-8") as fh:
         json.dump(sig_rows, fh, ensure_ascii=False, indent=1)
+    if evidence and evidence_rows is not None:
+        from . import review_evidence
+        doc = review_evidence.write(job, evidence_rows, evidence_sha)
+        meta["review_evidence"] = {"file": review_evidence.FILE, "rows": len(doc["rows"]),
+                                   "pictures": sum(1 for ev in doc["rows"].values()
+                                                   for x in ev["examples"] + ev["overviews"] if x.get("picture"))}
     meta.update(status="completed", finished=_now(), seconds=round(time.time() - t0, 1), corrections=path.name,
                 items=len(issues), red=red, plates=scope,
                 signatures={"rows": len(sig_rows), "items": sum(r["count"] for r in sig_rows)})

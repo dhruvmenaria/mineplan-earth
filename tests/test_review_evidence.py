@@ -1,0 +1,131 @@
+"""Review evidence made by the check (ibm_engine/review_evidence.py): facts, examples and bounded pictures for each
+unknown signature, so rows can be reviewed before the first export without AutoCAD. The evidence is the same in
+single-pass and batched mode, respects its bounds, reports ambiguity instead of hiding it, is not written into an
+export, stops on cancel, and never changes the drawing."""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import ezdxf
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import ibm_synth as SYN  # noqa: E402
+from ibm_engine import pipeline, review_evidence as RE  # noqa: E402
+from ibm_engine.params import DEFAULT  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def drawing(tmp_path_factory):
+    return SYN.add_unknown_signatures(SYN.make_plan(str(tmp_path_factory.mktemp("ev") / "plan.dxf")))
+
+
+def _check(dxf, out, mode="single", **kw):
+    params = dataclasses.replace(DEFAULT, batched_mode=mode, batch_mb=0.05)
+    res = pipeline.preflight(dxf, out, params=params, log=lambda s: None, **kw)
+    d = Path(res["dir"])
+    doc = json.loads((d / RE.FILE).read_text(encoding="utf-8")) if (d / RE.FILE).exists() else None
+    return res, d, doc
+
+
+def _by_layer(doc):
+    return {ev["signature"]["layer"]: ev for ev in doc["rows"].values()}
+
+
+def test_evidence_is_the_same_in_single_pass_and_batched_mode(drawing, tmp_path):
+    _, d1, a = _check(drawing, tmp_path / "s", "single")
+    _, d2, b = _check(drawing, tmp_path / "b", "batched")
+    assert a["schema"] == RE.SCHEMA and a["source_sha256"] == hashlib.sha256(Path(drawing).read_bytes()).hexdigest()
+    assert a["rows"] == b["rows"]
+    ev = _by_layer(a)["MYSTERY"]
+    assert ev["objects"] == 6 and ev["plates"] == {"1": 2, "2": 2, "3": 2}
+    assert [e["letter"] for e in ev["examples"]] == ["A", "B", "C"] and len({e["plate"] for e in ev["examples"]}) == 3
+    assert all(e["shape"] == "open line" and e["length_m"] and e["reason"] for e in ev["examples"])
+    assert ev["ambiguity"] == [] and "limited to one plate kind" in ev["scope_note"]
+    for d, doc in ((d1, a), (d2, b)):
+        pics = [x["picture"] for e in doc["rows"].values() for x in e["examples"] + e["overviews"] if x["picture"]]
+        assert pics and all((d / p).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" for p in pics)
+        meta = json.loads((d / "PREFLIGHT.json").read_text(encoding="utf-8"))
+        assert meta["review_evidence"] == {"file": RE.FILE, "rows": 2, "pictures": len(pics)}
+
+
+def test_objects_of_one_style_with_different_shapes_are_reported_as_ambiguous(tmp_path):
+    dxf = SYN.add_unknown_signatures(SYN.make_plan(str(tmp_path / "amb.dxf")))
+    doc = ezdxf.readfile(dxf)
+    doc.modelspace().add_lwpolyline([(60, 150), (90, 150), (90, 175), (60, 175)], close=True,
+                                    dxfattribs={"layer": "MYSTERY", "color": 33})       # a closed outline, same style
+    doc.saveas(dxf)
+    _, _, ev_doc = _check(dxf, tmp_path / "out")
+    ev = _by_layer(ev_doc)["MYSTERY"]
+    assert ev["objects"] == 7
+    assert any("different shapes" in a and "closed outline" in a and "open line" in a for a in ev["ambiguity"])
+    shapes = {(v["plate_kind"], v["shape"]) for v in ev["variants"]}
+    assert ("surface", "closed outline") in shapes and ("surface", "open line") in shapes
+    closed = next(v for v in ev["variants"] if v["shape"] == "closed outline")
+    assert closed["objects"] == 1 and closed["area_m2"][0] == pytest.approx(750.0)
+    assert "closed outline" in {e["shape"] for e in ev["examples"]}      # the odd one out is shown, not averaged away
+
+
+def test_pictures_stay_within_their_bounds_and_say_when_they_are_thinned(drawing, tmp_path, monkeypatch):
+    monkeypatch.setattr(RE, "MAX_CONTEXT", 2)
+    monkeypatch.setattr(RE, "MAX_MARKERS", 1)
+    _, d, doc = _check(drawing, tmp_path / "thin")
+    ev = _by_layer(doc)["MYSTERY"]
+    assert any((e["picture_note"] or "").startswith("context thinned: 2 of") for e in ev["examples"])
+    assert all(o["picture_note"] == "1 of 2 objects marked" for o in ev["overviews"])
+    monkeypatch.setattr(RE, "MAX_ROWS_WITH_PICTURES", 0)
+    _, d, doc = _check(drawing, tmp_path / "nopics")
+    for ev in doc["rows"].values():
+        assert ev["pictures"] == "none" and "pictures are made for the first 0 rows" in ev["pictures_note"]
+        assert ev["examples"] and all(e["picture"] is None for e in ev["examples"])
+    assert not (d / RE.FOLDER).exists()
+
+
+def test_a_picture_that_cannot_be_drawn_is_explained_and_the_check_completes(drawing, tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("renderer unavailable")
+    monkeypatch.setattr(RE, "_example_picture", boom)
+    res, d, doc = _check(drawing, tmp_path / "boom")
+    ev = _by_layer(doc)["MYSTERY"]
+    assert all(e["picture"] is None and "could not be drawn (RuntimeError: renderer unavailable)" in e["picture_note"]
+               for e in ev["examples"])
+    assert json.loads((d / "PREFLIGHT.json").read_text(encoding="utf-8"))["status"] == "completed"
+
+
+def test_evidence_is_not_part_of_an_export_and_can_be_switched_off(drawing, tmp_path):
+    R = pipeline.run(drawing, tmp_path / "exp", overlays=False, log=lambda s: None)
+    out = Path(R["out"])
+    assert not (out / RE.FILE).exists() and not (out / RE.FOLDER).exists()
+    assert all("evidence" not in r for r in json.loads((out / "new_signatures.json").read_text(encoding="utf-8")))
+    _, d, doc = _check(drawing, tmp_path / "off", evidence=False)
+    assert doc is None and not (d / RE.FOLDER).exists()
+    assert "review_evidence" not in json.loads((d / "PREFLIGHT.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("mode", ["single", "batched"])
+def test_cancel_while_evidence_is_made_stops_the_check(drawing, tmp_path, monkeypatch, mode):
+    class Cancelled(Exception):
+        pass
+    real = RE.build
+
+    def build(*a, **k):
+        def cancel():
+            raise Cancelled("stop")
+        return real(*a, **{**k, "cancel": cancel})
+    monkeypatch.setattr(RE, "build", build)
+    with pytest.raises(Cancelled):
+        _check(drawing, tmp_path / "c", mode)
+    (d,) = (tmp_path / "c" / "preflight").iterdir()
+    meta = json.loads((d / "PREFLIGHT.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "cancelled" and "review evidence" in meta["stopped_while"]
+    assert not (d / RE.FILE).exists() and not (d / "batch_work").exists()
+
+
+def test_the_drawing_is_only_read(drawing, tmp_path):
+    before = (Path(drawing).read_bytes(), Path(drawing).stat().st_mtime_ns)
+    _check(drawing, tmp_path / "ro", "batched")
+    assert (Path(drawing).read_bytes(), Path(drawing).stat().st_mtime_ns) == before
