@@ -15,9 +15,10 @@ The main window opens on five steps in the left column. Short guide: `docs/USER_
    export) or from the shown export, with evidence and, after an export with overlay pictures, a preview. Selecting
    rows decides nothing: assign a category to the rows you are sure about, then **Save decisions and export** (or
    **… and rebuild export**).
-4. **Export**: **Mining plan package** (IBM engine: KMZ per plate, combined all-year KMZ, shapefiles, QA report,
-   corrections, traceability). Processing options are under *Advanced processing options*. With strict batches on, the
-   app lists what will be left out before it starts.
+4. **Export**: **Mining plan package** made by the **experimental** IBM engine (KMZ per plate, combined all-year KMZ,
+   shapefiles, QA report, corrections, traceability). It is the default of the guided steps only **provisionally**,
+   until its outputs have been validated on representative drawings. Processing options are under *Advanced
+   processing options*. With strict batches on, the app lists what will be left out before it starts.
 5. **Results**: separate answers for completeness, unresolved items, issues, internal checks, coordinate evidence,
    independent accuracy (not measured), professional review (required) and submission suitability (not assessed).
    After a review save it says **Results need rebuilding** until the rebuild succeeds; the previous job stays.
@@ -30,8 +31,9 @@ review decisions made in the guided steps.
 
 ### IBM mining plan — deterministic engine (no AI) — EXPERIMENTAL
 
-Status: experimental and template-specific. It is a separate button / command; the existing
-converter is unchanged and nothing is routed through the engine silently. Engine 1.2.0 was run end to
+Status: experimental and template-specific. The guided steps use it for the Mining plan package and say so on the
+Export step; that default is provisional until representative drawings have been validated. The existing converter
+is unchanged (Advanced) and nothing is routed through the engine silently. Engine 1.2.0 was run end to
 end on four real drawings (ML 242/2009, Mitra, SHIVSHANKAR, updated.dxf) — results and limits in
 `ibm_engine/REVIEW_RESPONSE.md`. 03-2020, SHRI NATH and Rampal have not been run.
 

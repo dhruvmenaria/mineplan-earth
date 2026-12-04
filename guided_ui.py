@@ -442,14 +442,15 @@ class ExportPage(Page):
     def __init__(self, shell):
         super().__init__(shell)
         self.preset = tk.StringVar(value="mining")
-        ttk.Radiobutton(self, text="Mining plan package", value="mining", variable=self.preset,
+        ttk.Radiobutton(self, text="Mining plan package (experimental IBM engine)", value="mining", variable=self.preset,
                         command=self.refresh).pack(anchor="w", pady=(4, 0))
         self.mining_text = ttk.Label(self, wraplength=800, style="Muted.TLabel", text=(
             "IBM mining-plan engine (deterministic, no AI). One KMZ per plate, a combined all-year KMZ, year and lease "
             "shapefiles, QA_REPORT.md, DWG_CORRECTIONS.md, traceability and a run manifest. Every run gets its own job "
             "folder; the previous result stays until a new one succeeds. Large drawings are processed in bounded memory "
-            "automatically. Status: experimental and sensitive to drafting conventions; the name is not IBM approval or "
-            "certification."))
+            "automatically. Status: EXPERIMENTAL and sensitive to drafting conventions; the name is not IBM approval or "
+            "certification. It is selected here by default only provisionally, until its outputs have been validated on "
+            "representative drawings."))
         self.mining_text.pack(anchor="w", padx=(22, 0))
         ttk.Radiobutton(self, text="Google Earth package from the main converter", value="legacy", variable=self.preset,
                         command=self.refresh).pack(anchor="w", pady=(8, 0))

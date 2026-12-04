@@ -577,7 +577,7 @@ def result_overview(job_dir):
     F = []
     src = s.get("source") or "—"
     F.append(("Drawing", f"{Path(src).name} (SHA-256 {str(s.get('source_sha256') or '')[:12]}…)"))
-    F.append(("Engine", f"IBM mining-plan engine {s.get('engine') or '—'}, {s.get('mode') or '—'}"))
+    F.append(("Engine", f"IBM mining-plan engine {s.get('engine') or '—'} (experimental), {s.get('mode') or '—'}"))
     if rules:
         F.append(("Rules", f"{Path(rules.get('base_path') or '').name or '—'}: the run received {rules.get('decisions', '—')} "
                            f"decision(s), {rules.get('user_decisions_applied', 0)} from your decision store "

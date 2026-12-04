@@ -30,7 +30,7 @@ Decisions are saved in your own decision store (`%APPDATA%\MinePlan Earth\ibm_ru
 
 ## 4. Export
 
-Choose **Mining plan package** and press **Export mining plan package**. The package contains:
+Choose **Mining plan package** and press **Export mining plan package**. The package is made by the IBM mining-plan engine, which is **experimental** and sensitive to drafting conventions; its name is not IBM approval or certification. It is the default here only provisionally, until its outputs have been validated on representative drawings. The package contains:
 
 * one KMZ per plate
 * the combined all-year KMZ

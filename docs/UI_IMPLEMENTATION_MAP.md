@@ -115,12 +115,38 @@ Built on `main` (`646b5e3`) because the feature branch was not on GitHub; it nee
 | Shell, session, persistent bar | yes | `guided_ui.py`, `mineplan_job.py`, `app.py` |
 | Legacy converter, IBM window, AI review, verification | unchanged, under Advanced | `app.py` (layout moved into the Advanced page) |
 
-Not done yet:
+What this evidence does and does not show:
 
-* AI suggestions for mining-plan signatures. The existing AI flow serves the main converter only. Connecting it needs an evidence adapter for signature rows, and the Review page says this.
-* A Google Earth package preset from the main converter inside the guided steps. It stays in Advanced, because that converter needs layer, CRS and plan choices.
-* `cli.py` does not read the user decision store. `ibm-export --rules` uses the library file as before, and `ibm-rule-add` still writes into the library it is given.
-* Windows checks (125 % / 150 % scaling, `os.startfile`, launchers, a DWG with a real converter), representative real drawings and the 1.75 GB release check.
-* Verification of the newer pillar fixes and the reference-accuracy tools, which are on the feature branch that is not on GitHub.
+* The tests and screenshots use synthetic drawings in a Linux virtual display. They show that the workflow behaves as
+  designed: saves, out-of-date marking, rebuilds, cancellation, request records and layout. They are **not** evidence
+  of classification accuracy, geographic accuracy or Windows behaviour.
+* Fewer unresolved items after a rebuild (9 → 3 on the synthetic drawing) shows that saved decisions were applied.
+  It does not show that the decisions are correct. Coverage is not accuracy.
+* The IBM engine is **experimental**. Its place as the guided steps' default package is **provisional** until its
+  outputs have been validated on representative drawings. The Export step, the Results step, the README and the user
+  guide say so.
+
+Next steps, in this order:
+
+1. Integrate onto `feat/cancellable-reads-reference-accuracy` (`93859cb`) once it is on GitHub: rebase this branch
+   through Git (no file copying), resolve conflicts (likely in `app.py`, `ibm_engine/pipeline.py`, `cli.py`), rerun
+   the focused tests (reference accuracy, cancellable reads, pillar letters, UI layout) and the full suite, and
+   check the pillar fixes `549baa8` / `352388d`.
+2. Windows UI tests on the owner's PC: file picking, check, review, save, rebuild, export, opening results, resizing
+   to 1366×768 and the minimum size at 100 %, 125 % and 150 % scaling, cancellation, the launchers, and a DWG with an
+   installed converter.
+3. Real-drawing output comparisons: run the representative drawings (Mitra, SHIVSHANKAR, 03-2020, updated, and the
+   1.75 GB drawing as the release check) through the guided steps with the same engine and settings as before the
+   UI work. Compare deliverables (geometry, categories, styles, dispositions, file inventory) and report any
+   difference with its cause.
+4. Decision-store migration checks: the owner's existing `ibm_engine/rules/default_template.json` (with any decisions
+   saved by the old window) must keep working; the first save copies those decisions into the store without
+   duplicates and leaves the library file byte-identical; template-scope decisions are re-checked.
+5. CLI compatibility: `ibm-export` / `ibm-preflight` reproduce the app's output only when given the same effective
+   rules (an option to read the user decision store, or an exported effective library); `ibm-rule-add` behaviour is
+   documented or aligned. Existing scripts keep their current behaviour.
+
+Not done yet, beyond those steps: AI suggestions for mining-plan signatures (the existing AI flow serves the main
+converter only), and a Google Earth package from the main converter inside the guided steps (it stays in Advanced).
 
 Tests added: `test_ibm_review.py`, `test_review_journey.py` (the owner's journey through the real App and IBM window, single-pass and batched), `test_session_model.py` and `test_guided_ui.py`. One existing test now opens the Advanced page first, because the legacy action row is there.
