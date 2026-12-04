@@ -24,7 +24,10 @@ def save(rules, path):
 def add_decision(rules, signature, feature, by, date=None, note="", scope="drawing", source_sha256=None, plate_kinds=None):
     """scope 'drawing' (default): applies only to the drawing with this SHA-256.
     scope 'template': applies to every drawing converted with this rule library — use only when the
-    signature means the same thing in all drawings of this drafting template."""
+    signature means the same thing in all drawings of this drafting template.
+    plate_kinds: limit the decision to plates of these kinds (None = all). Two decisions for one signature and scope
+    conflict only when their plate kinds overlap; decisions limited to different kinds are both kept (the classifier
+    applies the first one in order whose scope and plate kinds fit a plate)."""
     if feature not in rules["features"]:
         raise ValueError(f'"{feature}" is not a feature key of this rule library. Keys: {", ".join(sorted(rules["features"]))}')
     if not by.strip():
@@ -34,14 +37,22 @@ def add_decision(rules, signature, feature, by, date=None, note="", scope="drawi
     if scope == "drawing" and not source_sha256:
         raise ValueError("A drawing-scope decision needs the drawing's SHA-256 (new_signatures.json carries it).")
     sig = {k: signature.get(k) for k in SIG_KEYS}
+    kinds = set(plate_kinds) if plate_kinds else None          # None = every plate kind
     rules.setdefault("decisions", [])
     for d in rules["decisions"]:
         same_scope = d.get("scope", "template") == scope and (scope == "template" or d.get("source_sha256") == source_sha256)
-        if d.get("signature") == sig and same_scope:
-            if d["feature"] == feature:
-                return False
-            raise ValueError(f'This signature is already decided as {d["feature"]} by {d.get("by")} on {d.get("date")} '
-                             f'(scope {scope}). Remove that rule first.')
+        if d.get("signature") != sig or not same_scope:
+            continue
+        theirs = set(d["plate_kinds"]) if d.get("plate_kinds") else None
+        if kinds is not None and theirs is not None and not kinds & theirs:
+            continue                    # limited to other plate kinds: both apply, each on its own kinds
+        if d["feature"] == feature:
+            if theirs is None or (kinds is not None and kinds <= theirs):
+                return False            # already decided this way on these plate kinds
+            continue                    # the same meaning on more plate kinds: not a conflict
+        where = "all plate kinds" if theirs is None else "plate kinds " + ", ".join(sorted(theirs))
+        raise ValueError(f'This signature is already decided as {d["feature"]} on {where} by {d.get("by")} on {d.get("date")} '
+                         f'(scope {scope}). Remove that rule first, or limit this decision to other plate kinds.')
     rules["decisions"].append({"signature": sig, "feature": feature, "by": by.strip(), "date": date or _dt.date.today().isoformat(),
                                "scope": scope, "source_sha256": source_sha256 if scope == "drawing" else None,
                                "plate_kinds": sorted(plate_kinds) if plate_kinds else None, "note": note})
