@@ -424,6 +424,8 @@ class PictureViewer(tk.Toplevel):
         frame = ttk.Frame(self)
         frame.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(frame, bg="#ffffff", highlightthickness=0)
+        self._initial_fit_done = False
+        self.canvas.bind("<Configure>", self._fit_when_sized)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=self.canvas.xview)
         ys = ttk.Scrollbar(frame, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(xscrollcommand=xs.set, yscrollcommand=ys.set)
@@ -458,6 +460,13 @@ class PictureViewer(tk.Toplevel):
 
     def zoom(self, d):
         self.set_level(self.level + d)
+
+    def _fit_when_sized(self, event):
+        # On Windows the initial idle layout can still report a 1-pixel canvas.
+        # Fit once when its real viewport arrives; later resizes preserve zoom.
+        if not self._initial_fit_done and event.width > 100 and event.height > 100:
+            self._initial_fit_done = True
+            self.fit()
 
     def fit(self):
         """The largest zoom at which the whole picture fits the window."""

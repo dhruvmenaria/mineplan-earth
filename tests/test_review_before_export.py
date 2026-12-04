@@ -256,6 +256,9 @@ def test_enlarge_opens_a_zoomable_view_of_the_detailed_picture(app, boxes, drawi
         v = p._enlarge()
         top.update()
         assert v.source.width() > p._full.width()                     # the detailed copy, not the panel's picture
+        initial_level = v.level
+        v.fit()
+        assert v._initial_fit_done and v.level == initial_level       # already fitted after the viewport maps
         v.set_level(3)
         assert v.zoom_label.cget("text") == "100 %" and v.shown.width() == v.source.width()
         v.zoom(1)
