@@ -232,11 +232,44 @@ def test_a_closed_panel_frees_its_tk_objects_on_the_tk_thread(app, boxes, drawin
         p.tree.selection_set("0")
         top.update()
         big = p._enlarge()
-        refs = [weakref.ref(p.pending), weakref.ref(p._full), weakref.ref(big)]
+        refs = [weakref.ref(p.pending), weakref.ref(p._full), weakref.ref(big.source), weakref.ref(big.shown)]
         assert all(r() is not None for r in refs)
         p.destroy()
         top.destroy()
-        assert [r() is None for r in refs[:2]] == [True, True]
+        assert [r() is None for r in refs] == [True, True, True, True]
         assert not big.winfo_exists()
     finally:
         gc.enable()
+
+
+
+def test_enlarge_opens_a_zoomable_view_of_the_detailed_picture(app, boxes, drawing, tmp_path):
+    review = IR.load_review(_check(drawing, tmp_path / "out"))
+    top, p = _panel(app, review)
+    try:
+        i = next(n for n, r in enumerate(p.rows) if r["layer"] == "MYSTERY")
+        p.tree.selection_set(str(i))
+        top.update()
+        caption, path, _note = p._pictures[p._pic]
+        large = Path(path).with_name(Path(path).stem + "_large.png")
+        assert large.is_file()
+        v = p._enlarge()
+        top.update()
+        assert v.source.width() > p._full.width()                     # the detailed copy, not the panel's picture
+        v.set_level(3)
+        assert v.zoom_label.cget("text") == "100 %" and v.shown.width() == v.source.width()
+        v.zoom(1)
+        assert v.zoom_label.cget("text") == "200 %" and v.shown.width() == 2 * v.source.width()
+        v.zoom(-1)
+        v.zoom(-1)
+        assert v.zoom_label.cget("text") == "50 %"
+        v.fit()
+        cw, ch = v.canvas.winfo_width(), v.canvas.winfo_height()
+        assert v.shown.width() <= max(cw, v.source.width() // 4) and v.shown.height() <= max(ch, v.source.height() // 4)
+        again = p._enlarge()                                             # one viewer at a time
+        assert not v.winfo_exists() and again.winfo_exists()
+        again.close()
+        assert not again.winfo_exists() and again.source is None
+    finally:
+        top.destroy()
+

@@ -97,6 +97,9 @@ class SignatureReviewPanel(ttk.Frame):
         # three columns, so the rows, the picture and the evidence are all visible at 1366 × 768
         split = ttk.Panedwindow(self, orient="horizontal")
         split.pack(side="top", fill="both", expand=True, pady=(6, 0))
+        self.split = split
+        self._panes_set = False
+        split.bind("<Configure>", lambda _e: self._allocate_panes(), add="+")
         table = ttk.Frame(split)
         split.add(table, weight=3)
         self.tree = ttk.Treeview(table, columns=self.COLUMNS, show="headings", height=6)
@@ -124,9 +127,10 @@ class SignatureReviewPanel(ttk.Frame):
         self.next_btn = ttk.Button(nav, text="▶", width=3, command=lambda: self._step(1))
         self.next_btn.pack(side="right")
         self.enlarge_btn = ttk.Button(nav, text="Enlarge", command=self._enlarge, state="disabled")
-        self.enlarge_btn.pack(side="right", padx=(0, 4))
-        self.caption = ttk.Label(nav, text="Select a row to see its pictures and evidence.", wraplength=PREVIEW_PX - 70)
-        self.caption.pack(side="left", fill="x", expand=True, padx=6)
+        self.enlarge_btn.pack(side="top", padx=4)
+        # the caption has a line of its own, so a narrow picture pane never squeezes it between the buttons
+        self.caption = ttk.Label(side, text="Select a row to see its pictures and evidence.", wraplength=PREVIEW_PX - 20)
+        self.caption.pack(side="top", fill="x", pady=(2, 0))
         self.picture = tk.Label(side, text="", bg="#ffffff", fg="#3d5961", width=40, height=6, justify="left",
                                 wraplength=PREVIEW_PX - 20, cursor="hand2")
         self.picture.pack(side="top", fill="both", expand=True, pady=(4, 0))
@@ -140,6 +144,8 @@ class SignatureReviewPanel(ttk.Frame):
         self._full = None
         self._fitted_for = None
         side.bind("<Configure>", lambda _e: self._refit(), add="+")
+        side.bind("<Configure>", lambda e: (self.caption.configure(wraplength=max(120, e.width - 16)),
+                                            self.picture_note.configure(wraplength=max(120, e.width - 10))), add="+")
         facts = ttk.Frame(split, padding=(8, 0, 0, 0))
         split.add(facts, weight=3)
         ys2 = ttk.Scrollbar(facts, orient="vertical")
@@ -231,19 +237,34 @@ class SignatureReviewPanel(ttk.Frame):
         if win is None:
             return
         try:
-            for child in win.winfo_children():
-                if getattr(child, "image", None) is not None:
-                    child.configure(image="")
-                    child.image = None
             if win.winfo_exists():
-                win.destroy()
+                win.close()
         except tk.TclError:
             pass
+
+    def _allocate_panes(self):
+        """Once, when the panel first has its size: the pictures are square, so the picture pane gets about the
+        width the pane is high (at most 45 % of the width); of the rest, the rows get 45 % and the evidence text
+        55 %. The dividers can still be dragged."""
+        if self._panes_set:
+            return
+        w, h = self.split.winfo_width(), self.split.winfo_height()
+        if w < 300 or h < 100:
+            return
+        pic = max(240, min(int(w * 0.45), h + 40))
+        table = int((w - pic) * 0.45)
+        try:
+            self.split.sashpos(0, table)
+            self.split.sashpos(1, table + pic)
+        except tk.TclError:
+            return
+        self._panes_set = True
 
     def _fit(self, img):
         """The picture scaled down by a whole factor so all of it fits the space the panel has now."""
         aw = max(150, self.side.winfo_width() - 16)
-        ah = max(120, self.side.winfo_height() - self.nav.winfo_height() - self.picture_note.winfo_reqheight() - 12)
+        ah = max(120, self.side.winfo_height() - self.nav.winfo_height() - self.caption.winfo_reqheight()
+                 - self.picture_note.winfo_reqheight() - 12)
         factor = max(1, -(-img.width() // aw), -(-img.height() // ah), -(-max(img.width(), img.height()) // PREVIEW_PX))
         self._fitted_for = (aw, ah)
         return img.subsample(factor, factor) if factor > 1 else img
@@ -252,27 +273,22 @@ class SignatureReviewPanel(ttk.Frame):
         if self._full is None:
             return
         aw = max(150, self.side.winfo_width() - 16)
-        ah = max(120, self.side.winfo_height() - self.nav.winfo_height() - self.picture_note.winfo_reqheight() - 12)
+        ah = max(120, self.side.winfo_height() - self.nav.winfo_height() - self.caption.winfo_reqheight()
+                 - self.picture_note.winfo_reqheight() - 12)
         if self._fitted_for != (aw, ah):
             self._image = self._fit(self._full)
             self.picture.configure(image=self._image)
 
     def _enlarge(self):
-        """The current picture at full size in its own window (no other program needed)."""
-        if self._full is None:
-            return
-        caption = self._pictures[self._pic][0] if self._pictures else "Picture"
+        """The current picture in a zoomable window of its own (no other program needed); the detailed copy when the
+        check made one."""
+        if self._full is None or not self._pictures:
+            return None
+        caption, path, note = self._pictures[self._pic]
+        large = Path(path).with_name(Path(path).stem + "_large.png")
         self._close_enlarged()                           # one Enlarge window at a time
-        top = tk.Toplevel(self)
-        top.title(caption)
-        img = self._full
-        lab = tk.Label(top, image=img, bg="#ffffff")
-        lab.image = img
-        lab.pack(fill="both", expand=True)
-        ttk.Button(top, text="Close", command=self._close_enlarged).pack(pady=6)
-        top.protocol("WM_DELETE_WINDOW", self._close_enlarged)
-        self._enlarged = top
-        return top
+        self._enlarged = PictureViewer(self, large if large.is_file() else path, caption, note)
+        return self._enlarged
 
     def _show_picture(self):
         self._image = None
@@ -376,3 +392,91 @@ class SignatureReviewPanel(ttk.Frame):
         if self.on_saved is not None:
             self.on_saved(summary, rebuild)
         return summary
+
+# zoom levels of the picture viewer: (shrink, enlarge) whole factors, as Tk images can only be scaled by whole factors
+ZOOMS = ((4, 1), (3, 1), (2, 1), (1, 1), (1, 2), (1, 3), (1, 4))
+
+
+class PictureViewer(tk.Toplevel):
+    """A review picture in its own window: Fit, zoom out / in (buttons, + / − keys, mouse wheel), 100 %, drag to
+    move, Close. Shows the detailed copy of the picture when the check made one. Its Tk images are released on the
+    Tk thread when it closes."""
+
+    def __init__(self, master, path, caption, note=None):
+        super().__init__(master)
+        self.title(caption)
+        from ui_layout import fit_window
+        self.default_size = fit_window(self, 900, 760, 420, 360)
+        self.source = tk.PhotoImage(file=str(path))
+        self.shown = None
+        self.level = 3
+        bar = ttk.Frame(self, padding=6)
+        bar.pack(side="top", fill="x")
+        ttk.Button(bar, text="Fit", command=self.fit).pack(side="left")
+        ttk.Button(bar, text="−", width=3, command=lambda: self.zoom(-1)).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="+", width=3, command=lambda: self.zoom(1)).pack(side="left")
+        ttk.Button(bar, text="100 %", command=lambda: self.set_level(3)).pack(side="left", padx=(6, 0))
+        self.zoom_label = ttk.Label(bar, text="")
+        self.zoom_label.pack(side="left", padx=10)
+        ttk.Button(bar, text="Close", command=self.close).pack(side="right")
+        if note:
+            ttk.Label(self, text=note, foreground="#667b83", padding=(6, 0)).pack(side="bottom", anchor="w")
+        frame = ttk.Frame(self)
+        frame.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(frame, bg="#ffffff", highlightthickness=0)
+        xs = ttk.Scrollbar(frame, orient="horizontal", command=self.canvas.xview)
+        ys = ttk.Scrollbar(frame, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(xscrollcommand=xs.set, yscrollcommand=ys.set)
+        ys.pack(side="right", fill="y")
+        xs.pack(side="bottom", fill="x")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.item = self.canvas.create_image(0, 0, anchor="nw")
+        self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
+        self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
+        self.canvas.bind("<MouseWheel>", lambda e: self.zoom(1 if e.delta > 0 else -1))
+        self.canvas.bind("<Button-4>", lambda e: self.zoom(1))
+        self.canvas.bind("<Button-5>", lambda e: self.zoom(-1))
+        for key, d in (("<plus>", 1), ("<KP_Add>", 1), ("<minus>", -1), ("<KP_Subtract>", -1)):
+            self.bind(key, lambda _e, d=d: self.zoom(d))
+        self.bind("<Escape>", lambda _e: self.close())
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.update_idletasks()
+        self.fit()
+
+    def set_level(self, level):
+        self.level = max(0, min(len(ZOOMS) - 1, level))
+        shrink, grow = ZOOMS[self.level]
+        img = self.source
+        if shrink > 1:
+            img = img.subsample(shrink, shrink)
+        elif grow > 1:
+            img = img.zoom(grow, grow)
+        self.shown = img
+        self.canvas.itemconfigure(self.item, image=img)
+        self.canvas.configure(scrollregion=(0, 0, img.width(), img.height()))
+        self.zoom_label.configure(text=f"{round(100 * grow / shrink)} %")
+
+    def zoom(self, d):
+        self.set_level(self.level + d)
+
+    def fit(self):
+        """The largest zoom at which the whole picture fits the window."""
+        w = max(100, self.canvas.winfo_width())
+        h = max(100, self.canvas.winfo_height())
+        best = 0
+        for i, (shrink, grow) in enumerate(ZOOMS):
+            if self.source.width() * grow / shrink <= w and self.source.height() * grow / shrink <= h:
+                best = i
+        self.set_level(best)
+
+    def close(self):
+        try:
+            self.canvas.itemconfigure(self.item, image="")
+        except tk.TclError:
+            pass
+        self.shown = self.source = None
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+

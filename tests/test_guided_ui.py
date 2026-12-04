@@ -243,8 +243,14 @@ def test_primary_action_and_cancel_are_reachable_on_every_step(shell, drawing, t
         for w, h in (minimum, (1366, 728)):
             app.geometry(f"{w}x{h}")
             bad = _clipped(app, [panel.save_btn, panel.save_only_btn, panel.assign_btn, panel.by, panel.kinds,
-                                 panel.enlarge_btn, panel.picture, panel.evidence, panel.clear_btn])
+                                 panel.enlarge_btn, panel.picture, panel.evidence, panel.clear_btn, panel.caption])
             assert not bad, ((w, h), bad)
+        panel._panes_set = False                                     # the allocation made for 1366 x 728
+        panel._allocate_panes()
+        app.update()
+        widths = [panel.split.sashpos(0), panel.split.sashpos(1) - panel.split.sashpos(0),
+                  panel.split.winfo_width() - panel.split.sashpos(1)]
+        assert widths[2] > widths[1] and widths[2] >= 380, widths    # the evidence text gets the most room
         app.geometry(f"{default_size[0]}x{default_size[1]}")
     finally:
         app.withdraw()
