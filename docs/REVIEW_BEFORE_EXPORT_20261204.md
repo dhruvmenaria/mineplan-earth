@@ -150,6 +150,30 @@ Still open from the validation:
 * **DWG.** Real DWG conversion with an installed backend, and a clean-machine setup.
 * **Shared styles.** A shared style can still mean different things on one plate kind. Plate-kind scope cannot split such objects: leave them unresolved until there is a supported narrower decision or corrected source evidence.
 
+## Fixes of 7 December 2026 (`fix/holes-and-labels-20261207`, from `bb8e299`)
+
+The owner's verification of `bb8e299` confirmed two defects. Each fix has its own commit and regression tests that fail on the old code.
+
+| Commit | Defect | Fix |
+|---|---|---|
+| `6f381d7` | **Round trip.** The check compared a written polygon with its source by the outer rings only. A moved hole was never seen. A missing or added hole was seen only through a large area change. | Holes are paired one for one (`checks.hole_differences`). The check reports holes not written, holes added and holes moved. Polygons without holes are checked as before. |
+| `fe28a54` | **Verifier.** A missing or added hole close to the outer ring stayed within the outline tolerance and was reported as matched. No finding named a hole. | Holes are paired one for one in metres. A missing or added hole is a change; a hole moved beyond the tolerance is a change. The finding says which. |
+| `4f415cc` | **Batched evidence labels.** Each batch lettered its examples from A. The merge relettered and dropped examples, so pictures, metadata and overview boxes disagreed. | A label is given once, from a count per style shared across batches, and the merge keeps everything as drawn. A style gets at most 9 examples and 4 overviews. Evidence schema /3: jobs do not reuse older evidence. |
+
+Exports with overlays are still byte-identical to `9803bb5` on the shared synthetic drawing (21 files and 7 pictures single-pass, 19 files and 5 pictures batched). The hole checks can change check results on real drawings whose written holes differ from their source; that is the intended effect, and each such result should be looked at.
+
+### Running the 1.75 GB export without interruption
+
+The last attempt reached batch 6 and recorded no completion. An engine failure writes `failed` and `RUN_FAILED.md` into the job, and a cancel writes `cancelled`. A job left at `running`, with `CURRENT.json` unchanged, means the process was stopped from outside: a tool's command time limit, the session ending, sleep, or the memory of the machine. The full export ran for about 35 minutes and peaked at 2.3–2.6 GB of working set on earlier runs.
+
+To run it unattended on Windows, in the worktree, with nothing else heavy running:
+
+```
+Start-Process -FilePath .\.venv\Scripts\python.exe -ArgumentList 'cli.py','ibm-export','<drawing.dxf>','<new output folder>' -RedirectStandardOutput big_export.log -RedirectStandardError big_export.err -WindowStyle Hidden
+```
+
+The engine's stage lines go to `big_export.log`. When the run ends, the JSON result is the last thing printed. The outcome is in `<output>\LATEST_ATTEMPT.json` and the job's `job.json`.
+
 ## Not established, and next
 
 **Windows follow-up:** the later [independent validation](PREVIEW_USABILITY_WINDOWS_VALIDATION_20261204.md)
