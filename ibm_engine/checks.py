@@ -100,6 +100,41 @@ def hausdorff(a, b):
     return max(_directed(a, b), _directed(b, a))
 
 
+def hole_differences(written, source, tol):
+    """The holes of a written polygon against the holes of its source polygon, paired one for one.
+
+    The outer-ring Hausdorff distance alone cannot see a hole that is missing, added or moved, and the area check
+    sees a missing or added hole only when it is large against the polygon (validation of 4-7 December 2026). Each
+    written hole is paired with the source hole nearest to it (ring Hausdorff, smallest distances first, each hole
+    used once; candidates are pre-selected by centroid distance so a hatch with many islands stays bounded).
+    -> (missing, added, moved, worst): source holes without a written partner, written holes without a source
+    partner, pairs farther apart than tol, and the largest distance of a pair (0.0 when there are none)."""
+    a = [LineString(r.coords) for r in written.interiors]
+    b = [LineString(r.coords) for r in source.interiors]
+    if not a and not b:
+        return 0, 0, 0, 0.0
+    if not a or not b:
+        return len(b), len(a), 0, 0.0
+    ca = np.array([[g.centroid.x, g.centroid.y] for g in a])
+    cb = np.array([[g.centroid.x, g.centroid.y] for g in b])
+    k = min(len(b), 4)
+    edges = []
+    for i in range(len(a)):
+        d2 = (cb[:, 0] - ca[i, 0]) ** 2 + (cb[:, 1] - ca[i, 1]) ** 2
+        near = np.argpartition(d2, k - 1)[:k] if len(b) > k else range(len(b))
+        edges += [(hausdorff(a[i], b[j]), i, int(j)) for j in near]
+    edges.sort()
+    used_a, used_b, worst, moved = set(), set(), 0.0, 0
+    for d, i, j in edges:
+        if i in used_a or j in used_b:
+            continue
+        used_a.add(i)
+        used_b.add(j)
+        worst = max(worst, d)
+        moved += d > tol
+    return len(b) - len(used_b), len(a) - len(used_a), moved, worst
+
+
 def _fine_extractor(D, params):
     """A second, independent read of the true geometry: curves to 2 mm (and finer for small curved rings),
     no densifying; blocks/faces through the app's DXFExtractor with the same fine tolerance."""
@@ -141,6 +176,7 @@ def roundtrip(D, C, kmz_path, pk, params):
         pts = [Point(x[0]) for k, x in g if k == "point"]
         return lines, polys, pts
     worst, n, fails = 0.0, 0, []
+    hole_worst, holes_checked = 0.0, 0
     area_worst = 0.0
     bounded = 0.0          # worst relative area change that is within the perimeter × displacement bound
     for name, tag, rings, _, desc, st in geoms:
@@ -199,6 +235,16 @@ def roundtrip(D, C, kmz_path, pk, params):
                 ranked = [cand[i] for i in sorted(range(len(cand)), key=kv.__getitem__)]
                 best = min(ranked[:2], key=lambda q: hausdorff(kp, q))
                 d = hausdorff(kp, best)
+                if kp.interiors or best.interiors:         # holes: one for one, missing / added / moved
+                    missing, added, moved, hw = hole_differences(kp, best, tol)
+                    hole_worst = max(hole_worst, hw * D.unit_to_m)
+                    holes_checked += 1
+                    if missing:
+                        fails.append((it["h"], name, f"{missing} hole(s) of the source not written"))
+                    if added:
+                        fails.append((it["h"], name, f"{added} hole(s) written that the source does not have"))
+                    if moved:
+                        fails.append((it["h"], name, f"{moved} hole(s) moved or changed (up to {hw * D.unit_to_m:.3f} m)"))
                 if best.area > 0:
                     ad = abs(kp.area - best.area) / best.area * 100
                     # documented bound: a boundary displaced by at most e (curve flattening sagitta + two output
@@ -217,7 +263,8 @@ def roundtrip(D, C, kmz_path, pk, params):
         worst = max(worst, dm if dm < 1e9 else 0)
         if d > tol:
             fails.append((it["h"], name, f"Hausdorff {dm:.3f} m" if dm < 1e9 else "no source geometry to compare"))
-    return {"placemarks": n, "worst_m": worst, "worst_area_pct": area_worst, "bounded_area_pct": bounded, "fails": fails, "ok": not fails}
+    return {"placemarks": n, "worst_m": worst, "worst_area_pct": area_worst, "bounded_area_pct": bounded, "fails": fails, "ok": not fails,
+            "polygons_with_holes": holes_checked, "worst_hole_m": hole_worst}
 
 
 # ------------------------------------------------------------------ projection (independent Krüger series)
