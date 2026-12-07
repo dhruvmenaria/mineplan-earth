@@ -307,7 +307,7 @@ class SignatureReviewPanel(ttk.Frame):
         self.caption.configure(text=f"{caption}  ({self._pic + 1}/{len(self._pictures)})")
         if path is not None and Path(path).is_file():
             try:
-                self._full = tk.PhotoImage(file=str(path))
+                self._full = tk.PhotoImage(master=self, file=str(path))
                 self.update_idletasks()
                 self._image = self._fit(self._full)
             except tk.TclError:
@@ -407,7 +407,7 @@ class PictureViewer(tk.Toplevel):
         self.title(caption)
         from ui_layout import fit_window
         self.default_size = fit_window(self, 900, 760, 420, 360)
-        self.source = tk.PhotoImage(file=str(path))
+        self.source = tk.PhotoImage(master=self, file=str(path))
         self.shown = None
         self.level = 3
         bar = ttk.Frame(self, padding=6)

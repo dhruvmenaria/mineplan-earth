@@ -255,6 +255,7 @@ def test_enlarge_opens_a_zoomable_view_of_the_detailed_picture(app, boxes, drawi
         assert large.is_file()
         v = p._enlarge()
         top.update()
+        assert v is not None, p.picture_note.cget("text")
         assert v.source.width() > p._full.width()                     # the detailed copy, not the panel's picture
         initial_level = v.level
         v.fit()
@@ -275,4 +276,18 @@ def test_enlarge_opens_a_zoomable_view_of_the_detailed_picture(app, boxes, drawi
         assert not again.winfo_exists() and again.source is None
     finally:
         top.destroy()
+
+
+def test_zoom_images_use_the_supplied_master_without_an_implicit_root(app, tmp_path, monkeypatch):
+    import tkinter as tk
+    from PIL import Image
+    from review_panel import PictureViewer
+    path=tmp_path/'picture.png'
+    Image.new('RGB',(16,16),'blue').save(path)
+    monkeypatch.setattr(tk,'_support_default_root',False)
+    viewer=PictureViewer(app,path,'explicit image owner')
+    try:
+        assert viewer.source.tk is app.tk
+    finally:
+        viewer.close()
 
