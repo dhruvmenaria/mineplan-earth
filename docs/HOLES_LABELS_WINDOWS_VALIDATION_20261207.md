@@ -39,6 +39,10 @@ the real writer previously lost holes.
 
 ### Still open — P1: a whole missing polygon component can pass
 
+> Update, 7 December 2026: addressed on `fix/roundtrip-components-20261207`. The round trip now pairs every
+> source polygon part one for one; the probe below exits 0. That still needs this report's Windows checks
+> (real comparisons and the large file). See [ROUNDTRIP_COMPONENTS_20261207.md](ROUNDTRIP_COMPONENTS_20261207.md).
+
 An additional negative probe uses one source HATCH consisting of two disjoint
 polygons, with a 1 m² hole in the second. Its written KMZ contains only the first
 polygon. The actual KMZ reader and `checks.roundtrip()` report `ok: true`, one
