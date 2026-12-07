@@ -140,8 +140,11 @@ The shared synthetic drawing was exported with `566f75b` and with this branch.
 
 ## Mitra hatches 1142A and 13CA7: a tracing tool, not a fix
 
-Nothing in conversion was changed for these. Small holes are not dropped and tolerances
-are not loosened.
+Mitra's verdict stays RED for these two findings until the real drawing is investigated.
+The tool below helps diagnose them; it does not fix them. Nothing in conversion was
+changed for them. Small holes are not dropped and tolerances are not loosened, and the
+new component accounting excuses neither finding: they are hole differences inside paired
+parts, which it does not touch. Its only exclusion is for missing parts.
 
 `tools/trace_hatch_topology.py` records each stage separately for chosen hatch handles:
 
