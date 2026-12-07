@@ -481,3 +481,27 @@ Tests: `tests/test_ibm_pillar_letters.py`, 6 new tests. Each fails on the code b
 Engine and accuracy suites after the letter fix: 166 passed, 2 skipped. Full suite with both fixes (run alone): **466 passed, 2 skipped** in 599 s (`inspection/pillar_letter_fix_20261203/full_suite.log`; 460 before, plus the 6 new tests).
 
 Classification and geographic accuracy remain unmeasured.
+
+## Independent Windows review — 7 December 2026
+
+Candidate: `integration/holes-labels-20261207` in `work/mineplan-earth-holes-labels`.
+The incoming hole/label fixes were applied on top of our vertex-budget and initial-fit
+fixes. Additional corrections address valid one-to-one geometry matching, old cached
+evidence and explicit Tk image ownership. Production application code `f33004e`
+passed **578 tests, 2 skipped** on Windows with Tk unraisable warnings treated as errors.
+Four real drawings retain all 83 export packages and four traceability files unchanged.
+The 1.75 GB default export completed all 11 plates in 39m45s at 2.29 GiB peak
+resident memory; the fresh preflight's 244 rendered labels match its metadata, and
+cancellation returned after cleanup in 3.37s while preserving completed results.
+
+**Release hold:** a later independent negative probe still falsely passes when a
+whole source polygon component, including its hole, is missing from the KMZ. The
+intact control passes too. The source bundle includes
+`tools/probe_roundtrip_components.py` (currently exits 1); this is separate from
+the passing suite. This is a validator gap, not observed component loss in the real
+exports. Mitra also has two newly exposed hatch-topology findings requiring investigation.
+
+Read [the complete Windows report](HOLES_LABELS_WINDOWS_VALIDATION_20261207.md)
+for evidence, timings, scope limits and next work. Main remains `646b5e3` and nothing
+was merged or pushed. Classification/geographic accuracy, real DWG conversion,
+native 125%/150% scaling and Qualified Person acceptance remain unverified.
