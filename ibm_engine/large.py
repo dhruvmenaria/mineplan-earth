@@ -1008,7 +1008,7 @@ def pass_b(ix, work, glob, plates, batch, context, rules, mapping, params, log, 
 
 
 def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, log, cancel, facts=None, step=None,
-                evidence=None):
+                evidence=None, evidence_labels=None):
     """Pre-flight for one batch: the same base drawing, context, tiles and plate stores as pass B, the same
     classification, then the drafting checks of a single-pass pre-flight (report.collect_issues without outputs).
     No KMZ, shapefile or overlay is written. -> {"issues", "corrections" (this batch's DWG_CORRECTIONS text), "plates"}"""
@@ -1047,7 +1047,8 @@ def pass_checks(ix, work, glob, plates, batch, context, rules, mapping, params, 
         if evidence is not None:                           # review evidence from this batch's plates, while they are loaded
             step["name"] = "review evidence"
             from . import review_evidence
-            ev = review_evidence.build(D, C, list(C.new_signatures), evidence, cancel=cancel, log=log)
+            ev = review_evidence.build(D, C, list(C.new_signatures), evidence, cancel=cancel, log=log,
+                                       shared=evidence_labels)
         sha = D.sha256
     finally:
         left = C.close()
@@ -1085,7 +1086,7 @@ def preflight_batched(dxf, work, mapping, rules, params, log, step, cancel=None,
     from .preflight import merge_facts, whole_drawing_issues
     stages = Stages(log)
     R = run_batched(dxf, None, mapping, rules, params, log, False, step, cancel=cancel, work=work, until="checks", stages=stages,
-                    evidence=evidence_dir)
+                    evidence=evidence_dir, evidence_labels={})        # example labels continue from batch to batch
     # whole-drawing items once, from every batch's facts (a batch alone sees only its share of the drawing)
     whole = whole_drawing_issues(merge_facts(res["facts"] for res in R["checks"]))
     issues, seen = list(whole), set()
@@ -1445,7 +1446,7 @@ def remove_tree(path, tries=5):
 
 
 def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=None, provenance=None, work=None, until=None, stages=None,
-                evidence=None):
+                evidence=None, evidence_labels=None):
     """Everything between job creation and publication, for one large drawing.
     until = "index" | "global" | "plan" | "passA" stops after that stage (probe); "checks" runs the pre-flight checks
     per batch instead of pass B and merge (preflight_batched; out is not used); None runs to the end.
@@ -1511,7 +1512,7 @@ def run_batched(dxf, out, mapping, rules, params, log, overlays, step, cancel=No
                 chk()
                 checks.append(stages.run(f"4C batch {b['id']}/{len(batches)}: classify, drafting checks", pass_checks, ix, work, glob,
                                          plates, b, context, rules, mapping, params, log, chk, stages.facts, step=step,
-                                         evidence=evidence))
+                                         evidence=evidence, evidence_labels=evidence_labels))
             return {"checks": checks, "stages": stages.rows, "parse_failures": ix.parse_failures,
                     "year_plates": {k: p["kind"] == "year" for k, p in plates.items()},
                     "batches": [{k: b.get(k) for k in ("id", "plates", "source_mb", "subset_mb", "entities", "over_budget")} for b in batches]}

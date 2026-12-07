@@ -45,8 +45,17 @@ CONTEXT_M = 25.0               # least margin around an example, metres
 NEAR_TEXTS = 8
 FOLDER = "review_evidence"
 FILE = "review_evidence.json"
-SCHEMA = "mineplan-review-evidence/2"          # /2 adds "provenance"; a /1 file (no provenance) is never reused by a job
-LETTERS = "ABCDEFGH"
+SCHEMA = "mineplan-review-evidence/3"   # /2 added "provenance"; /3: labels given once and kept by the merge. A job
+                                        # reuses only /3 evidence: older batched evidence could carry mismatched labels
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+MAX_EXAMPLES_TOTAL = 9         # one style over all batches of a large drawing (each batch picks up to MAX_EXAMPLES)
+MAX_OVERVIEWS_TOTAL = 4        # likewise for plate overviews
+
+
+def label(n):
+    """The n-th example label of a row: A, B, C … Labels are given once, when an example is chosen, and are the ones
+    drawn on its picture, written in the metadata and drawn beside its box on plate overviews."""
+    return LETTERS[n] if n < len(LETTERS) else f"Z{n - len(LETTERS) + 2}"
 
 
 def sig_id(key):
@@ -245,10 +254,16 @@ def _thin(items, cap):
 
 
 # ---------------------------------------------------------------------------------------------- evidence
-def build(D, C, keys, folder, pictures=True, cancel=None, log=None):
+def build(D, C, keys, folder, pictures=True, cancel=None, log=None, shared=None):
     """{signature key: evidence} for the unknown signatures `keys` of classified drawing D / classifier C; pictures go
-    to folder/FOLDER. cancel() is called between pictures."""
+    to folder/FOLDER. cancel() is called between pictures.
+
+    shared: {sig_id: {"examples": n, "overviews": n}} carried from batch to batch of one check (batched mode), so a
+    style's example labels continue (A, B, C in batch 1, D, E … in a later batch) and the totals stay within
+    MAX_EXAMPLES_TOTAL / MAX_OVERVIEWS_TOTAL. Nothing is relabelled or dropped afterwards (merge), so a picture,
+    its metadata and the boxes on plate overviews always carry the same label. None: one batch (single pass)."""
     folder = Path(folder)
+    shared = {} if shared is None else shared
     out = {}
     order = sorted(keys, key=lambda k: (-C.new_signatures.get(k, 0), str(k)))
     plates_cache = {}
@@ -330,13 +345,17 @@ def build(D, C, keys, folder, pictures=True, cancel=None, log=None):
         if pictures and not draw:
             ev["pictures_note"] = (f"pictures are made for the first {MAX_ROWS_WITH_PICTURES} rows (most objects first); "
                                    "this row has facts and handles only")
+        used = shared.setdefault(sid, {"examples": 0, "overviews": 0})
+        chosen = chosen[:max(0, MAX_EXAMPLES_TOTAL - used["examples"])]
+        first = used["examples"]
+        used["examples"] += len(chosen)
         for i, f in enumerate(chosen):
             if cancel is not None:
                 cancel()
             it, pk = f["it"], f["pk"]
             length, area = _measures(D, it, f["kind"])
             b = _box(it)
-            ex = {"letter": LETTERS[i], "handle": f["h"], **_plate(D, pk), "shape": f["kind"], "length_m": length,
+            ex = {"letter": label(first + i), "handle": f["h"], **_plate(D, pk), "shape": f["kind"], "length_m": length,
                   "area_m2": area, "reason": f["reason"], "index_meanings": list(f["meanings"]),
                   "nearby_texts": [], "picture": None, "picture_note": None}
             if b is None:
@@ -355,7 +374,9 @@ def build(D, C, keys, folder, pictures=True, cancel=None, log=None):
                         ex["picture_note"] = f"the picture could not be drawn ({type(exc).__name__}: {str(exc)[:120]})"
             ev["examples"].append(ex)
         if draw:
-            for pk in sorted(plates, key=lambda p: -sum(1 for p2, _ in hits if p2 == p))[:MAX_OVERVIEWS]:
+            room = max(0, min(MAX_OVERVIEWS, MAX_OVERVIEWS_TOTAL - used["overviews"]))
+            for pk in sorted(plates, key=lambda p: -sum(1 for p2, _ in hits if p2 == p))[:room]:
+                used["overviews"] += 1
                 if cancel is not None:
                     cancel()
                 try:
@@ -559,16 +580,10 @@ def merge(evs):
             w["reasons"] = sorted(set(w["reasons"]) | set(v["reasons"]))[:3]
             w["handles"] = (w["handles"] + v["handles"])[:6]
     m["variants"] = sorted(variants.values(), key=lambda v: (-v["objects"], v["plate_kind"], v["shape"]))
-    exs, i = [], 0
-    while len(exs) < MAX_EXAMPLES and any(i < len(e["examples"]) for e in evs):
-        for e in evs:
-            if i < len(e["examples"]) and len(exs) < MAX_EXAMPLES:
-                exs.append(e["examples"][i])
-        i += 1
-    for j, ex in enumerate(exs):
-        ex["letter"] = LETTERS[j]
-    m["examples"] = exs
-    m["overviews"] = [o for e in evs for o in e["overviews"]][:MAX_OVERVIEWS]
+    # every example and overview exactly as drawn, in batch order (= label order): never relabelled or dropped, so
+    # pictures, metadata and overview boxes agree (validation of 4-7 December 2026)
+    m["examples"] = [x for e in evs for x in e["examples"]]
+    m["overviews"] = [o for e in evs for o in e["overviews"]]
     m["index_same_colour"] = list(dict.fromkeys(x for e in evs for x in e["index_same_colour"]))[:12]
     m["index_same_linetype"] = list(dict.fromkeys(x for e in evs for x in e["index_same_linetype"]))[:12]
     m["ambiguity"], m["scope_note"] = _ambiguity(m["variants"])
@@ -595,7 +610,8 @@ def provenance(source_sha256, rules, mapping, params, request=None):
 def write(folder, evidence_by_key, source_sha256, pictures=True, provenance=None):
     """folder/review_evidence.json: {schema, source_sha256, provenance, rows: {sig_id: evidence}}."""
     doc = {"schema": SCHEMA, "source_sha256": source_sha256, "pictures": bool(pictures), "provenance": provenance,
-           "limits": {"examples": MAX_EXAMPLES, "overviews": MAX_OVERVIEWS, "context_objects": MAX_CONTEXT,
+           "limits": {"examples": MAX_EXAMPLES, "overviews": MAX_OVERVIEWS, "examples_total": MAX_EXAMPLES_TOTAL,
+                      "overviews_total": MAX_OVERVIEWS_TOTAL, "context_objects": MAX_CONTEXT,
                       "markers": MAX_MARKERS, "rows_with_pictures": MAX_ROWS_WITH_PICTURES, "context_m": CONTEXT_M,
                       "object_vertices": MAX_OBJECT_VERTICES, "picture_vertices": MAX_PICTURE_VERTICES},
            "rows": {ev["sig_id"]: ev for ev in evidence_by_key.values() if ev}}

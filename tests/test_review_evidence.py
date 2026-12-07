@@ -238,3 +238,47 @@ def test_every_review_picture_has_a_detailed_copy(drawing, tmp_path):
     for rel in pics:
         small, large = d / rel, d / RE.large_name(rel)
         assert large.is_file() and large.stat().st_size > small.stat().st_size
+
+
+# ------------------------------------------------------------------ labels across batches (validation 4-7 Dec 2026)
+def test_example_labels_agree_in_pictures_metadata_and_overviews_across_batches(drawing, tmp_path, monkeypatch):
+    """Strict batches put each plate in its own batch, so one style is found three times. Each batch used to draw its
+    first example as 'A' and the merge relettered the kept examples and dropped others, whose boxes stayed on the
+    overview maps. Labels are now given once and kept: every label drawn is the label in the metadata."""
+    drawn_examples, drawn_boxes = {}, []
+    real_ex, real_ov = RE._example_picture, RE._overview_picture
+
+    def ex(D, P, pk, target, key, win, near, e, folder, sid):
+        drawn_examples[(sid, e["handle"])] = e["letter"]
+        return real_ex(D, P, pk, target, key, win, near, e, folder, sid)
+
+    def ov(D, P, pk, handles, examples, folder, sid):
+        drawn_boxes.extend((sid, e["handle"], e["letter"]) for e in examples)
+        return real_ov(D, P, pk, handles, examples, folder, sid)
+    monkeypatch.setattr(RE, "_example_picture", ex)
+    monkeypatch.setattr(RE, "_overview_picture", ov)
+    params = dataclasses.replace(DEFAULT, batched_mode="batched", batched_combined=False, batch_mb=0.01)
+    res = pipeline.preflight(drawing, tmp_path / "out", params=params, log=lambda s: None)
+    d = Path(res["dir"])
+    assert len(json.loads((d / "PREFLIGHT.json").read_text(encoding="utf-8"))["batches"]) == 3
+    doc = json.loads((d / RE.FILE).read_text(encoding="utf-8"))
+    for sid, ev in doc["rows"].items():
+        meta = {e["handle"]: e["letter"] for e in ev["examples"]}
+        for (s, h), letter in drawn_examples.items():
+            if s == sid:
+                assert meta.get(h) == letter, (h, letter, meta)                   # picture label = metadata label
+        for s, h, letter in drawn_boxes:
+            if s == sid:
+                assert meta.get(h) == letter, (h, letter, meta)                   # overview box = metadata label
+        assert len(set(meta.values())) == len(meta)                              # unique within the row
+        assert sorted(meta.values()) == [RE.label(i) for i in range(len(meta))]  # A, B, C … without gaps
+        assert len(meta) <= RE.MAX_EXAMPLES_TOTAL and len(ev["overviews"]) <= RE.MAX_OVERVIEWS_TOTAL
+    mystery = _by_layer(doc)["MYSTERY"]
+    assert len(mystery["examples"]) == 6 and {e["plate"] for e in mystery["examples"]} == {"1", "2", "3"}
+
+
+def test_a_single_pass_check_keeps_labels_a_b_c(drawing, tmp_path):
+    _, _, doc = _check(drawing, tmp_path / "s", "single")
+    for ev in doc["rows"].values():
+        assert [e["letter"] for e in ev["examples"]] == [RE.label(i) for i in range(len(ev["examples"]))]
+        assert len(ev["examples"]) <= RE.MAX_EXAMPLES and len(ev["overviews"]) <= RE.MAX_OVERVIEWS

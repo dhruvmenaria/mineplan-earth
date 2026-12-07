@@ -301,8 +301,9 @@ def load_review(path):
 
 
 EVIDENCE_FILE = "review_evidence.json"
-EVIDENCE_SCHEMAS = ("mineplan-review-evidence/1", "mineplan-review-evidence/2")   # readable for a check's own review
-REUSABLE_EVIDENCE = "mineplan-review-evidence/2"   # the only schema a job may reuse (it records its provenance)
+EVIDENCE_SCHEMAS = ("mineplan-review-evidence/1", "mineplan-review-evidence/2",
+                    "mineplan-review-evidence/3")   # readable for a check's own review
+REUSABLE_EVIDENCE = "mineplan-review-evidence/3"   # the only schema a job may reuse: provenance, and labels kept as drawn
 RECHECK = "Run the check again to see pictures and evidence made with this job's drawing and configuration."
 
 
