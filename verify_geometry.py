@@ -294,40 +294,49 @@ def _polygon_parts(geom):
     return []
 
 
-def _pair_nearest(xs, ys, distance):
-    """Greedy one-for-one pairing, smallest distance first: ([(i, j, d)], unpaired xs, unpaired ys)."""
-    edges = sorted((distance(x, y), i, j) for i, x in enumerate(xs) for j, y in enumerate(ys))
-    used_x, used_y, pairs = set(), set(), []
-    for d, i, j in edges:
-        if i not in used_x and j not in used_y:
-            used_x.add(i)
-            used_y.add(j)
-            pairs.append((i, j, d))
-    return pairs, len(xs) - len(used_x), len(ys) - len(used_y)
-
-
 def _hole_findings(expected, found, tolerance):
     """Polygon holes compared one for one (metres). The outline distance cannot see a missing or added hole whose
     rim lies within the tolerance of the outer ring, and it never names a hole (validation of 4-7 December 2026).
     -> [finding], empty when every polygon has the same holes within the tolerance."""
+    from ibm_engine.matching import pair_shapes
     pa, pb = _polygon_parts(expected), _polygon_parts(found)
+    if len(pa) != len(pb):
+        return [f"polygon components differ: {len(pa)} expected, {len(pb)} found"]
     if not any(p.interiors for p in pa) and not any(p.interiors for p in pb):
         return []
     pa, pb = (_polygon_parts(g) for g in _project(expected, found))
-    if len(pa) != len(pb):
-        return []                                          # a different number of polygons is reported as such
-    parts, _, _ = _pair_nearest(pa, pb, lambda x, y: x.centroid.distance(y.centroid))
+
+    def rings(p):
+        return [LineString(r.coords) for r in p.interiors]
+
+    def ring_distance(x, y):
+        return x.hausdorff_distance(y)
+
+    def part_distance(x, y):
+        outer = LineString(x.exterior.coords).hausdorff_distance(LineString(y.exterior.coords))
+        if outer > tolerance:
+            return outer
+        hp, lost, extra = pair_shapes(rings(x), rings(y), tolerance, ring_distance)
+        if lost or extra:
+            return float('inf')
+        return max(outer, max((d for _, _, d in hp), default=0.0))
+
+    parts, _, _ = pair_shapes(pa, pb, tolerance, part_distance)
     missing = added = moved = 0
     worst = 0.0
-    for i, j, _ in parts:
-        ha = [LineString(r.coords) for r in pa[i].interiors]
-        hb = [LineString(r.coords) for r in pb[j].interiors]
-        pairs, lost, extra = _pair_nearest(ha, hb, lambda x, y: x.hausdorff_distance(y))
+    changed_parts = 0
+    for i, j, part_d in parts:
+        ha, hb = rings(pa[i]), rings(pb[j])
+        pairs, lost, extra = pair_shapes(ha, hb, tolerance, ring_distance)
         missing += lost
         added += extra
+        part_holes_moved = 0
         for _i, _j, d in pairs:
             worst = max(worst, d)
             moved += d > tolerance
+            part_holes_moved += d > tolerance
+        if part_d > tolerance and not (lost or extra or part_holes_moved):
+            changed_parts += 1
     out = []
     if missing:
         out.append(f"{missing} expected hole(s) missing")
@@ -335,6 +344,8 @@ def _hole_findings(expected, found, tolerance):
         out.append(f"{added} hole(s) added")
     if moved:
         out.append(f"{moved} hole(s) moved or changed by up to {worst:.3f} m")
+    if changed_parts:
+        out.append(f"{changed_parts} polygon component(s) differ beyond tolerance")
     return out
 
 

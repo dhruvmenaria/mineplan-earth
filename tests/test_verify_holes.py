@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 from shapely.affinity import scale, translate
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, MultiPolygon, GeometryCollection
 
 from verify_geometry import Feature, _judge, compare_kml
 
@@ -22,10 +22,43 @@ def _degrees(p):
 
 
 def _f(p):
+    if p.geom_type == 'MultiPolygon':
+        p=GeometryCollection(list(p.geoms))   # the representation produced by the KML MultiGeometry reader
     return Feature(name="pit", folder=("plan", "PIT"), fields={}, geometry=_degrees(p))
 
 
 EXPECTED = Polygon(OUTER, [HOLE])
+
+
+def test_close_holes_can_reassign_partners_within_tolerance():
+    def ring(x):return [(x-.05,40),(x+.05,40),(x+.05,40.1),(x-.05,40.1)]
+    expected=Polygon(OUTER,[ring(40),ring(40.8)])
+    found=Polygon(OUTER,[ring(39.59),ring(40.39)])
+    assert expected.is_valid and found.is_valid
+    status,detail,*_=_judge(_f(expected),_f(found),.5)
+    assert status=='matched',detail
+
+
+def test_close_polygon_parts_can_reassign_partners_within_tolerance():
+    def part(x):
+        return Polygon([(x-.1,40),(x+.1,40),(x+.1,40.2),(x-.1,40.2)],
+                       [[(x-.02,40.08),(x+.02,40.08),(x+.02,40.12),(x-.02,40.12)]])
+    expected=MultiPolygon([part(40),part(40.8)])
+    found=translate(expected,-.41,0)
+    assert expected.is_valid and found.is_valid
+    status,detail,*_=_judge(_f(expected),_f(found),.5)
+    assert status=='matched',detail
+
+
+def test_a_missing_polygon_part_is_changed_even_near_its_neighbour():
+    def part(x):
+        return Polygon([(x-.1,40),(x+.1,40),(x+.1,40.2),(x-.1,40.2)],
+                       [[(x-.02,40.08),(x+.02,40.08),(x+.02,40.12),(x-.02,40.12)]])
+    expected=MultiPolygon([part(40),part(40.3)])
+    found=MultiPolygon([part(40)])
+    assert expected.is_valid and found.is_valid
+    status,detail,*_=_judge(_f(expected),_f(found),.5)
+    assert status=='changed' and 'component' in detail.lower(),detail
 
 
 @pytest.mark.parametrize("found,want", [

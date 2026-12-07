@@ -1,0 +1,35 @@
+"""One-to-one geometry pairing: establish all matches within tolerance before diagnosing differences.
+
+Greedy nearest pairs can block an available pairing. Reuse the golden comparator's augmenting-path matcher and
+its spatial prefilter; do not limit valid candidates to an arbitrary number of nearest centroids. Pair remaining
+objects by centroid only for diagnostics, after a complete within-tolerance pairing has proved impossible.
+"""
+from .golden import _pairs_within
+
+
+def pair_shapes(xs, ys, tolerance, distance):
+    """([(x index, y index, distance)], unpaired xs, unpaired ys). Inputs are never changed."""
+    weights = {}
+
+    def close(x, y):
+        d = distance(x['geom'], y['geom'])
+        if d <= tolerance:
+            weights[x['index'], y['index']] = d
+            return True
+        return False
+
+    left = [{'geom':g, 'index':i} for i, g in enumerate(xs)]
+    right = [{'geom':g, 'index':i} for i, g in enumerate(ys)]
+    matched = _pairs_within(left, right, tolerance, close)
+    pairs = [(i, j, weights[i, j]) for i, j in sorted(matched.items())]
+    remaining_x = [i for i in range(len(xs)) if i not in matched]
+    remaining_y = set(range(len(ys))) - set(matched.values())
+    centres = {j:ys[j].centroid for j in remaining_y}
+    for i in remaining_x:
+        if not remaining_y:
+            break
+        centre = xs[i].centroid
+        j = min(remaining_y, key=lambda j:((centre.x-centres[j].x)**2+(centre.y-centres[j].y)**2, j))
+        pairs.append((i, j, distance(xs[i], ys[j])))
+        remaining_y.remove(j)
+    return pairs, len(xs)-len(pairs), len(ys)-len(pairs)

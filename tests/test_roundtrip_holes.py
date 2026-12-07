@@ -8,6 +8,7 @@ import re
 import sys
 import zipfile
 from pathlib import Path
+from shapely.geometry import Polygon
 
 import ezdxf
 import pytest
@@ -19,6 +20,17 @@ from ibm_engine.params import DEFAULT  # noqa: E402
 from ibm_engine.pipeline import analyse, run  # noqa: E402
 
 PLATE = "PROPOSED_FIRST_YEAR_WORKING_PLAN"
+
+
+def test_holes_use_an_available_pairing_within_the_tolerance():
+    def hole(x):
+        return [(x-.005,-.005),(x+.005,-.005),(x+.005,.005),(x-.005,.005)]
+    outer=[(-5,-5),(5,-5),(5,5),(-5,5)]
+    source=Polygon(outer,[hole(0),hole(.08)])
+    written=Polygon(outer,[hole(-.041),hole(.039)])
+    assert source.is_valid and written.is_valid
+    missing,added,moved,worst=checks.hole_differences(written,source,DEFAULT.roundtrip_hausdorff_m)
+    assert (missing,added,moved)==(0,0,0) and worst<=DEFAULT.roundtrip_hausdorff_m
 
 
 @pytest.fixture(scope="module")

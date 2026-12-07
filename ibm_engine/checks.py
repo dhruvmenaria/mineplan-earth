@@ -105,8 +105,8 @@ def hole_differences(written, source, tol):
 
     The outer-ring Hausdorff distance alone cannot see a hole that is missing, added or moved, and the area check
     sees a missing or added hole only when it is large against the polygon (validation of 4-7 December 2026). Each
-    written hole is paired with the source hole nearest to it (ring Hausdorff, smallest distances first, each hole
-    used once; candidates are pre-selected by centroid distance so a hatch with many islands stays bounded).
+    hole is paired one for one within the tolerance when such a pairing exists. Nearest-centroid pairing is used
+    only to describe the unmatched differences, never to decide whether valid geometry passes.
     -> (missing, added, moved, worst): source holes without a written partner, written holes without a source
     partner, pairs farther apart than tol, and the largest distance of a pair (0.0 when there are none)."""
     a = [LineString(r.coords) for r in written.interiors]
@@ -115,24 +115,9 @@ def hole_differences(written, source, tol):
         return 0, 0, 0, 0.0
     if not a or not b:
         return len(b), len(a), 0, 0.0
-    ca = np.array([[g.centroid.x, g.centroid.y] for g in a])
-    cb = np.array([[g.centroid.x, g.centroid.y] for g in b])
-    k = min(len(b), 4)
-    edges = []
-    for i in range(len(a)):
-        d2 = (cb[:, 0] - ca[i, 0]) ** 2 + (cb[:, 1] - ca[i, 1]) ** 2
-        near = np.argpartition(d2, k - 1)[:k] if len(b) > k else range(len(b))
-        edges += [(hausdorff(a[i], b[j]), i, int(j)) for j in near]
-    edges.sort()
-    used_a, used_b, worst, moved = set(), set(), 0.0, 0
-    for d, i, j in edges:
-        if i in used_a or j in used_b:
-            continue
-        used_a.add(i)
-        used_b.add(j)
-        worst = max(worst, d)
-        moved += d > tol
-    return len(b) - len(used_b), len(a) - len(used_a), moved, worst
+    from .matching import pair_shapes
+    pairs, added, missing = pair_shapes(a, b, tol, hausdorff)
+    return missing, added, sum(d > tol for _, _, d in pairs), max((d for _, _, d in pairs), default=0.0)
 
 
 def _fine_extractor(D, params):
