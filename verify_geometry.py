@@ -277,15 +277,72 @@ def _distance(a, b):
     return float(max(distances))
 
 
-def _shape_distance(a, b):
-    """Return Hausdorff distance and polygon overlap after local metre projection."""
-    if a is None or b is None or a.is_empty or b.is_empty:
-        return None, None
+def _project(a, b):
+    """a and b in the local UTM zone of their common centre (metres)."""
     centre = a.union(b).centroid
     zone = max(1, min(60, int((centre.x + 180) // 6) + 1))
     epsg = (32600 if centre.y >= 0 else 32700) + zone
     projector = Transformer.from_crs(4326, epsg, always_xy=True).transform
-    projected_a, projected_b = transform(projector, a), transform(projector, b)
+    return transform(projector, a), transform(projector, b)
+
+
+def _polygon_parts(geom):
+    if geom.geom_type == "Polygon":
+        return [geom]
+    if hasattr(geom, "geoms"):
+        return [p for g in geom.geoms for p in _polygon_parts(g)]
+    return []
+
+
+def _pair_nearest(xs, ys, distance):
+    """Greedy one-for-one pairing, smallest distance first: ([(i, j, d)], unpaired xs, unpaired ys)."""
+    edges = sorted((distance(x, y), i, j) for i, x in enumerate(xs) for j, y in enumerate(ys))
+    used_x, used_y, pairs = set(), set(), []
+    for d, i, j in edges:
+        if i not in used_x and j not in used_y:
+            used_x.add(i)
+            used_y.add(j)
+            pairs.append((i, j, d))
+    return pairs, len(xs) - len(used_x), len(ys) - len(used_y)
+
+
+def _hole_findings(expected, found, tolerance):
+    """Polygon holes compared one for one (metres). The outline distance cannot see a missing or added hole whose
+    rim lies within the tolerance of the outer ring, and it never names a hole (validation of 4-7 December 2026).
+    -> [finding], empty when every polygon has the same holes within the tolerance."""
+    pa, pb = _polygon_parts(expected), _polygon_parts(found)
+    if not any(p.interiors for p in pa) and not any(p.interiors for p in pb):
+        return []
+    pa, pb = (_polygon_parts(g) for g in _project(expected, found))
+    if len(pa) != len(pb):
+        return []                                          # a different number of polygons is reported as such
+    parts, _, _ = _pair_nearest(pa, pb, lambda x, y: x.centroid.distance(y.centroid))
+    missing = added = moved = 0
+    worst = 0.0
+    for i, j, _ in parts:
+        ha = [LineString(r.coords) for r in pa[i].interiors]
+        hb = [LineString(r.coords) for r in pb[j].interiors]
+        pairs, lost, extra = _pair_nearest(ha, hb, lambda x, y: x.hausdorff_distance(y))
+        missing += lost
+        added += extra
+        for _i, _j, d in pairs:
+            worst = max(worst, d)
+            moved += d > tolerance
+    out = []
+    if missing:
+        out.append(f"{missing} expected hole(s) missing")
+    if added:
+        out.append(f"{added} hole(s) added")
+    if moved:
+        out.append(f"{moved} hole(s) moved or changed by up to {worst:.3f} m")
+    return out
+
+
+def _shape_distance(a, b):
+    """Return Hausdorff distance and polygon overlap after local metre projection."""
+    if a is None or b is None or a.is_empty or b.is_empty:
+        return None, None
+    projected_a, projected_b = _project(a, b)
     distance = float(projected_a.hausdorff_distance(projected_b))
     overlap = None
     if projected_a.geom_type in {"Polygon", "MultiPolygon"} and \
@@ -317,8 +374,14 @@ def _judge(a, b, tolerance):
                 detail += f" Shape/Hausdorff difference is {hausdorff:.3f} m."
                 if overlap is not None:
                     detail += f" Polygon overlap is {overlap:.2f}%."
+            holes = _hole_findings(a.geometry, b.geometry, tolerance) if hausdorff is not None else []
+            if holes:
+                detail += " Holes: " + "; ".join(holes) + "."
             return "changed", detail, hausdorff if hausdorff is not None else distance, "geometry"
         distance = hausdorff
+    holes = _hole_findings(a.geometry, b.geometry, tolerance)
+    if holes:                                              # the outline agrees, the holes do not
+        return "changed", "Holes differ: " + "; ".join(holes) + ".", distance, "geometry"
     if a.name != b.name or a.folder != b.folder:
         # The folder path is the plate and category; the name is the label (or the CAD object).
         aspect = "categories" if a.folder != b.folder else "labels"
