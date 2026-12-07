@@ -35,7 +35,7 @@ def pair_shapes(xs, ys, tolerance, distance):
     return pairs, len(xs)-len(pairs), len(ys)-len(pairs)
 
 
-def max_pairing(adj):
+def max_pairing(adj, check=None):
     """Largest one-for-one pairing from candidate lists alone: adj[i] lists the right-hand indices that left item i
     may pair with. -> {left index: right index}.
 
@@ -44,14 +44,27 @@ def max_pairing(adj):
     otherwise a breadth-first augmenting path (as golden._pairs_within) re-pairs earlier items, so an early choice
     can never block a complete pairing that exists, and one right-hand item is never used twice."""
     match_l, match_r = {}, {}
+    visits = 0
     for start, cands in enumerate(adj):
-        free = next((j for j in cands if j not in match_r), None)
+        if check and start % 256 == 0:
+            check()
+        free = None
+        for j in cands:
+            visits += 1
+            if check and visits % 256 == 0:
+                check()
+            if j not in match_r:
+                free = j
+                break
         if free is not None:
             match_l[start], match_r[free] = free, start
             continue
         prev, seen, queue, end = {}, set(), [start], None
         for u in queue:
             for j in adj[u]:
+                visits += 1
+                if check and visits % 256 == 0:
+                    check()
                 if j in seen:
                     continue
                 seen.add(j)

@@ -201,17 +201,33 @@ def roundtrip(D, C, kmz_path, pk, params):
     # candidate lists of the written polygons]. Small integers only, never geometry.
     accounted = {}
     visited = set()
+    area_e = (params.curve_sagitta_m + 2 * 111320.0 * 10 ** -params.output_decimals) * u
 
     def part_bounds(h, pool):
         return keys.get(("b", h), lambda: shapely.bounds(np.array(pool, dtype=object)).reshape(-1, 4))
 
     def candidates(h, kp, pool):
-        """Indices of the source parts within the tolerance of written polygon kp (outline Hausdorff). A Hausdorff
+        """Indices of compatible source parts, including their holes and area. A Hausdorff
         distance within tol implies every bounding-box side within tol, so the boxes select the parts to measure."""
         b = part_bounds(h, pool)
         k = np.asarray(kp.bounds)
         near = np.nonzero(np.all(np.abs(b - k) <= tol, axis=1))[0]
-        return tuple(int(j) for j in near if hausdorff(kp, pool[j]) <= tol)
+        result = []
+        for i, j in enumerate(near):
+            if i % CANCEL_EVERY == 0:
+                check()
+            q = pool[j]
+            if hausdorff(kp, q) > tol:
+                continue
+            if kp.interiors or q.interiors:
+                missing, added, moved, _ = hole_differences(kp, q, tol)
+                if missing or added or moved:
+                    continue
+            if (q.area > 0 and abs(kp.area - q.area) / q.area * 100 > params.roundtrip_area_pct
+                    and abs(kp.area - q.area) > q.length * area_e):
+                continue
+            result.append(int(j))
+        return tuple(result)
     for name, tag, rings, _, desc, st in geoms:
         if st.startswith(("#label", "#tree", "#pillar", "#dpoly", "#hline")):
             continue
@@ -264,11 +280,13 @@ def roundtrip(D, C, kmz_path, pk, params):
                 return cand0, np.array([q.centroid for q in cand0], dtype=object), [q.area for q in cand0]
             ck = keys.get(("p", it["h"]), poly_keys)
             cand = ck[0]
+            compatible = ()
+            pool = ref_parts or cand
             if cand and not point_represented(it):
                 # a polygon written from lines (an open lease ring closed within its gap) still pairs one for one
-                pool = ref_parts or cand
                 acc = accounted.setdefault(it["h"], [len(pool), bool(ref_parts), []])
-                acc[2].append(candidates(it["h"], kp, pool))
+                compatible = candidates(it["h"], kp, pool)
+                acc[2].append(compatible)
             if not cand:
                 d = 1e12
             else:
@@ -277,7 +295,9 @@ def roundtrip(D, C, kmz_path, pk, params):
                 ka = kp.area
                 kv = [dc[i] + abs(ck[2][i] - ka) ** 0.5 for i in range(len(cand))]
                 ranked = [cand[i] for i in sorted(range(len(cand)), key=kv.__getitem__)]
-                best = min(ranked[:2], key=lambda q: hausdorff(kp, q))
+                # An outer-ring tie must not select the wrong holes. Complete
+                # compatible candidates are also the edges used by part accounting.
+                best = pool[compatible[0]] if compatible else min(ranked[:2], key=lambda q: hausdorff(kp, q))
                 d = hausdorff(kp, best)
                 if kp.interiors or best.interiors:         # holes: one for one, missing / added / moved
                     missing, added, moved, hw = hole_differences(kp, best, tol)
@@ -294,7 +314,7 @@ def roundtrip(D, C, kmz_path, pk, params):
                     # documented bound: a boundary displaced by at most e (curve flattening sagitta + two output
                     # coordinate steps) changes the area by at most perimeter × e — the relative limit alone would
                     # fail every small curved symbol or millimetre-sized ring on coordinate rounding.
-                    e = (params.curve_sagitta_m + 2 * 111320.0 * 10 ** -params.output_decimals) * u
+                    e = area_e
                     ok_abs = abs(kp.area - best.area) <= best.length * e
                     if ad > params.roundtrip_area_pct and not ok_abs:
                         area_worst = max(area_worst, ad)
@@ -334,7 +354,7 @@ def component_accounting(D, items, accounted, visited, parts_of, check):
     checked = missing_total = repeated_total = excluded_total = 0
     for h, (n_src, real, written) in accounted.items():
         checked += 1
-        pairs = max_pairing(written)
+        pairs = max_pairing(written, check=check)
         used = set(pairs.values())
         unpaired = [j for j in range(n_src) if j not in used]
         stray = sum(1 for i, c in enumerate(written) if not c)                 # reported by their Hausdorff distance
