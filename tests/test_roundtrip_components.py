@@ -339,6 +339,19 @@ def test_a_real_part_written_twice_fails(export, tmp_path):
     assert fails == ["1 written polygon(s) repeat a source part already written once"]
 
 
+def test_a_real_part_added_to_the_kmz_fails(export, tmp_path):
+    """A polygon with the hatch's handle that matches none of its parts: a copy of the square about 11 m east."""
+    D, C, kmz_path, handle, _ = export
+    text, parts = _parts(kmz_path, handle)
+    a, b = parts["square"]
+
+    def east(m):
+        return " ".join(",".join([f"{float(v.split(',')[0]) + 0.0001:.8f}"] + v.split(",")[1:]) for v in m.group(1).split())
+    added = re.sub(r"<coordinates>(.*?)</coordinates>", lambda m: f"<coordinates>{east(m)}</coordinates>", text[a:b], flags=re.S)
+    _, fails = _rt(D, C, _rewritten(kmz_path, text[:b] + added + text[b:], tmp_path, "x.kmz"), handle)
+    assert len(fails) == 1 and re.fullmatch(r"Hausdorff 1\d\.\d{3} m", fails[0]), fails
+
+
 def test_real_parts_moved_elsewhere_in_the_kmz_pass(export, tmp_path):
     D, C, kmz_path, handle, _ = export
     text, parts = _parts(kmz_path, handle)

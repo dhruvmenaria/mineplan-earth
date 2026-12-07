@@ -86,7 +86,7 @@ These are one-off timings on a shared Linux container, not a controlled benchmar
 
 ## Tests
 
-`tests/test_roundtrip_components.py` has 27 tests. The hand-made group writes a tiny KMZ
+`tests/test_roundtrip_components.py` has 28 tests. The hand-made group writes a tiny KMZ
 against hand-made source records:
 
 - missing part with its hole;
@@ -110,11 +110,21 @@ against hand-made source records:
 The second group exports a real synthetic drawing with a three-part hatch (a square, a
 rectangle with a hole, and an island in that hole), then alters the saved KMZ. The
 intact export passes. Removing any one part fails, naming that part's area. Writing a
-part twice fails. Moving a part elsewhere in the KMZ passes. Removing every region while
-the pattern lines stay fails.
+part twice fails. Adding a polygon with the hatch's handle that matches none of its parts
+fails. Moving a part elsewhere in the KMZ passes. Removing every region while the pattern
+lines stay fails.
 
-Run against `566f75b`, every corruption test fails because the corrupted KMZ produced no
-finding. The pass-case tests fail there only because the new result fields do not exist.
+Run against `566f75b`, 21 of the 28 fail. Each corruption test fails there because the
+corrupted KMZ produced no finding: missing parts, repeated parts, a hatch with only its
+pattern left, and a part removed or written twice in the real export. The pass-case tests
+fail there only because the new result fields do not exist. Seven pass on both:
+
+- an added part (hand-made and real export), which the old distance check already
+  rejected;
+- a moved part, which the old distance check already reported;
+- parts written in another order (hand-made and real export), which passed before too;
+- pairing within tolerance;
+- features that are not drawn.
 `tools/probe_roundtrip_components.py` now exits 0: the intact control passes and the
 missing part is rejected (`1 of 2 source polygon part(s) not written (largest 399.000 m²)`).
 
