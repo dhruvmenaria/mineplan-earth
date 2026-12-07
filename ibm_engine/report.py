@@ -633,6 +633,10 @@ def build_report(D, C, B, R, out_md):
              "PASS" if all(x["ok"] for x in rt.values()) else "FAIL",
              f'{sum(x["placemarks"] for x in rt.values())} placemarks; worst {max((x["worst_m"] for x in rt.values()), default=0) * 1000:.1f} mm, '
              f'worst area {max((x["worst_area_pct"] for x in rt.values()), default=0):.4f} %'
+             + (f'; polygon parts of {sum(x.get("components_checked", 0) for x in rt.values())} entities paired one for one'
+                if any("components_checked" in x for x in rt.values()) else "")
+             + (f' ({sum(x.get("components_excluded", 0) for x in rt.values())} piece(s) under 0.01 m² not written, as disclosed)'
+                if any(x.get("components_excluded") for x in rt.values()) else "")
              + ("; fails: " + "; ".join(f"{h} {w}" for x in rt.values() for h, _, w in x["fails"][:3]) if not all(x["ok"] for x in rt.values()) else "")),
             ("Projection — independent Krüger series vs pyproj", "PASS" if c8["projection"]["ok"] else "FAIL",
              f'{c8["projection"]["n"]} points, worst {c8["projection"]["worst_m"] * 1000:.3f} mm'),

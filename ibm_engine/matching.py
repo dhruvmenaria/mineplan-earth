@@ -33,3 +33,39 @@ def pair_shapes(xs, ys, tolerance, distance):
         pairs.append((i, j, distance(xs[i], ys[j])))
         remaining_y.remove(j)
     return pairs, len(xs)-len(pairs), len(ys)-len(pairs)
+
+
+def max_pairing(adj):
+    """Largest one-for-one pairing from candidate lists alone: adj[i] lists the right-hand indices that left item i
+    may pair with. -> {left index: right index}.
+
+    The round trip keeps these small integer lists instead of the geometry, so a handle whose parts are written far
+    apart in the KMZ is still paired as a whole without holding its polygons. A free candidate is taken directly;
+    otherwise a breadth-first augmenting path (as golden._pairs_within) re-pairs earlier items, so an early choice
+    can never block a complete pairing that exists, and one right-hand item is never used twice."""
+    match_l, match_r = {}, {}
+    for start, cands in enumerate(adj):
+        free = next((j for j in cands if j not in match_r), None)
+        if free is not None:
+            match_l[start], match_r[free] = free, start
+            continue
+        prev, seen, queue, end = {}, set(), [start], None
+        for u in queue:
+            for j in adj[u]:
+                if j in seen:
+                    continue
+                seen.add(j)
+                prev[j] = u
+                if j not in match_r:
+                    end = j
+                    break
+                queue.append(match_r[j])
+            if end is not None:
+                break
+        j = end
+        while j is not None:
+            u = prev[j]
+            nxt = match_l.get(u)
+            match_l[u], match_r[j] = j, u
+            j = None if u == start else nxt
+    return match_l

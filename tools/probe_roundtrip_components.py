@@ -2,7 +2,8 @@
 
 Run with the project environment. Optional --out DIR retains the tiny synthetic
 KMZ and JSON result; without it, artefacts live only in a temporary directory.
-This diagnostic is deliberately separate from the currently passing pytest suite.
+Exits 0 since the round trip accounts for every source part (7 December 2026); the same
+cases, and more, are in tests/test_roundtrip_components.py.
 """
 from __future__ import annotations
 
