@@ -4,6 +4,7 @@ time, and the shown result never replaced by a failed or cancelled run."""
 from __future__ import annotations
 
 import sys
+import json
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,21 @@ sys.path.insert(0, str(Path(__file__).parent))
 import ibm_synth as SYN  # noqa: E402
 import ibm_review as IR  # noqa: E402
 from ibm_engine import pipeline  # noqa: E402
-from mineplan_job import BusyError, Session, default_out_root  # noqa: E402
+from mineplan_job import BusyError, Session, default_out_root, find_check, key_of_record, CHECK_RESULT  # noqa: E402
+
+
+@pytest.mark.parametrize('schema',[None,'mineplan-review-evidence/1','mineplan-review-evidence/2','mineplan-review-evidence/3'])
+def test_old_evidence_is_not_reused_as_a_current_cached_check(tmp_path,schema):
+    folder=tmp_path/'preflight'/'20261207-check'
+    folder.mkdir(parents=True)
+    request={'source':'drawing.dxf','params':{},'rules':{'rules_sha256':'fixed-rules'}}
+    (folder/'PREFLIGHT.json').write_text(json.dumps({'status':'completed','request':request}))
+    result={'dir':str(folder),'issues':[]}
+    (folder/CHECK_RESULT).write_text(json.dumps(result))
+    if schema:
+        (folder/IR.EVIDENCE_FILE).write_text(json.dumps({'schema':schema,'rows':{},
+            'provenance':{'evidence_schema':schema}}))
+    assert find_check(tmp_path,key_of_record(request))==(result if schema==IR.REUSABLE_EVIDENCE else None)
 
 
 @pytest.fixture(autouse=True)

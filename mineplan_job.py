@@ -92,6 +92,12 @@ def find_check(out_root, key):
         meta = ibm_review._read_json(d / "PREFLIGHT.json", {}) or {}
         if meta.get("status") != "completed" or not meta.get("request") or key_of_record(meta["request"]) != key:
             continue
+        # A request can be unchanged across a renderer upgrade. Old batched evidence had mismatched labels;
+        # reuse only current evidence, so selecting that drawing causes a fresh check after the upgrade.
+        evidence = ibm_review._evidence_doc(d)
+        if not evidence or evidence.get('schema') != ibm_review.REUSABLE_EVIDENCE or \
+                (evidence.get('provenance') or {}).get('evidence_schema') != ibm_review.REUSABLE_EVIDENCE:
+            continue
         res = ibm_review._read_json(d / CHECK_RESULT, None)
         if res:
             return res

@@ -120,6 +120,31 @@ def test_a_small_dxf_is_checked_automatically_and_the_check_is_reused(shell, dra
     assert not shell.session.check_valid and shell.primary_btn.cget("text") == "Check drawing"
 
 
+def test_an_old_cached_review_is_regenerated_after_the_schema_upgrade(shell,drawing,tmp_path):
+    from ibm_engine import pipeline
+    import mineplan_job
+    s=shell.session
+    s.set_source(drawing)
+    s.update_settings(out_root=str(tmp_path/'out'),overlays=False)
+    req=s.request()
+    rules,mapping,params,record=IR.prepare_run(req)
+    old=pipeline.preflight(req.source,req.out_root,rules=rules,mapping=mapping,params=params,
+                           request=record,log=lambda _:None)
+    folder=Path(old['dir'])
+    IR._atomic_json(folder/mineplan_job.CHECK_RESULT,{k:old.get(k) for k in ('dir','issues','path','plates','mode')})
+    evidence=json.loads((folder/IR.EVIDENCE_FILE).read_text(encoding='utf-8'))
+    evidence['schema']='mineplan-review-evidence/2'
+    evidence['provenance']['evidence_schema']=evidence['schema']
+    IR._atomic_json(folder/IR.EVIDENCE_FILE,evidence)
+    shell.load_cached_check()
+    assert s.check is None
+    shell.run_check()
+    _pump(shell.app)
+    assert s.check_valid and s.check['dir']!=str(folder)
+    fresh=json.loads((Path(s.check['dir'])/IR.EVIDENCE_FILE).read_text(encoding='utf-8'))
+    assert fresh['schema']==IR.REUSABLE_EVIDENCE
+
+
 def test_export_review_save_rebuild_through_the_steps(shell, drawing, tmp_path):
     _start(shell, drawing, tmp_path)
     shell.run_export("export")
