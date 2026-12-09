@@ -87,6 +87,14 @@ def _drawing(path):
     contour([(2010, 1100), (2090, 1110)])                                   # CONTOUR copy of the layer-0 line
     contour([(990, 1020), (1070, 1025), (1130, 1030)])                      # exact duplicate, last in the file
     doc.saveas(path)
+    # The split budget below counts bytes, and ezdxf writes the platform's line endings: CRLF on Windows, LF elsewhere.
+    # One byte more per line on Windows gives four bulk parts there and three on Linux, where the guard on the part
+    # count failed (identified 7 December 2026). The drawing is written with CRLF everywhere, as on Windows, so the test splits
+    # the same way on every platform. Readers take either ending.
+    data = path.read_bytes()
+    crlf = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    if crlf != data:
+        path.write_bytes(crlf)
     return path
 
 
