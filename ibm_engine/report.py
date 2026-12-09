@@ -234,6 +234,20 @@ def check_issues(D, C, R, B=None):
     critical = ("3", "6", "10", "14", "19")
     for pk, k in list(R.get("kmz", {}).items()) + ([("COMBINED", R["combined"])] if R.get("combined") else []):
         si = k.get("source_invalid", [])
+        hm = k.get("holes_merged", [])
+        if hm:
+            # the read-back check fails these handles too; a handle already disclosed as rewritten on the output grid
+            # is shown for review, as its read-back finding is, and every other one stays red
+            rewritten = {d["handle"] for d in D.decisions if d["case"] == 26 and d.get("handle")}
+            for flag, rows in (("🔴", [x for x in hm if not set(x[0]) & rewritten]), ("🟡", [x for x in hm if set(x[0]) & rewritten])):
+                if rows:
+                    out.append({"flag": flag, "kind": "output",
+                                "what": "Hole smaller than the writer's vertex-merge tolerance not written (no ring left to write)",
+                                "where": f"plate {plate_no(D, pk)}" if pk in D.plates else "combined KMZ",
+                                "detail": "; ".join(f'{", ".join(h) or n}: {c} hole(s), largest {a:.3g} m²' for h, n, c, a in rows[:6])
+                                          + (f" … +{len(rows) - 6}" if len(rows) > 6 else "")
+                                          + f" — every position of the hole lies within {D.params.vertex_dedup_m * 1000:g} mm",
+                                "fix": "Under investigation (Mitra 13CA7): DWG mein hatch boundary check karein; QP review."})
         if si:
             out.append({"flag": "🔴", "kind": "source", "what": "Closed outline is invalid in the drawing itself (self-intersection) — written as drawn, not repaired",
                         "where": f"plate {plate_no(D, pk)}" if pk in D.plates else "combined KMZ",

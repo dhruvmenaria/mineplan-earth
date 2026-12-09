@@ -326,7 +326,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
             # the tree holds the plate's whole geometry: keep only its placemark index once the KMZ is written and checked
             R["kmz"][pk] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "placemarks": placemark_index(tree),
                             "pillars": [pm["name"] for _, pm in walk(tree) if pm.get("kind") == "pillar"],
-                            "source_invalid": list(W.source_invalid)}
+                            "source_invalid": list(W.source_invalid), "holes_merged": list(W.holes_merged)}
         except Exception as exc:                      # isolate one plate; reported 🔴 (tool), never silent
             if d.exists():
                 shutil.rmtree(d)
@@ -368,7 +368,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
             overlay_png(D, C.items[last], last, geoms, d / f"{mine}_PROPOSED_ALL_YEAR_COMBINED_overlay.png",
                         f'PROPOSED ALL YEAR COMBINED (grey = DXF of plate {D.plates[last]["plate_no"]})')
         R["combined"] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "info": cinfo,
-                         "source_invalid": list(W.source_invalid)}
+                         "source_invalid": list(W.source_invalid), "holes_merged": list(W.holes_merged)}
     log("Step 13 — shapefiles")
     step["name"] = "writing the shapefiles"
     shp_dir = out / "SHAPEFILES"

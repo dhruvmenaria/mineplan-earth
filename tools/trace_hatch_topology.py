@@ -158,6 +158,12 @@ def ring_record(i, pts, err, f):
     rec["repair_buffer0"] = shape_record(repaired, f)
     gridded = set_precision(repaired, GRID)
     rec["repair_grid"] = shape_record(gridded, f)
+    # the 0.5 mm grid can cut a path's region where it is narrower than the grid (a neck, or a place where the path
+    # touches itself): the pieces it leaves are listed, smallest first
+    split = len(polygons_of(gridded)) - len(polygons_of(repaired))
+    rec["grid_split_pieces"] = max(split, 0)
+    if split > 0:
+        rec["grid_piece_areas_m2"] = sorted(f.m2(q.area) for q in polygons_of(gridded))[:20]
     rec["repair_area_change_m2"] = f.m2(gridded.area - abs(signed))
     # hatch_polygon keeps a repaired path only when its area is strictly above MIN_AREA (drawing units²): the exact
     # value is kept, so a path sitting on the threshold can be seen
@@ -207,9 +213,34 @@ def nesting(rings, f):
     return steps, (safe_union(res) if res else None)
 
 
-def parts_record(g, f):
-    return [{"area_m2": f.m2(p.area), "valid": bool(p.is_valid), "outline_vertices": len(p.exterior.coords),
-             "holes": [hole_record(r, f) for r in p.interiors]} for p in polygons_of(g)]
+def path_regions(rings):
+    """[(path index, its repaired region on the grid)] as hatch_polygon makes them, for attributing holes."""
+    out = []
+    for i, p, _ in rings:
+        if p is not None and len(p) >= 4:
+            g = set_precision(Polygon(p).buffer(0), GRID)
+            if g.area > MIN_AREA:
+                out.append((i, g))
+    return out
+
+
+def parts_record(g, f, regions=None):
+    """Parts and holes. With regions, each hole names the path(s) whose region holds it: a hole is a path cut out of a
+    part, so a hole attributed to an invalid path, or one of several small holes from one path, points at the repair."""
+    out = []
+    for p in polygons_of(g):
+        holes = []
+        for r in p.interiors:
+            h = hole_record(r, f)
+            if regions is not None:
+                pt = Polygon(r).representative_point()
+                inside = sorted((q.area, i) for i, q in regions if q.buffer(GRID).contains(pt))
+                h["inside_paths"] = sorted(i for _, i in inside)
+                h["from_path"] = inside[0][1] if inside else None      # the innermost path holding it was cut out
+            holes.append(h)
+        out.append({"area_m2": f.m2(p.area), "valid": bool(p.is_valid), "outline_vertices": len(p.exterior.coords),
+                    "holes": holes})
+    return out
 
 
 def compare(coarse, fine, tol, f):
@@ -258,7 +289,7 @@ def trace_entity(e, unit_to_m=1.0, params=DEFAULT):
                      "rings": [ring_record(i, pts, err, f) for i, pts, err in rings],
                      "touching_paths": relations(rings, f, 0.001 * u),
                      "nesting": steps, "matches_hatch_polygon": bool(same),
-                     "parts": parts_record(real, f),
+                     "parts": parts_record(real, f, path_regions(rings)),
                      "parts_under_0_01_m2": sum(1 for q in polygons_of(real) if q.area * unit_to_m ** 2 < 0.01)}
     rec["coarse_vs_fine"] = compare(results["coarse"], results["fine"], params.roundtrip_hausdorff_m * u, f)
     return rec, f
@@ -272,8 +303,15 @@ def written_stage(D, C, pk, it, f, params):
     W = KMLWriter(D, params)
     B = Builder(D, C, params)
     hp = it.get("hpoly")
+    from ibm_engine.kml import _dedup_consecutive
+    merge = params.vertex_dedup_m * D.unit_to_m_inv
     out = {"plate": pk, "feature": it.get("feat"), "degenerate_parts": it.get("degenerate_parts", 0),
-           "classified_parts": parts_record(hp, f) if hp is not None else [], "placemarks": []}
+           "classified_parts": parts_record(hp, f) if hp is not None else [], "placemarks": [],
+           "vertex_merge_m": params.vertex_dedup_m}
+    for part, prec in zip(polygons_of(hp), out["classified_parts"]):        # parts_record lists polygons_of in order
+        for rec, r in zip(prec["holes"], part.interiors):
+            rec["positions_after_vertex_merge"] = len(_dedup_consecutive(list(r.coords), merge))
+            rec["left_out_by_writer"] = rec["positions_after_vertex_merge"] < 4
     fine = hatch_polygon(it["fine"]["geoms"][0][1]["rings"]) if it.get("fine") else None
     if fine is None and it.get("e") is not None:
         g = entity_geoms(it["e"], fine_params(params), D.unit_to_m_inv)
@@ -282,7 +320,7 @@ def written_stage(D, C, pk, it, f, params):
     for pm in B.item_pms(pk, it, "trace"):
         if pm["geom"][0] != "Polygon":
             continue
-        before, invalid_before = W.stats["precision_rewritten"], len(W.source_invalid)
+        before, invalid_before, merged_before = W.stats["precision_rewritten"], len(W.source_invalid), len(W.holes_merged)
         xml, _area = W.geom_xml(pm)
         rows = []
         for poly in re.findall(r"<Polygon>.*?</Polygon>", xml, flags=re.S):
@@ -298,6 +336,7 @@ def written_stage(D, C, pk, it, f, params):
             rows.append(row)
         out["placemarks"].append({"rewritten_on_output_grid": W.stats["precision_rewritten"] > before,
                                   "invalid_in_drawing": len(W.source_invalid) > invalid_before,
+                                  "holes_left_out_by_vertex_merge": sum(x[2] for x in W.holes_merged[merged_before:]),
                                   "written_parts": rows})
     return out
 
