@@ -153,15 +153,8 @@ def test_a_check_reviewing_its_own_evidence_still_works(drawing, tmp_path):
 # ------------------------------------------------------------------ in the windows
 @pytest.fixture(scope="module")
 def app():
-    tk = pytest.importorskip("tkinter")
-    import app as appmod
-    try:
-        a = appmod.App()
-    except tk.TclError as exc:
-        if "display" in str(exc).lower():
-            pytest.skip(f"no display for Tk: {exc}")
-        raise
-    a.withdraw()
+    from tk_start import start_app
+    a = start_app(pytest, "test_evidence_provenance")
     yield a
     try:
         a.destroy()

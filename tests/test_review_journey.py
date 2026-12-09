@@ -24,15 +24,8 @@ import ibm_review as IR  # noqa: E402
 
 @pytest.fixture(scope="module")
 def app():
-    tk = pytest.importorskip("tkinter")
-    import app as appmod
-    try:
-        a = appmod.App()
-    except tk.TclError as exc:
-        if "display" in str(exc).lower():
-            pytest.skip(f"no display for Tk: {exc}")
-        raise
-    a.withdraw()
+    from tk_start import start_app
+    a = start_app(pytest, "test_review_journey")
     yield a
     try:
         a.destroy()

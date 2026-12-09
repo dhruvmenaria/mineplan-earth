@@ -94,15 +94,8 @@ def test_combined_grouping_and_overlays(plan, tmp_path):
 def _app_instance():
     """One App for the module: Tk can fail to start a second interpreter in the same process ("invalid command name
     tcl_findLibrary"), which must not turn into a skipped app check. Only a missing display skips."""
-    tk = pytest.importorskip("tkinter")
-    import app as appmod
-    try:
-        a = appmod.App()
-    except tk.TclError as exc:
-        if "display" in str(exc).lower():                          # no display (headless CI)
-            pytest.skip(f"no display for Tk: {exc}")
-        raise
-    a.withdraw()
+    from tk_start import start_app
+    a = start_app(pytest, "test_entry_points")
     yield a
     try:
         a.destroy()

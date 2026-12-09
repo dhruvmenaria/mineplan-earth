@@ -85,15 +85,8 @@ def test_a_job_review_uses_the_evidence_of_the_same_drawings_check(drawing, tmp_
 # ------------------------------------------------------------------ the panel and the guided steps (Tk)
 @pytest.fixture(scope="module")
 def app():
-    tk = pytest.importorskip("tkinter")
-    import app as appmod
-    try:
-        a = appmod.App()
-    except tk.TclError as exc:
-        if "display" in str(exc).lower():
-            pytest.skip(f"no display for Tk: {exc}")
-        raise
-    a.withdraw()
+    from tk_start import start_app
+    a = start_app(pytest, "test_review_before_export")
     yield a
     try:
         a.destroy()
