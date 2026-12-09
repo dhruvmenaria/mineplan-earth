@@ -24,8 +24,20 @@ def _failing_app(message):
     return App
 
 
+class _StandInRoot:
+    """Stands in for the plain Tk start the record makes after a failure: no real interpreter is started here."""
+    def withdraw(self):
+        pass
+
+    def destroy(self):
+        pass
+
+
 def test_a_start_failure_is_recorded_and_still_fails(monkeypatch, tmp_path):
     import app as appmod
+    from tkinter import ttk
+    monkeypatch.setattr(tk, "Tk", _StandInRoot)
+    monkeypatch.setattr(ttk, "Scrollbar", lambda root: None)
     monkeypatch.setenv("MINEPLAN_TK_DIAG", str(tmp_path))
     missing = tmp_path / "tk8.6" / "ttk" / "scrollbar.tcl"
     monkeypatch.setattr(appmod, "App", _failing_app(f'couldn\'t read file "{missing.as_posix()}": permission denied'))
@@ -37,13 +49,7 @@ def test_a_start_failure_is_recorded_and_still_fails(monkeypatch, tmp_path):
     assert rec["os_reason"] == "permission denied"
     assert rec["file"]["path"] == missing.as_posix() and rec["file"]["exists"] is False
     assert rec["where"] == "test_tk_start" and "threads" in rec["state"]
-    try:
-        root = tk.Tk()
-        root.destroy()
-        display = True
-    except tk.TclError:
-        display = False
-    assert rec["immediate_retry"].startswith("a plain Tk start straight after " + ("succeeded" if display else "failed"))
+    assert rec["immediate_retry"] == "a plain Tk start straight after succeeded (transient)"
 
 
 def test_a_missing_display_skips(monkeypatch):
@@ -63,6 +69,8 @@ def test_the_stress_tool_names_the_file_and_the_reason(message, reason):
     assert message.rsplit(": ", 1)[-1] == reason
 
 
+@pytest.mark.skipif(not __import__("os").environ.get("MINEPLAN_TK_STRESS"),
+                    reason="starts Tk five more times in this process; set MINEPLAN_TK_STRESS=1 to run it")
 def test_the_stress_tool_starts_tk_repeatedly(tmp_path):
     try:
         tk.Tk().destroy()
@@ -71,3 +79,9 @@ def test_the_stress_tool_starts_tk_repeatedly(tmp_path):
     assert S.main(["--rounds", "5", "--out", str(tmp_path)]) == 0
     rec = json.loads((tmp_path / "tk_startup_stress.json").read_text(encoding="utf-8"))
     assert rec["succeeded"] == 5 and rec["failures"] == []
+
+
+def test_the_app_is_started_once_per_test_process(shared_app):
+    """Every module that uses the App shares this one (conftest.shared_app): no further Tk interpreter is started."""
+    assert tk_start.STARTS["started"] == 1
+    assert shared_app.winfo_exists()

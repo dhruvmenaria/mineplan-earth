@@ -17,14 +17,11 @@ import ibm_review as IR  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def app():
-    from tk_start import start_app
-    a = start_app(pytest, "test_guided_ui")
-    yield a
-    try:
-        a.destroy()
-    except Exception:
-        pass
+def app(shared_app):
+    from tk_start import reset_app
+    reset_app(shared_app)
+    yield shared_app
+    reset_app(shared_app)
 
 
 @pytest.fixture

@@ -6,7 +6,11 @@ start a second interpreter in the same process. When a start fails for any reaso
 what tools/tk_startup_stress.py records: the exact Tcl error and the operating system's reason, whether Python can read
 the named file at that moment, the process's handles, GDI/USER objects and memory, live threads, how many Tk
 interpreters this process has started, and whether a second start straight away works. The test still fails: a start
-failure is never retried away or skipped."""
+failure is never retried away or skipped.
+
+The suite starts the App once per test process (conftest.shared_app) and resets it between modules, instead of starting
+a new Tk interpreter in every module: both failures seen on Windows were Tk start-ups after an earlier interpreter in the
+same process (the audit of 9 December 2026 found five such starts per run and no leaked roots, threads or files)."""
 from __future__ import annotations
 
 import json
@@ -19,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-STARTS = {"app": 0}
+STARTS = {"app": 0, "started": 0}          # attempts, and starts that succeeded
 
 
 def diagnostics_folder():
@@ -66,5 +70,23 @@ def start_app(pytest, where):
         raise tk.TclError(f"{exc}\n[Tk start-up failure recorded in {path}: {summary}]") from exc
     finally:
         STARTS["app"] += 1
+    STARTS["started"] += 1
     a.withdraw()
     return a
+
+
+def reset_app(app):
+    """Back to the launch state between modules: no dialog windows, a new session on the drawing step, withdrawn."""
+    import tkinter as tk
+    app.update()
+    for w in list(app.winfo_children()):
+        if isinstance(w, tk.Toplevel):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+    shell = getattr(app, "shell", None)
+    if shell is not None and not app.busy:
+        shell.new_session()
+    app.withdraw()
+    app.update()

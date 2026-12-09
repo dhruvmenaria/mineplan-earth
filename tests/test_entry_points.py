@@ -91,16 +91,14 @@ def test_combined_grouping_and_overlays(plan, tmp_path):
 
 # ------------------------------------------------------------------ the app's IBM window
 @pytest.fixture(scope="module")
-def _app_instance():
-    """One App for the module: Tk can fail to start a second interpreter in the same process ("invalid command name
-    tcl_findLibrary"), which must not turn into a skipped app check. Only a missing display skips."""
-    from tk_start import start_app
-    a = start_app(pytest, "test_entry_points")
-    yield a
-    try:
-        a.destroy()
-    except Exception:
-        pass
+def _app_instance(shared_app):
+    """The App shared by the whole test process (conftest.shared_app), reset for this module: Tk can fail to start a
+    second interpreter in the same process ("invalid command name tcl_findLibrary"), which must not turn into a skipped
+    app check. Only a missing display skips."""
+    from tk_start import reset_app
+    reset_app(shared_app)
+    yield shared_app
+    reset_app(shared_app)
 
 
 @pytest.fixture
