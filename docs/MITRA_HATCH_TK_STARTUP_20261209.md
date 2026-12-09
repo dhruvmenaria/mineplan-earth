@@ -182,13 +182,36 @@ If the full run still fails at start-up, the new diagnostics file names the caus
 
 ## Tests and outputs
 
-Tests here (Linux, Python 3.12, xvfb) are in the evidence folder.
+Tests ran here on Linux, Python 3.12, under xvfb. The logs are in the evidence folder.
 
-Synthetic exports with overlays are compared byte for byte with `3fec3e6`, in single and
-batched mode. Neither change alters written geometry. Drawings with no hole under 2 mm
-get no new issue. Where a hole is merged away, the QA report,
-`DWG_CORRECTIONS.md` and the manifest's RED reasons gain the new line. KMZ, shapefiles
-and traceability do not change.
+- **Full suite at `8bdccda`:** 628 passed, 4 skipped, 0 failed, with Tk unraisable warnings treated as
+  errors. The one skip beyond the three
+  environmental ones is the opt-in Tk stress run.
+- **Line-ending test:** `test_grouped_whole_drawing.py::test_parts_split_across_many_bulk_files_still_reproduce_it`
+  now passes on Linux. Its fixture writes the drawing with CRLF on every platform, as on
+  Windows, so it splits the same everywhere (commit `8bdccda`; explained on 7 December).
+- **Tk audit:** before, the suite started 5 Tk interpreters per process; now it starts 1,
+  kept for the app modules and destroyed at the end. In both runs no roots, threads or
+  files were left behind.
+- **Mechanism and tool tests:** `tests/test_hatch_sliver_mechanisms.py` has 9 tests.
+  - Against `3fec3e6`, 7 fail, because the merged-away hole was not recorded.
+  - The 2 that pin the fragment mechanism pass on both, as they should: the behaviour
+    exists in both.
+  - Together with the tracing-tool and Tk start tests: 20 passed and 1 opt-in skipped.
+
+**Exports** (byte comparison against `3fec3e6`; details in `EXPORT_COMPARISON.md`):
+
+| Drawing | Mode | Result |
+|---|---|---|
+| Shared synthetic drawing | single, 21 files | all byte-identical; verdict YELLOW in both |
+| Shared synthetic drawing | batched, 19 files | all byte-identical; verdict YELLOW in both |
+| Tiny island and self-touching island | single, 19 files | every KMZ, shapefile and traceability file identical; only `DWG_CORRECTIONS.md` differs |
+
+On the second drawing, `DWG_CORRECTIONS.md` gains the vertex-merge line twice, for the
+plate and for the combined KMZ, and the manifest's RED reasons gain it too. The verdict was
+RED and stays RED.
+
+Neither change alters written geometry. Drawings with no hole under 2 mm get no new issue.
 
 ## Still to do on Windows
 
