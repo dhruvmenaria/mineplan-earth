@@ -10,7 +10,9 @@ What the investigation established on the real hatches:
 * The disputed holes appear only when the separately sampled and snapped paths are joined: slivers 0.1-0.2 mm wide
   between two copies of the shared curve, moving with the sampling and with the 0.5 mm grid phase.
 The engine now trims such a spline edge to its loop's corners, and samples a curve that two loops are proven to share
-(densely sampled, within 1 micrometre along a stretch) once for both. No hole is closed or filled: a gap between
+(densely sampled, within 1 micrometre along a stretch) once for both: from the curve, at the finer of the two loops'
+tolerances, between each loop's own end vertices (review of 10 December 2026, F1:
+tests/test_hatch_shared_curve_resolution.py; F2: tests/test_hatch_mitra_four_positions.py). No hole is closed or filled: a gap between
 boundaries that are not the same curve, however narrow, keeps its result (review of 10 December 2026, which showed
 that closing every join hole narrower than the grid also filled real courtyards: tests/test_hatch_legitimate_join_gap.py).
 
@@ -119,8 +121,7 @@ def test_both_readings_now_give_one_part_without_a_hole_and_agree(handle):
                                                    ((-604.123456, -438.654321), False)])
 def test_grid_phase_decides_the_old_result_and_not_the_new_one(shift, same_as_drawn):
     """Moves by whole grid steps keep the old (as drawn) result; other moves change it, which is why the sample moved by
-    its exact corner showed no holes. The new result has no hole at any of these positions (see the next test for one
-    that keeps a hole)."""
+    its exact corner showed no holes. The new result has no hole at any of these positions."""
     for h, e in _hatches(shift).items():
         assert (_as_drawn(e) == AS_DRAWN[h]) is same_as_drawn
         for p in (DEFAULT, FINE):
@@ -128,14 +129,16 @@ def test_grid_phase_decides_the_old_result_and_not_the_new_one(shift, same_as_dr
 
 
 @real
-def test_a_hole_between_distinct_nearby_boundaries_is_kept_not_filled():
-    """Remaining limit, kept visible. At this sub-grid move, 13CA7's reference reading keeps one hole of 2.0e-05 m²
-    where three loops meet near a corner whose positions differ by 0.1-0.3 mm in the drawing: a curve piece of one loop
-    beside straight edges of two others. Those are distinct boundaries, not one curve, so nothing is welded or filled;
-    the drawn region has no hole there, and the round trip reports the difference between the two readings."""
+def test_the_hole_once_kept_at_this_move_was_the_shared_curve_and_is_gone():
+    """Correction (F2, review of 10 December 2026). 85c668b kept a 2.0125e-05 m² hole in 13CA7's reference reading at
+    this sub-grid move (the move of 85c668b's own test, not a new one) and described it as lying between distinct
+    boundaries. It did not: it lay between paths 0 and 1, the two copies of the one shared curve, beside the corner where
+    paths 0, 1 and 2 meet - path 1 kept its own last vertex of the stretch inside path 0's last chord (5.34e-07 m²
+    unsnapped, grown by the snap). It is the hole the review found at BA68 and F5F1 in their original positions
+    (tests/test_hatch_mitra_four_positions.py). Both loops now use one sampling of the stretch, and no hole is left."""
     e = _hatches((-0.00031, 0.00011))["30"]
     assert _holes(_engine(e, DEFAULT)[1]) == []
-    assert _holes(_engine(e, FINE)[1]) == [2.0125e-05]
+    assert _holes(_engine(e, FINE)[1]) == []
 
 
 @real

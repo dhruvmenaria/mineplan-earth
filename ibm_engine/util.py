@@ -50,14 +50,20 @@ def _ring_ap(pts):
 def _flat_adaptive(p, dist, ring, rel):
     """Flatten to the sagitta tolerance; a closed curved ring is flattened finer when needed so that its
     area error ((2/3)·s·perimeter / area) stays below rel (default: half of the round-trip area tolerance)."""
+    return _flat_adaptive_used(p, dist, ring, rel)[0]
+
+
+def _flat_adaptive_used(p, dist, ring, rel):
+    """_flat_adaptive, and the sagitta tolerance it used: (points, tolerance)."""
     pts = _flat(p, dist)
     if ring and len(pts) >= 4 and getattr(p, "has_curves", True):
         a, per = _ring_ap(pts)
         if a > 0 and per > 0:
             need = 1.5 * rel * a / per
             if need < dist:
-                pts = _flat(p, max(need, dist * 1e-4))
-    return pts
+                used = max(need, dist * 1e-4)
+                return _flat(p, used), used
+    return pts, dist
 
 
 def densify(pts, maxlen):
@@ -223,17 +229,19 @@ def hatch_rings(e, params=DEFAULT, u=1.0, area_rel=None):
     loop samples its own copy at its own tolerance and the two polylines differ; snapped and joined, they can enclose
     slivers that no loop and no drawing has (Mitra 1142A / 13CA7, 10 December 2026). Where two curved edges of different
     loops are proven to be the same source curve - densely sampled, they lie within SAME_CURVE_M of each other along a
-    stretch of at least SHARED_STRETCH_M - the later loop takes the earlier loop's vertices along that stretch, so both
-    use one sampling of it. Nothing is closed or filled: a gap between boundaries that are not the same curve, however
-    narrow, is left exactly as drawn."""
+    stretch of at least SHARED_STRETCH_M - that stretch is sampled once, from the curve, at the finer of the two loops'
+    own tolerances, and both loops use those vertices between their own end points (review of 10 December 2026: taking
+    one loop's vertices for the other coarsened a narrow loop). A replacement that would leave a loop invalid where it
+    was valid, or split it into more pieces, is not made. Nothing is closed or filled: a gap between boundaries that are
+    not the same curve, however narrow, is left exactly as drawn."""
     dist = params.curve_sagitta_m * u
     rel = area_rel if area_rel is not None else params.roundtrip_area_pct / 100 / 2
-    out, trimmed, curves = [], [], []
+    out, trimmed, curves, used = [], [], [], {}
     many = len(e.paths) > 1
     for i, bp in enumerate(e.paths):
         try:
             hp = hatch_boundary_path(bp, e, params.vertex_dedup_m * u, trimmed, i, curves if many else None)
-            pts = _flat_adaptive(hp, dist, True, rel)
+            pts, used[i] = _flat_adaptive_used(hp, dist, True, rel)
             if len(pts) < 3:
                 out.append((i, None, "fewer than 3 positions"))
                 continue
@@ -242,28 +250,32 @@ def hatch_rings(e, params=DEFAULT, u=1.0, area_rel=None):
             out.append((i, pts, None))
         except Exception as exc:  # malformed boundary path: reported by the audit
             out.append((i, None, f"{type(exc).__name__}: {exc}"))
-    shared = _sample_shared_curves(out, curves, e, SAME_CURVE_M * u, SHARED_STRETCH_M * u, dist) if len(curves) > 1 else []
+    shared = _sample_shared_curves(out, curves, used, SAME_CURVE_M * u, SHARED_STRETCH_M * u, dist) if len(curves) > 1 else []
     return out, trimmed, shared
 
 
-def _sample_shared_curves(paths, curves, e, same, stretch_min, dist):
+def _sample_shared_curves(paths, curves, used, same, stretch_min, dist):
     """Make loops that share a proven source curve use one sampling of it (see hatch_rings). Changes `paths` in place.
-    -> [(earlier path, later path, stretch length)]. Each curve is sampled densely (within same / 4 of itself) and its
-    segments indexed, so a point's distance to a curve is one nearest-segment lookup."""
+    used: each path's own sagitta tolerance. -> [(earlier path, later path, stretch length)]. Each curve is sampled
+    densely (within same / 4) for the proof and its segments indexed, so a point's distance to a curve is one
+    nearest-segment lookup."""
     import numpy as np
     import shapely
     cache = {}
 
+    def curve_points(k, tol):
+        """The curve alone, flattened as the rings are (_flat): ezdxf closes a single-edge path with a straight line back
+        to its start, which is not part of the curve and is left out."""
+        seg = curves[k][2]
+        pts = _flat(seg, tol)
+        cmds = seg.commands()
+        if cmds and cmds[-1].type == ezpath.Command.LINE_TO and len(pts) > 2:
+            pts = pts[:-1]
+        return pts
+
     def dense(k):
-        """(points, segment tree) of the curve alone: ezdxf closes a single-edge path with a straight line back to its
-        start, which is not part of the curve and is left out."""
         if k not in cache:
-            seg = curves[k][2]
-            pts = [(v.x, v.y) for v in seg.flattening(distance=same / 4)]
-            cmds = seg.commands()
-            if cmds and cmds[-1].type == ezpath.Command.LINE_TO and len(pts) > 2:
-                pts = pts[:-1]
-            arr = np.asarray(pts, dtype=float)
+            arr = np.asarray(curve_points(k, same / 4), dtype=float)
             cache[k] = (arr, shapely.STRtree(shapely.linestrings(np.stack([arr[:-1], arr[1:]], axis=1))))
         return cache[k]
 
@@ -274,6 +286,33 @@ def _sample_shared_curves(paths, curves, e, same, stretch_min, dist):
         dist_, idx = np.full(len(pts), np.inf), np.zeros(len(pts), dtype=int)
         dist_[src], idx[src] = d, seg
         return dist_, idx
+
+    def health(ring):
+        poly = Polygon(ring)
+        return poly.is_valid, len(polygons_of(poly.buffer(0)))
+
+    def resample(ring, k, lo_seg, hi_seg, stretch, canon):
+        """The ring with its run along the stretch replaced by the common vertices between its own run end points;
+        None if the ring does not run along the stretch exactly once."""
+        body = ring[:-1]
+        d, idx = nearest(k, body)
+        flags = list((d <= same) & (idx >= lo_seg) & (idx < hi_seg))
+        starts = [i for i in range(len(body)) if flags[i] and not flags[i - 1]]
+        if len(starts) != 1:
+            return None
+        k0 = starts[0]
+        body, flags = body[k0:] + body[:k0], flags[k0:] + flags[:k0]
+        run = flags.index(False) if False in flags else len(flags)
+        if run < 2:
+            return None
+        first, last = body[0], body[run - 1]
+        t0, t1 = stretch.project(Point(first)), stretch.project(Point(last))
+        lo, hi = min(t0, t1), max(t0, t1)
+        inner = [q for t, q in canon if lo + same < t < hi - same]
+        if t0 > t1:
+            inner.reverse()
+        new = [first] + inner + [last] + body[run:]
+        return new + [new[0]]
     rings = {i: pts for i, pts, _ in paths if pts is not None}
     # candidate pairs: curves of different loops whose boxes (widened by the sampling tolerance) meet
     tree = shapely.STRtree([shapely.box(*c[3]) for c in curves])
@@ -292,28 +331,21 @@ def _sample_shared_curves(paths, curves, e, same, stretch_min, dist):
         stretch = LineString(coords[on[0]:on[-1] + 1])
         if stretch.length < stretch_min:
             continue
-
-        def on_stretch(pts):
-            d, idx = nearest(b, pts)
-            return (d <= same) & (idx >= on[0]) & (idx < on[-1])
-        ring = rings[pb][:-1]
-        flags = list(on_stretch(ring))
-        starts = [k for k in range(len(ring)) if flags[k] and not flags[k - 1]]
-        ref = [q for q, f in zip(rings[pa][:-1], on_stretch(rings[pa][:-1])) if f]
-        if len(starts) != 1 or len(ref) < 2:
-            continue                                          # the loop does not run along the stretch once
-        k0 = starts[0]
-        ring, flags = ring[k0:] + ring[:k0], flags[k0:] + flags[:k0]
-        run = flags.index(False) if False in flags else len(flags)
-        first, last = ring[0], ring[run - 1]
-        t0, t1 = stretch.project(Point(first)), stretch.project(Point(last))
-        lo, hi = min(t0, t1), max(t0, t1)
-        inner = sorted((stretch.project(Point(q)), q) for q in ref)
-        inner = [q for t, q in inner if lo + same < t < hi - same]
-        if t0 > t1:
-            inner.reverse()
-        new = [first] + inner + [last] + ring[run:]
-        rings[pb] = new + [new[0]]
+        # one sampling of the stretch, from the curve, at the finer of the two loops' tolerances
+        tol = min(used.get(pa, dist), used.get(pb, dist))
+        canon = sorted((stretch.project(Point(q)), q) for q in curve_points(b, tol) if stretch.distance(Point(q)) <= same)
+        new_b = resample(rings[pb], b, on[0], on[-1], stretch, canon)
+        a_lo, a_hi = nearest(a, [coords[on[0]], coords[on[-1]]])[1]
+        new_a = resample(rings[pa], a, min(a_lo, a_hi), max(a_lo, a_hi) + 1, stretch, canon)
+        if new_a is None or new_b is None:
+            continue                                          # a loop does not run along the stretch once
+        worse = False
+        for old_r, new_r in ((rings[pa], new_a), (rings[pb], new_b)):
+            (v0, n0), (v1, n1) = health(old_r), health(new_r)
+            worse |= (v0 and not v1) or n1 > n0
+        if worse:
+            continue                                          # never leave a loop broken: both stay as drawn
+        rings[pa], rings[pb] = new_a, new_b
         done.append((pa, pb, stretch.length))
     if done:
         for k, (i, pts, err) in enumerate(paths):
