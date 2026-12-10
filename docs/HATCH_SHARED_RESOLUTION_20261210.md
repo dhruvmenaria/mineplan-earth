@@ -10,7 +10,8 @@ committed.
 |---|---|
 | `fd0ad82` | fix(ibm): sample a shared hatch curve once, at the finer loop's tolerance, for both loops (F1) |
 | `f305395` | test: Mitra's four hatches at their original positions (F2) |
-| docs commit | this report; `HATCH_SHARED_CURVES_20261210.md` marked as corrected in part |
+| `c4fd7b3` | docs: this report; `HATCH_SHARED_CURVES_20261210.md` marked as corrected in part |
+| next commit | docs: export and full-suite results |
 
 ## F1 — fixed
 
@@ -176,12 +177,31 @@ This lowers the risk. It is not proof that no grid phase can show a sliver: see 
 - **Two-hatch sample** (`MINEPLAN_MITRA_SAMPLE`, original positions and the whole-metre copy): 40 pass
   with each.
 - **Component and hole corruption tests** (missing, added, moved and duplicated parts and holes): pass.
-- **Full suite:** see the delivery notes.
+- **Full suite:** see below.
 
 ## Exports
 
-See `EXPORT_COMPARISON.md` in the evidence archive. It compares the same inputs exported by `85c668b`
-and by this branch, and by `db4e42e` for the four-hatch plan.
+The same inputs were exported by `85c668b` and by this branch, and by `db4e42e` for the four-hatch
+plan. Full detail is in `EXPORT_COMPARISON.md` in the evidence archive.
+
+| Drawing | Against `85c668b` | Against `db4e42e` |
+|---|---|---|
+| Shared synthetic plan (single, batched), `huge_ev` (9 MB), `big_ev` (22 MB) | byte-identical | byte-identical |
+| Sliver test plan | byte-identical | only `DWG_CORRECTIONS.md` (wording from an earlier round) |
+| 1142A pattern on a synthetic plate (single, batched) | KMZ placemark rotated only (same ring, different start vertex); pictures differ | as reported before: the sliver hole is gone, RED → YELLOW |
+| Mitra's four hatches on a synthetic plate, whole-metre moves (single, batched) | **RED → YELLOW**: the round-trip RED item for the BA68 and F5F1 copies (`1 hole(s) of the source not written`) is gone. The KMZ placemarks are rotated only; pictures differ; `decisions.json` identical | BA68 and F5F1 written identically. 1142A loses its 4.59e-05 m² hole, and 13CA7 changes by at most 0.14 mm near the shared curve's ends: both come from trimming, are the same in `85c668b`, and are disclosed |
+
+In drawing coordinates, the written polygons of the four hatches are identical to `85c668b`'s: symmetric
+difference 0. This round changes the reference reading and the pictures, not the written outline of
+these hatches. Other drawings may differ where the finer sampling of a shared curve reaches a hatch's
+outline.
+
+## Full suite
+
+A clean clone at `f305395`, with `MINEPLAN_MITRA_SAMPLE` and `MINEPLAN_MITRA_FOUR` set and Tk unraisable
+warnings as errors: **705 passed, 4 skipped, 0 failed** in 736.6 s. The skips are the Windows-only memory
+probe, the absent ML 242 drawing, the absent golden corpus and the opt-in Tk stress test. The later commit
+only changes documentation.
 
 ## What still has to happen on Windows
 
