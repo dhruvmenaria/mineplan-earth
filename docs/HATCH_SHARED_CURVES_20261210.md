@@ -1,5 +1,13 @@
 # Hatch assembly blocker: join-hole filling replaced by shared-curve sampling — 10 December 2026
 
+> Corrected in part (review of 10 December 2026; see `HATCH_SHARED_RESOLUTION_20261210.md` and
+> `HATCH_SHARED_CURVES_WINDOWS_REVIEW_20261210.md`):
+> - **F1.** "The later loop uses the earlier loop's vertices" coarsened narrow loops. Both loops now take one
+>   sampling of the stretch from the curve, at the finer of their two tolerances.
+> - **F2.** The fine-only holes at BA68 and F5F1 were caused by this change. The "remaining limit" below (13CA7 at
+>   (−0.00031, 0.00011)) was misdiagnosed: it lay between the two copies of the shared curve, not between distinct
+>   boundaries. It is the same mechanism, and it is gone.
+
 Branch `fix/hatch-shared-curves-20261210`, built on the review branch
 `review/mitra-hatch-assembly-20261210` at `e15138f`. That branch holds `d86bca0` and the
 reviewer's two failing regressions. The review bundle was verified before use (SHA-256
@@ -65,6 +73,9 @@ metres; 42 tests pass with each):
   0.1–0.3 mm, with path 2's curve piece beside straight edges of paths 0 and 1. These are
   distinct boundaries, so nothing is welded or filled. A test holds this, and the round
   trip reports the difference between the readings.
+  **Correction:** this hole lay between paths 0 and 1, the two copies of the one shared
+  curve, in path 0's last chord before that corner. It was not between distinct boundaries
+  (see `HATCH_SHARED_RESOLUTION_20261210.md`).
 - The hatch style (0, 1 or 2) does not change the result. The engine nests by
   containment and does not read the style.
 
