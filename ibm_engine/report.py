@@ -242,12 +242,14 @@ def check_issues(D, C, R, B=None):
             for flag, rows in (("🔴", [x for x in hm if not set(x[0]) & rewritten]), ("🟡", [x for x in hm if set(x[0]) & rewritten])):
                 if rows:
                     out.append({"flag": flag, "kind": "output",
-                                "what": "Hole smaller than the writer's vertex-merge tolerance not written (no ring left to write)",
+                                "what": "Hole not written: fewer than four positions remain after the writer's vertex merge",
                                 "where": f"plate {plate_no(D, pk)}" if pk in D.plates else "combined KMZ",
                                 "detail": "; ".join(f'{", ".join(h) or n}: {c} hole(s), largest {a:.3g} m²' for h, n, c, a in rows[:6])
                                           + (f" … +{len(rows) - 6}" if len(rows) > 6 else "")
-                                          + f" — every position of the hole lies within {D.params.vertex_dedup_m * 1000:g} mm",
-                                "fix": "Under investigation (Mitra 13CA7): DWG mein hatch boundary check karein; QP review."})
+                                          + f" — once consecutive positions closer than {D.params.vertex_dedup_m * 1000:g} mm are merged, "
+                                            f"fewer than four remain, so no ring can be written (a small or thin hole; its size alone "
+                                            f"does not decide it)",
+                                "fix": "DWG mein hatch boundary / island check karein (bahut chhota ya patla hole); QP review."})
         if si:
             out.append({"flag": "🔴", "kind": "source", "what": "Closed outline is invalid in the drawing itself (self-intersection) — written as drawn, not repaired",
                         "where": f"plate {plate_no(D, pk)}" if pk in D.plates else "combined KMZ",

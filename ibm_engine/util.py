@@ -129,9 +129,10 @@ def entity_geoms(e, params=DEFAULT, u=1.0, area_rel=None):
         return out
     if t == "HATCH":
         rings = []
-        for bp in e.paths:
+        trimmed = []
+        for i, bp in enumerate(e.paths):
             try:
-                hp = ezpath.from_hatch_boundary_path(bp, ocs=e.ocs(), elevation=e.dxf.elevation.z)
+                hp = hatch_boundary_path(bp, e, params.vertex_dedup_m * u, trimmed, i)
                 pts = _flat_adaptive(hp, dist, True, rel)
                 if len(pts) >= 3:
                     if math.dist(pts[0], pts[-1]) > 1e-6:
@@ -153,12 +154,15 @@ def entity_geoms(e, params=DEFAULT, u=1.0, area_rel=None):
             finally:
                 random.setstate(state)
         pl = e.pattern.lines if e.pattern else []
-        return [("hatch", {
+        data = {
             "rings": rings, "pattern_lines": lines, "pattern": e.dxf.pattern_name.upper().split(",")[0].strip(),
             "angle": e.dxf.get("pattern_angle", 0), "scale": e.dxf.get("pattern_scale", 1),
             "def_angles": [round(l.angle, 3) for l in pl],
             "def_spacing": [round(math.hypot(*l.offset), 4) for l in pl],
-            "solid": bool(e.dxf.solid_fill)})]
+            "solid": bool(e.dxf.solid_fill)}
+        if trimmed:
+            data["trimmed_edges"] = trimmed     # (path, edge, overshoot in drawing units), disclosed by classify
+        return [("hatch", data)]
     return []
 
 
@@ -196,9 +200,19 @@ def safe_union(geoms):
                                 else set_precision(g, 0.01) for g in geoms])
 
 
-def hatch_polygon(rings):
-    """Outer ring + islands -> one polygon with holes (never overlapping polygons)."""
-    polys = [set_precision(Polygon(r).buffer(0), 0.0005) for r in rings if len(r) >= 4]
+HATCH_GRID = 0.0005          # drawing units: each repaired boundary path is snapped to this grid
+
+
+def hatch_polygon(rings, report=None):
+    """Outer ring + islands -> one polygon with holes (never overlapping polygons).
+
+    Paths that hold no point of each other each start a part, and the parts are joined. Adjacent boundary paths that
+    share an edge each sample and snap their own copy of it, so the join can enclose a sliver between the two copies
+    that no path has and the drawing does not have (Mitra 1142A / 13CA7, 10 December 2026: 0.1-0.2 mm wide, moving
+    with the sampling and with the grid phase). A hole of the join that is in no part and is narrower than the grid
+    everywhere is therefore closed; an island cut out of a part, and any hole wider than the grid, are kept. report
+    (a dict) receives the number and total area of closed slivers."""
+    polys = [set_precision(Polygon(r).buffer(0), HATCH_GRID) for r in rings if len(r) >= 4]
     polys = [p for p in polys if p.area > 1e-6]
     if not polys:
         return None
@@ -211,7 +225,97 @@ def hatch_polygon(rings):
                 break
         else:
             res.append(p)
-    return safe_union(res)
+    joined = safe_union(res)
+    if len(res) > 1:
+        joined, n, area = close_join_slivers(joined, res, HATCH_GRID)
+        if n and report is not None:
+            report["join_slivers_closed"] = n
+            report["join_sliver_area"] = area
+    return joined
+
+
+def close_join_slivers(joined, parts, grid):
+    """(joined with the slivers its join created closed, number closed, their area). A sliver: a hole of the join
+    that lies in no hole of any part (the parts meet around it) and in which no disc of diameter `grid` fits."""
+    from shapely.geometry import MultiPolygon
+    own = [Polygon(r) for p in parts for q in polygons_of(p) for r in q.interiors]
+    out, n, area = [], 0, 0.0
+    for q in polygons_of(joined):
+        holes = []
+        for r in q.interiors:
+            h = Polygon(r)
+            if not any(o.contains(h.representative_point()) for o in own) and h.buffer(-grid / 2).is_empty:
+                n += 1
+                area += h.area
+                continue
+            holes.append(r)
+        out.append(q if len(holes) == len(q.interiors) else Polygon(q.exterior, holes))
+    if not n:
+        return joined, 0, 0.0
+    return (out[0] if joined.geom_type == "Polygon" else MultiPolygon(out)), n, area
+
+
+def hatch_boundary_path(bp, e, tol, trimmed=None, index=None):
+    """ezdxf path of one hatch boundary path. In an edge path, a spline edge that runs past the loop's corners (both
+    neighbouring corners lie on its curve within tol, but not at its ends) is replaced by the exact piece between those
+    corners, in the loop's direction. Joined as drawn, the extra curve and the straight joins back to the corners make
+    the loop cross itself and add or remove thin lenses beside the curve (Mitra 1142A / 13CA7: splines stored whole and
+    reversed, 7.6 cm and 84 cm past the corners, while the neighbouring loop uses the trimmed pieces). An edge whose
+    ends already meet its neighbours, and every other path, is used exactly as drawn. trimmed collects
+    (index, edge, overshoot)."""
+    from ezdxf.entities.boundary_paths import EdgePath
+    if isinstance(bp, EdgePath) and len(bp.edges) > 1:
+        edges, done = _trim_spline_edges(list(bp.edges), tol)
+        if done:
+            fixed = EdgePath()
+            fixed.edges = edges
+            fixed.path_type_flags = bp.path_type_flags
+            if trimmed is not None:
+                trimmed.extend((index, j, over) for j, over in done)
+            bp = fixed
+    return ezpath.from_hatch_boundary_path(bp, ocs=e.ocs(), elevation=e.dxf.elevation.z)
+
+
+def _trim_spline_edges(edges, tol):
+    from ezdxf.entities.boundary_paths import SplineEdge
+    from ezdxf.math import BSpline, Vec2
+    out, done, n = [], [], len(edges)
+    for j, ed in enumerate(edges):
+        if not isinstance(ed, SplineEdge) or not len(ed.control_points):
+            out.append(ed)
+            continue
+        try:
+            s = BSpline(ed.control_points, order=ed.degree + 1, knots=ed.knot_values, weights=ed.weights or None)
+            P, Q = Vec2(edges[j - 1].end_point), Vec2(edges[(j + 1) % n].start_point)
+            S, E = Vec2(s.point(0)), Vec2(s.point(s.max_t))
+            if P.distance(S) <= tol and Q.distance(E) <= tol:
+                out.append(ed)                                   # meets its neighbours as drawn
+                continue
+            tp, tq = s.point_inversion(P), s.point_inversion(Q)
+            if P.distance(Vec2(s.point(tp))) > tol or Q.distance(Vec2(s.point(tq))) > tol or abs(tp - tq) < 1e-9:
+                out.append(ed)                                   # a corner is not on the curve: keep it as drawn
+                continue
+            lo, hi = sorted((tp, tq))
+            far = s.point(hi)
+            piece = s.split(lo)[1] if lo > 1e-12 else s
+            th = piece.point_inversion(far)
+            if th < piece.max_t - 1e-12:
+                piece = piece.split(th)[0]
+            if tp > tq:
+                piece = piece.reverse()
+            new = SplineEdge()
+            new.degree = piece.degree
+            new.knot_values = list(piece.knots())
+            new.control_points = [Vec2(c) for c in piece.control_points]
+            new.weights = list(piece.weights()) if piece.is_rational else []
+            new.rational = int(piece.is_rational)
+            new.periodic = 0
+            over = max(min(P.distance(S), P.distance(E)), min(Q.distance(S), Q.distance(E)))
+            out.append(new)
+            done.append((j, over))
+        except Exception:                                        # an edge that cannot be evaluated stays as drawn
+            out.append(ed)
+    return out, done
 
 
 def polygons_of(g):

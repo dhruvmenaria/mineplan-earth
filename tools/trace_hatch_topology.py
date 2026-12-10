@@ -44,7 +44,8 @@ from shapely.validation import explain_validity  # noqa: E402
 
 from ibm_engine import checks  # noqa: E402
 from ibm_engine.params import DEFAULT  # noqa: E402
-from ibm_engine.util import _flat_adaptive, entity_geoms, hatch_polygon, polygons_of, safe_union  # noqa: E402
+from ibm_engine.util import (HATCH_GRID, _flat_adaptive, close_join_slivers, entity_geoms, hatch_boundary_path,  # noqa: E402
+                              hatch_polygon, polygons_of, safe_union)
 
 GRID = 0.0005            # util.hatch_polygon
 MIN_AREA = 1e-6          # util.hatch_polygon, drawing units²
@@ -104,14 +105,19 @@ def raw_paths(e, f):
     return out
 
 
-def sample(e, params, u):
-    """Each path flattened exactly as util.entity_geoms does for a HATCH: [(path index, ring or None, error)]."""
+def sample(e, params, u, as_drawn=False, trimmed=None):
+    """Each path flattened exactly as util.entity_geoms does for a HATCH: [(path index, ring or None, error)].
+    as_drawn: every edge as stored, without the engine's trimming of spline edges that run past their loop's corners.
+    trimmed collects (path, edge, overshoot) of the trimmed edges."""
     dist = params.curve_sagitta_m * u
     rel = params.roundtrip_area_pct / 100 / 2
     out = []
     for i, bp in enumerate(e.paths):
         try:
-            hp = ezpath.from_hatch_boundary_path(bp, ocs=e.ocs(), elevation=e.dxf.elevation.z)
+            if as_drawn:
+                hp = ezpath.from_hatch_boundary_path(bp, ocs=e.ocs(), elevation=e.dxf.elevation.z)
+            else:
+                hp = hatch_boundary_path(bp, e, params.vertex_dedup_m * u, trimmed, i)
             pts = _flat_adaptive(hp, dist, True, rel)
             if len(pts) < 3:
                 out.append((i, None, "fewer than 3 positions"))
@@ -189,8 +195,9 @@ def relations(rings, f, near):
     return out
 
 
-def nesting(rings, f):
-    """util.hatch_polygon, step by step: which repaired path started a part and which was cut out of which."""
+def nesting(rings, f, close=True):
+    """util.hatch_polygon, step by step: which repaired path started a part and which was cut out of which.
+    close=False: the parts joined as before 10 December 2026, without closing the slivers the join creates."""
     polys = []
     for i, p, _ in rings:
         if p is None or len(p) < 4:
@@ -210,7 +217,15 @@ def nesting(rings, f):
             res.append(p)
             owner.append(i)
             steps.append({"path": i, "action": "started a part"})
-    return steps, (safe_union(res) if res else None)
+    if not res:
+        return steps, None
+    joined = safe_union(res)
+    if len(res) > 1 and close:
+        before = sum(len(q.interiors) for q in polygons_of(joined))
+        joined, n, area = close_join_slivers(joined, res, HATCH_GRID)
+        steps.append({"path": None, "action": f"parts joined: {before} hole(s); {n} sliver(s) narrower than the grid closed "
+                                               f"(area {f.m2(area)} m²), left where the parts meet and in no part"})
+    return steps, joined
 
 
 def path_regions(rings):
@@ -262,9 +277,11 @@ def trace_entity(e, unit_to_m=1.0, params=DEFAULT):
     """The location-free record of one HATCH entity (paths, sampling, repair, nesting, coarse/fine comparison)."""
     u = 1.0 / unit_to_m
     x0, y0 = math.inf, math.inf
-    stages = {}
+    stages, trims, drawn = {}, {}, {}
     for name, p in (("coarse", params), ("fine", fine_params(params))):
-        stages[name] = sample(e, p, u)
+        trims[name] = []
+        stages[name] = sample(e, p, u, trimmed=trims[name])
+        drawn[name] = sample(e, p, u, as_drawn=True)
         for _, pts, _ in stages[name]:
             for x, y in pts or []:
                 x0, y0 = min(x0, x), min(y0, y)
@@ -284,8 +301,12 @@ def trace_entity(e, unit_to_m=1.0, params=DEFAULT):
         same = (real is None and nested is None) or (real is not None and nested is not None
                                                      and real.symmetric_difference(nested).area <= 1e-12)
         results[name] = real
+        d_steps, d_joined = nesting(drawn[name], f, close=False)
         rec[name] = {"tolerance_m": p.curve_sagitta_m,
                      "matches_engine_extraction": engine_rings == [pts for _, pts, _ in rings if pts is not None],
+                     "trimmed_spline_edges": [{"path": i, "edge": j, "beyond_corner_m": f.m(o)} for i, j, o in trims[name]],
+                     "as_drawn": {"rings": [ring_record(i, pts, err, f) for i, pts, err in drawn[name]],
+                                  "nesting": d_steps, "parts": parts_record(d_joined, f, path_regions(drawn[name]))},
                      "rings": [ring_record(i, pts, err, f) for i, pts, err in rings],
                      "touching_paths": relations(rings, f, 0.001 * u),
                      "nesting": steps, "matches_hatch_polygon": bool(same),
@@ -342,14 +363,19 @@ def written_stage(D, C, pk, it, f, params):
 
 
 def sample_dxf(doc, entities, path):
-    """A new DXF holding only these hatches, each moved so that the traced extent starts at the origin."""
+    """A new DXF holding only these hatches, each moved by whole drawing units towards the origin.
+
+    The move is a whole number of units on purpose: the engine snaps every repaired path to a 0.0005-unit grid, so a
+    move that is not a multiple of it changes the grid phase and can change the result. The Mitra sample of 10
+    December 2026, moved by its exact lower-left corner, no longer showed its holes; moved by whole metres it shows the
+    same results as the original positions."""
     from ezdxf.math import Matrix44
     new = ezdxf.new(doc.dxfversion)
     new.header["$INSUNITS"] = doc.header.get("$INSUNITS", 0)
     msp = new.modelspace()
     for e, f in entities:
         c = e.copy()
-        c.transform(Matrix44.translate(-f.x0, -f.y0, 0))
+        c.transform(Matrix44.translate(-math.floor(f.x0), -math.floor(f.y0), 0))
         c.dxf.layer = "0"
         msp.add_entity(c)
     new.saveas(path)

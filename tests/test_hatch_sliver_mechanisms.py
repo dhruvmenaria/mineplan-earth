@@ -137,7 +137,7 @@ def test_the_left_out_hole_is_reported_red_and_not_cleared(export):
     assert _roundtrip(ex, ex["tiny"]) == ["1 hole(s) of the source not written"]
     issues = _issues(ex, ex["tiny"])
     kinds = {(i["flag"], i["what"]) for i in issues}
-    assert ("🔴", "Hole smaller than the writer's vertex-merge tolerance not written (no ring left to write)") in kinds
+    assert ("🔴", "Hole not written: fewer than four positions remain after the writer's vertex merge") in kinds
     assert ("🔴", "Round-trip check failed (KMZ geometry differs from the DXF)") in kinds
     assert ex["R"]["verdict"] == "RED"
 

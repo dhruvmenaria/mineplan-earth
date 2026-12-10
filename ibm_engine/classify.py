@@ -299,7 +299,18 @@ class Classifier:
             elif k == "point":
                 gs.append(Point(g[0]))
             elif k == "hatch":
-                hp = hatch_polygon(g["rings"])
+                joined = {}
+                hp = hatch_polygon(g["rings"], joined)
+                if g.get("trimmed_edges"):
+                    tr = g["trimmed_edges"]
+                    decide(27, pk, f'{it["h"]} HATCH: {len(tr)} spline boundary edge(s) do not end at their loop\'s corners '
+                                   f'(boundary path(s) {", ".join(str(i + 1) for i in sorted({p for p, _, _ in tr}))}; up to '
+                                   f'{max(o for _, _, o in tr) * D.unit_to_m:.3f} m beyond them) — each loop uses its curve between its '
+                                   f'own corners, as drawn by the neighbouring loops', "🟡", it["h"])
+                if joined:
+                    decide(27, pk, f'{it["h"]} HATCH: {joined["join_slivers_closed"]} sliver(s) narrower than '
+                                   f'{0.0005 * D.unit_to_m * 1000:g} mm (total {joined["join_sliver_area"] * D.unit_to_m ** 2:.3g} m²) '
+                                   f'left where adjacent boundary paths meet were closed — they lie in no boundary path', "🟡", it["h"])
                 if hp is not None:
                     # boundary pieces that enclose (almost) nothing — degenerate islands, slivers left by the
                     # island subtraction — are not written as polygons; disclosed on the item, never silent
