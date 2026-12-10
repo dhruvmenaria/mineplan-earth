@@ -1,5 +1,10 @@
 # Mitra hatches 1142A and 13CA7: cause and fix — 10 December 2026
 
+> Superseded in part. The assembly rule in section 3, item 2 (closing join holes narrower than the grid)
+> filled real source gaps and has been removed: see `HATCH_SHARED_CURVES_20261210.md` and
+> `HATCH_ASSEMBLY_WINDOWS_REVIEW_20261210.md`. The investigation, the spline trimming and the tracing tool
+> still stand.
+
 Branch `fix/mitra-hatch-assembly-20261210`, built on the reviewed candidate
 `integration/mitra-hatch-tk-startup-20261210` at `db4e42e`. The handoff bundle was
 verified before use: complete history, and it contains `2f5a9fe`. Main is unchanged.
