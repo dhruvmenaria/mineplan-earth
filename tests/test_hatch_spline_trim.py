@@ -9,8 +9,10 @@ What the investigation established on the real hatches:
   the four loops rebuilt from the trimmed curves join into one polygon without a hole.
 * The disputed holes appear only when the separately sampled and snapped paths are joined: slivers 0.1-0.2 mm wide
   between two copies of the shared curve, moving with the sampling and with the 0.5 mm grid phase.
-The engine now trims such a spline edge to its loop's corners, and closes only the slivers its own join creates that
-are narrower than the grid everywhere. Everything else keeps its result exactly.
+The engine now trims such a spline edge to its loop's corners, and samples a curve that two loops are proven to share
+(densely sampled, within 1 micrometre along a stretch) once for both. No hole is closed or filled: a gap between
+boundaries that are not the same curve, however narrow, keeps its result (review of 10 December 2026, which showed
+that closing every join hole narrower than the grid also filled real courtyards: tests/test_hatch_legitimate_join_gap.py).
 
 The repository keeps no drawings (*.dxf is ignored), so the real hatches are not committed. The tests marked "real"
 run when MINEPLAN_MITRA_SAMPLE names mitra_original_cad_positions.dxf, or the copy moved by whole metres (-5000,
@@ -31,7 +33,7 @@ import ezdxf
 import pytest
 from ezdxf import path as ezpath
 from ezdxf.math import Matrix44
-from shapely.geometry import Polygon, box
+from shapely.geometry import Polygon
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -39,13 +41,12 @@ import ibm_synth as SYN  # noqa: E402
 import trace_hatch_topology as T  # noqa: E402
 from ibm_engine import checks  # noqa: E402
 from ibm_engine.params import DEFAULT  # noqa: E402
-from ibm_engine.util import (_flat_adaptive, close_join_slivers, entity_geoms, hatch_polygon,  # noqa: E402
-                             polygons_of)
+from ibm_engine.util import entity_geoms, hatch_polygon, polygons_of  # noqa: E402
 
 SAMPLE = os.environ.get("MINEPLAN_MITRA_SAMPLE")
 real = pytest.mark.skipif(not SAMPLE, reason="set MINEPLAN_MITRA_SAMPLE to the Mitra two-hatch sample (not in the repository)")
 FINE = T.fine_params()
-# Before 10 December 2026 (as drawn, joined without closing slivers): the holes of each reading, m².
+# Before 10 December 2026 (every edge as stored, every path sampled on its own): the holes of each reading, m².
 AS_DRAWN = {"2F": ([4.5875e-05], [3.125e-06]), "30": ([1e-06], [1.1625e-05])}
 INTENDED_AREA = 26.011415      # the four loops rebuilt from their trimmed curves, densely sampled, not snapped
 
@@ -65,18 +66,17 @@ def _holes(g):
 
 
 def _as_drawn(e):
-    """Holes of both readings with every edge as stored and the parts joined without closing slivers."""
+    """Holes of both readings with every edge as stored and every path sampled on its own."""
     res = []
     for p in (DEFAULT, FINE):
-        _, joined = T.nesting(T.sample(e, p, 1.0, as_drawn=True), T.Frame(0, 0, 1.0), close=False)
+        _, joined = T.nesting(T.sample(e, p, 1.0, as_drawn=True), T.Frame(0, 0, 1.0))
         res.append(_holes(joined))
     return tuple(res)
 
 
 def _engine(e, p):
     g = entity_geoms(e, p, 1.0)[0][1]
-    rep = {}
-    return g, hatch_polygon(g["rings"], rep), rep
+    return g, hatch_polygon(g["rings"]), g.get("shared_curves", [])
 
 
 # ------------------------------------------------------------------ the real pattern
@@ -94,6 +94,9 @@ def test_the_spline_edges_are_trimmed_to_their_corners(handle):
         g = entity_geoms(e, p, 1.0)[0][1]
         trims = [(i, j, round(o, 4)) for i, j, o in g["trimmed_edges"]]
         assert trims == [(0, 2, 0.8445), (1, 0, 0.0757)]         # path 0's whole spline; path 1's reversed one
+        # the curve they share: about 3.78 m, measured to within the dense sampling step near its ends
+        assert [(i, j) for i, j, _ in g["shared_curves"]] == [(0, 1)]
+        assert g["shared_curves"][0][2] == pytest.approx(3.78, abs=0.02)
 
 
 @real
@@ -101,7 +104,7 @@ def test_the_spline_edges_are_trimmed_to_their_corners(handle):
 def test_both_readings_now_give_one_part_without_a_hole_and_agree(handle):
     e = _hatches()[handle]
     _, coarse, _ = _engine(e, DEFAULT)
-    _, fine, rep = _engine(e, FINE)
+    _, fine, _ = _engine(e, FINE)
     for g in (coarse, fine):
         assert len(polygons_of(g)) == 1 and _holes(g) == []
         assert g.area == pytest.approx(INTENDED_AREA, abs=0.002)   # within the 0.5 mm grid of the drawn region
@@ -116,11 +119,23 @@ def test_both_readings_now_give_one_part_without_a_hole_and_agree(handle):
                                                    ((-604.123456, -438.654321), False)])
 def test_grid_phase_decides_the_old_result_and_not_the_new_one(shift, same_as_drawn):
     """Moves by whole grid steps keep the old (as drawn) result; other moves change it, which is why the sample moved by
-    its exact corner showed no holes. The new result has no hole at any of these positions."""
+    its exact corner showed no holes. The new result has no hole at any of these positions (see the next test for one
+    that keeps a hole)."""
     for h, e in _hatches(shift).items():
         assert (_as_drawn(e) == AS_DRAWN[h]) is same_as_drawn
         for p in (DEFAULT, FINE):
             assert _holes(_engine(e, p)[1]) == []
+
+
+@real
+def test_a_hole_between_distinct_nearby_boundaries_is_kept_not_filled():
+    """Remaining limit, kept visible. At this sub-grid move, 13CA7's reference reading keeps one hole of 2.0e-05 m²
+    where three loops meet near a corner whose positions differ by 0.1-0.3 mm in the drawing: a curve piece of one loop
+    beside straight edges of two others. Those are distinct boundaries, not one curve, so nothing is welded or filled;
+    the drawn region has no hole there, and the round trip reports the difference between the two readings."""
+    e = _hatches((-0.00031, 0.00011))["30"]
+    assert _holes(_engine(e, DEFAULT)[1]) == []
+    assert _holes(_engine(e, FINE)[1]) == [2.0125e-05]
 
 
 @real
@@ -136,7 +151,7 @@ def test_the_result_does_not_depend_on_the_hatch_style(style):
 # ------------------------------------------------------------------ the same structure, synthetic (always run)
 K = 0.25                                       # a 20 x 10 block times K: 5 x 2.5 m, Mitra's scale
 MITRA_PHASE = (100.0, 200.0)                   # whole metres: the grid phase of Mitra's own positions
-WIDER = (100.0016434, 200.0006678)             # a phase where a sliver just wider than the grid remains
+WIDER = (100.0016434, 200.0006678)             # a phase where the former width rule left a sliver
 
 
 def analogue(ox, oy):
@@ -207,13 +222,16 @@ def test_the_analogue_at_mitras_grid_phase_is_the_block_without_a_hole():
         assert g.area == pytest.approx(20 * K * 10 * K, abs=0.001)    # the six loops tile the block exactly
 
 
-def test_a_sliver_just_wider_than_the_grid_between_loops_sharing_a_curve_remains():
-    """Remaining limit, kept visible: two well-formed loops that share a curve each sample it at their own tolerance.
-    At some grid phases the gap between the copies is just over 0.5 mm wide at one point, so it is not closed; the
-    round trip then reports it (test_the_remaining_sliver_is_reported_by_the_round_trip)."""
-    coarse = _engine(analogue(*WIDER), DEFAULT)[1]
-    assert _holes(coarse) == [2.125e-05]
-    assert _holes(_engine(analogue(*WIDER), FINE)[1]) == []
+def test_the_analogue_has_no_hole_at_any_of_many_grid_phases():
+    """The width rule this replaces left a sliver at 11 of 80 phases (WIDER is one); sampling the shared curves once
+    leaves none, in either reading, and three shared stretches are found each time (middle, west and east pairs)."""
+    for i in range(0, 80, 8):
+        e = analogue(100 + i * 0.0000913, 200 + i * 0.0000371)
+        for p in (DEFAULT, FINE):
+            g, joined, shared = _engine(e, p)
+            assert _holes(joined) == [] and len(shared) == 3
+    for p in (DEFAULT, FINE):
+        assert _holes(_engine(analogue(*WIDER), p)[1]) == []
 
 
 # ------------------------------------------------------------------ controls that must keep their result
@@ -299,49 +317,130 @@ def test_a_single_loop_with_islands_keeps_its_result():
 
 
 def test_adjacent_loops_sharing_straight_edges_keep_a_real_courtyard():
-    """Nine 10 m loops around an empty centre: the join creates the 10 m courtyard, which is kept; the shared straight
-    edges snap alike, so nothing is closed."""
+    """Nine 10 m loops around an empty centre: the 10 m courtyard is kept; no curve is shared."""
     loops = [("poly", _sq(10 * i, 10 * j, 10), 1) for i in range(3) for j in range(3) if (i, j) != (1, 1)]
-    rep = {}
-    g = hatch_polygon(entity_geoms(_hatch(loops), DEFAULT, 1.0)[0][1]["rings"], rep)
-    assert _holes(g) == [100.0] and rep == {}
+    g, joined, shared = _engine(_hatch(loops), DEFAULT)
+    assert _holes(joined) == [100.0] and shared == []
 
 
-@pytest.mark.parametrize("gap, kept", [(0.005, True), (0.0012, True), (0.0003, False)])
-def test_a_gap_left_by_adjacent_loops_is_closed_only_below_the_grid(gap, kept):
-    """Four loops around a square gap: a gap of 5 mm or 1.2 mm is kept as a hole; one of 0.3 mm, narrower than the
-    0.5 mm grid, is closed and reported."""
-    w = 10.0
-    loops = [("poly", [(0, 0), (w, 0), (w, w), (0, w)], 1),
-             ("poly", [(w + gap, 0), (2 * w + gap, 0), (2 * w + gap, w), (w + gap, w)], 1),
-             ("poly", [(0, w + gap), (w, w + gap), (w, 2 * w + gap), (0, 2 * w + gap)], 1),
-             ("poly", [(w + gap, w + gap), (2 * w + gap, w + gap), (2 * w + gap, 2 * w + gap), (w + gap, 2 * w + gap)], 1),
-             ("poly", [(w - 1, w - 1), (w + gap + 1, w - 1), (w + gap + 1, w), (w - 1, w)], 1),     # bridges that enclose
-             ("poly", [(w - 1, w + gap), (w + gap + 1, w + gap), (w + gap + 1, w + gap + 1), (w - 1, w + gap + 1)], 1),
-             ("poly", [(w - 1, w), (w, w), (w, w + gap), (w - 1, w + gap)], 1),
-             ("poly", [(w + gap, w), (w + gap + 1, w), (w + gap + 1, w + gap), (w + gap, w + gap)], 1)]
-    rep = {}
-    g = hatch_polygon(entity_geoms(_hatch(loops), DEFAULT, 1.0)[0][1]["rings"], rep)
-    assert (len(_holes(g)) == 1) is kept
-    assert (rep.get("join_slivers_closed", 0) == 1) is (not kept)
+def _courtyards(gaps, w=10.0):
+    """Loops in a row separated by gaps; above and below each gap a short bridge loop closes it into a courtyard."""
+    loops, x = [], 0.0
+    for gap in gaps + [None]:
+        loops.append(("poly", [(x, 0), (x + w, 0), (x + w, 10), (x, 10)], 1))
+        if gap is not None:
+            loops.append(("poly", [(x + w, 0), (x + w + gap, 0), (x + w + gap, 2), (x + w, 2)], 1))
+            loops.append(("poly", [(x + w, 8), (x + w + gap, 8), (x + w + gap, 10), (x + w, 10)], 1))
+            x += w + gap
+    return loops
 
 
-def test_closing_join_slivers_never_touches_a_holes_cut_out_of_a_part():
-    part = box(0, 0, 10, 10).difference(box(4, 4, 4.0003, 6))       # a 0.3 mm island cut out of a part
-    other = box(10, 0, 20, 10)
-    joined, n, _ = close_join_slivers(part.union(other), [part, other], 0.0005)
-    assert n == 0 and len(_holes(joined)) == 1
+def test_multiple_narrow_courtyards_between_valid_loops_are_all_kept():
+    """Courtyards 0.3 mm to 1 m wide: all kept, exactly as drawn. (Each path is snapped to the 0.5 mm grid as before,
+    so a 0.3 mm courtyard is written 0.5 mm wide and a 1.2 mm one 1.0 mm wide; that is unchanged here.)"""
+    gaps = [0.0003, 0.0005, 0.0012, 0.005, 1.0]
+    e = _hatch(_courtyards(gaps))
+    g, joined, shared = _engine(e, DEFAULT)
+    assert len(_holes(joined)) == len(gaps) and shared == [] and _unchanged(e)
+    assert _holes(joined) == _as_drawn(e)[0]
+
+
+def _arc_pair(offset):
+    """Two loops on either side of one arc: the right loop's arc is the left loop's, moved by `offset` (0 = the same)."""
+    def left(ep):
+        ep.add_line((0, 0), (5, 0))
+        ep.add_arc((5, 5), 5, 270, 450, ccw=True)
+        ep.add_line((5, 10), (0, 10))
+        ep.add_line((0, 10), (0, 0))
+
+    def right(ep):
+        ep.add_arc((5 + offset, 5), 5, 270, 450, ccw=True)
+        ep.add_line((5 + offset, 10), (20, 10))
+        ep.add_line((20, 10), (20, 0))
+        ep.add_line((20, 0), (5 + offset, 0))
+    return _hatch([("edge", left, 1), ("edge", right, 1)])
+
+
+def test_an_identical_curve_of_two_loops_is_sampled_once():
+    e = _arc_pair(0.0)
+    for p in (DEFAULT, FINE):
+        g, joined, shared = _engine(e, p)
+        assert [(i, j) for i, j, _ in shared] == [(0, 1)] and shared[0][2] == pytest.approx(math.pi * 5, rel=1e-3)
+        a, b = (Polygon(r) for r in g["rings"])
+        assert a.intersection(b).area == pytest.approx(0, abs=1e-9)          # one boundary: no overlap, no gap
+        assert _holes(joined) == [] and len(polygons_of(joined)) == 1
+
+
+@pytest.mark.parametrize("offset", [0.0002, 0.002])
+def test_a_distinct_nearby_curve_is_left_as_drawn(offset):
+    e = _arc_pair(offset)
+    g, joined, shared = _engine(e, DEFAULT)
+    assert shared == [] and _unchanged(e)
+
+
+def test_a_shared_curve_is_found_in_world_coordinates_under_a_mirrored_ocs():
+    """Edge coordinates are in the hatch's OCS; the proof and the rings use world coordinates (extrusion 0, 0, -1)."""
+    e = _arc_pair(0.0)
+    e.dxf.extrusion = (0, 0, -1)
+    g, joined, shared = _engine(e, DEFAULT)
+    assert [(i, j) for i, j, _ in shared] == [(0, 1)]
+    assert _holes(joined) == [] and len(polygons_of(joined)) == 1
+    assert min(x for r in g["rings"] for x, _ in r) < -19                # mirrored: x runs negative
+
+
+def test_many_loops_sharing_arcs_are_paired_in_bounded_work():
+    """120 strips in a row; each boundary between neighbours is one semicircular arc, drawn by both: 119 shared curves
+    found, one part, no hole, in bounded time."""
+    import time
+    n = 120
+
+    def strip(i):
+        def build(ep):
+            x0, x1 = 10.0 * i, 10.0 * (i + 1)
+            ep.add_line((x0, 0), (x1, 0))
+            if i < n - 1:
+                ep.add_arc((x1, 5), 5, 270, 450, ccw=True)              # right boundary, bulging right
+            else:
+                ep.add_line((x1, 0), (x1, 10))
+            ep.add_line((x1, 10), (x0, 10))
+            if i:
+                ep.add_arc((x0, 5), 5, 270, 450, ccw=False)             # left boundary: the previous strip's arc
+            else:
+                ep.add_line((x0, 10), (x0, 0))
+        return build
+    e = _hatch([("edge", strip(i), 1) for i in range(n)])
+    t = time.perf_counter()
+    g, joined, shared = _engine(e, DEFAULT)
+    took = time.perf_counter() - t
+    assert len(shared) == n - 1 and len(polygons_of(joined)) == 1 and _holes(joined) == []
+    assert took < 60, took
+
+
+def test_a_real_gap_next_to_a_corrected_spline_join_is_kept():
+    """The analogue (trimmed splines, shared curves) beside a separate pair of loops enclosing a 0.4 mm courtyard, in
+    one hatch: the spline joins are corrected and the courtyard is kept."""
+    e = analogue(*MITRA_PHASE)
+    for kind, pts, flags in _courtyards([0.0004]):
+        e.paths.add_polyline_path([(x + 120, y + 200) for x, y in pts], is_closed=True, flags=flags)
+    alone = _hatch(_courtyards([0.0004]))
+    for loop in alone.paths:
+        loop.vertices = [(x + 120, y + 200, b) for x, y, b in loop.vertices]
+    kept = _as_drawn(alone)[0]
+    assert len(kept) == 1
+    for p in (DEFAULT, FINE):
+        g, joined, shared = _engine(e, p)
+        assert len(g["trimmed_edges"]) == 2 and len(shared) == 3
+        assert _holes(joined) == kept                                   # the courtyard, exactly as drawn
 
 
 def test_many_adjacent_loops_join_in_bounded_work():
-    """400 adjacent loops: joined into one part, nothing closed."""
+    """400 adjacent loops sharing straight edges: joined into one part; no curve to share."""
     import time
     loops = [("poly", _sq(i, j, 1), 1) for i in range(20) for j in range(20)]
     e = _hatch(loops)
     t = time.perf_counter()
-    rep = {}
-    g = hatch_polygon(entity_geoms(e, DEFAULT, 1.0)[0][1]["rings"], rep)
-    assert len(polygons_of(g)) == 1 and _holes(g) == [] and rep == {}
+    g, joined, shared = _engine(e, DEFAULT)
+    assert len(polygons_of(joined)) == 1 and _holes(joined) == [] and shared == []
     assert time.perf_counter() - t < 30
 
 
@@ -405,6 +504,6 @@ def test_corrupted_output_of_the_fixed_hatch_is_still_rejected(export, tmp_path)
         assert _rt(export, path), name
 
 
-def test_the_remaining_sliver_is_reported_by_the_round_trip(tmp_path_factory):
+def test_where_the_width_rule_left_a_sliver_the_export_now_passes(tmp_path_factory):
     ex = _export(tmp_path_factory, "trim_wider", "single", WIDER)
-    assert _rt(ex) == ["1 hole(s) written that the source does not have"]
+    assert _rt(ex) == []

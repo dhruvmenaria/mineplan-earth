@@ -128,18 +128,8 @@ def entity_geoms(e, params=DEFAULT, u=1.0, area_rel=None):
             out.append(("ring" if (closed or gap < 1e-6) and len(pts) > 3 else "line", pts))
         return out
     if t == "HATCH":
-        rings = []
-        trimmed = []
-        for i, bp in enumerate(e.paths):
-            try:
-                hp = hatch_boundary_path(bp, e, params.vertex_dedup_m * u, trimmed, i)
-                pts = _flat_adaptive(hp, dist, True, rel)
-                if len(pts) >= 3:
-                    if math.dist(pts[0], pts[-1]) > 1e-6:
-                        pts = pts + [pts[0]]
-                    rings.append(pts)
-            except Exception:  # malformed boundary path: reported by the audit
-                pass
+        paths, trimmed, shared = hatch_rings(e, params, u, area_rel=area_rel)
+        rings = [pts for _, pts, _ in paths if pts is not None]       # a malformed path is reported by the audit
         lines = []
         if not e.dxf.solid_fill:
             # ezdxf jiggles the pattern origin with random(); seed it from the handle so the
@@ -162,6 +152,8 @@ def entity_geoms(e, params=DEFAULT, u=1.0, area_rel=None):
             "solid": bool(e.dxf.solid_fill)}
         if trimmed:
             data["trimmed_edges"] = trimmed     # (path, edge, overshoot in drawing units), disclosed by classify
+        if shared:
+            data["shared_curves"] = shared      # (path, path, length in drawing units) sampled once, disclosed
         return [("hatch", data)]
     return []
 
@@ -200,19 +192,9 @@ def safe_union(geoms):
                                 else set_precision(g, 0.01) for g in geoms])
 
 
-HATCH_GRID = 0.0005          # drawing units: each repaired boundary path is snapped to this grid
-
-
-def hatch_polygon(rings, report=None):
-    """Outer ring + islands -> one polygon with holes (never overlapping polygons).
-
-    Paths that hold no point of each other each start a part, and the parts are joined. Adjacent boundary paths that
-    share an edge each sample and snap their own copy of it, so the join can enclose a sliver between the two copies
-    that no path has and the drawing does not have (Mitra 1142A / 13CA7, 10 December 2026: 0.1-0.2 mm wide, moving
-    with the sampling and with the grid phase). A hole of the join that is in no part and is narrower than the grid
-    everywhere is therefore closed; an island cut out of a part, and any hole wider than the grid, are kept. report
-    (a dict) receives the number and total area of closed slivers."""
-    polys = [set_precision(Polygon(r).buffer(0), HATCH_GRID) for r in rings if len(r) >= 4]
+def hatch_polygon(rings):
+    """Outer ring + islands -> one polygon with holes (never overlapping polygons)."""
+    polys = [set_precision(Polygon(r).buffer(0), 0.0005) for r in rings if len(r) >= 4]
     polys = [p for p in polys if p.area > 1e-6]
     if not polys:
         return None
@@ -225,44 +207,129 @@ def hatch_polygon(rings, report=None):
                 break
         else:
             res.append(p)
-    joined = safe_union(res)
-    if len(res) > 1:
-        joined, n, area = close_join_slivers(joined, res, HATCH_GRID)
-        if n and report is not None:
-            report["join_slivers_closed"] = n
-            report["join_sliver_area"] = area
-    return joined
+    return safe_union(res)
 
 
-def close_join_slivers(joined, parts, grid):
-    """(joined with the slivers its join created closed, number closed, their area). A sliver: a hole of the join
-    that lies in no hole of any part (the parts meet around it) and in which no disc of diameter `grid` fits."""
-    from shapely.geometry import MultiPolygon
-    own = [Polygon(r) for p in parts for q in polygons_of(p) for r in q.interiors]
-    out, n, area = [], 0, 0.0
-    for q in polygons_of(joined):
-        holes = []
-        for r in q.interiors:
-            h = Polygon(r)
-            if not any(o.contains(h.representative_point()) for o in own) and h.buffer(-grid / 2).is_empty:
-                n += 1
-                area += h.area
+SAME_CURVE_M = 1e-6          # two curved edges this close everywhere along a stretch are one source curve there
+SHARED_STRETCH_M = 0.01      # shorter coincidences (curves that cross or touch) are not a shared boundary
+
+
+def hatch_rings(e, params=DEFAULT, u=1.0, area_rel=None):
+    """The boundary paths of a HATCH flattened as util.entity_geoms uses them.
+
+    -> ([(path index, ring or None, error)], trimmed [(path, edge, overshoot)], shared [(path, path, length)]).
+
+    Each path is flattened on its own, so where two loops share a boundary curve (adjacent regions of one hatch), each
+    loop samples its own copy at its own tolerance and the two polylines differ; snapped and joined, they can enclose
+    slivers that no loop and no drawing has (Mitra 1142A / 13CA7, 10 December 2026). Where two curved edges of different
+    loops are proven to be the same source curve - densely sampled, they lie within SAME_CURVE_M of each other along a
+    stretch of at least SHARED_STRETCH_M - the later loop takes the earlier loop's vertices along that stretch, so both
+    use one sampling of it. Nothing is closed or filled: a gap between boundaries that are not the same curve, however
+    narrow, is left exactly as drawn."""
+    dist = params.curve_sagitta_m * u
+    rel = area_rel if area_rel is not None else params.roundtrip_area_pct / 100 / 2
+    out, trimmed, curves = [], [], []
+    many = len(e.paths) > 1
+    for i, bp in enumerate(e.paths):
+        try:
+            hp = hatch_boundary_path(bp, e, params.vertex_dedup_m * u, trimmed, i, curves if many else None)
+            pts = _flat_adaptive(hp, dist, True, rel)
+            if len(pts) < 3:
+                out.append((i, None, "fewer than 3 positions"))
                 continue
-            holes.append(r)
-        out.append(q if len(holes) == len(q.interiors) else Polygon(q.exterior, holes))
-    if not n:
-        return joined, 0, 0.0
-    return (out[0] if joined.geom_type == "Polygon" else MultiPolygon(out)), n, area
+            if math.dist(pts[0], pts[-1]) > 1e-6:
+                pts = pts + [pts[0]]
+            out.append((i, pts, None))
+        except Exception as exc:  # malformed boundary path: reported by the audit
+            out.append((i, None, f"{type(exc).__name__}: {exc}"))
+    shared = _sample_shared_curves(out, curves, e, SAME_CURVE_M * u, SHARED_STRETCH_M * u, dist) if len(curves) > 1 else []
+    return out, trimmed, shared
 
 
-def hatch_boundary_path(bp, e, tol, trimmed=None, index=None):
+def _sample_shared_curves(paths, curves, e, same, stretch_min, dist):
+    """Make loops that share a proven source curve use one sampling of it (see hatch_rings). Changes `paths` in place.
+    -> [(earlier path, later path, stretch length)]. Each curve is sampled densely (within same / 4 of itself) and its
+    segments indexed, so a point's distance to a curve is one nearest-segment lookup."""
+    import numpy as np
+    import shapely
+    cache = {}
+
+    def dense(k):
+        """(points, segment tree) of the curve alone: ezdxf closes a single-edge path with a straight line back to its
+        start, which is not part of the curve and is left out."""
+        if k not in cache:
+            seg = curves[k][2]
+            pts = [(v.x, v.y) for v in seg.flattening(distance=same / 4)]
+            cmds = seg.commands()
+            if cmds and cmds[-1].type == ezpath.Command.LINE_TO and len(pts) > 2:
+                pts = pts[:-1]
+            arr = np.asarray(pts, dtype=float)
+            cache[k] = (arr, shapely.STRtree(shapely.linestrings(np.stack([arr[:-1], arr[1:]], axis=1))))
+        return cache[k]
+
+    def nearest(k, pts):
+        """(distance, nearest segment index) of each point to curve k, in the points' order."""
+        pts = np.asarray(pts, dtype=float)
+        (src, seg), d = dense(k)[1].query_nearest(shapely.points(pts), return_distance=True, all_matches=False)
+        dist_, idx = np.full(len(pts), np.inf), np.zeros(len(pts), dtype=int)
+        dist_[src], idx[src] = d, seg
+        return dist_, idx
+    rings = {i: pts for i, pts, _ in paths if pts is not None}
+    # candidate pairs: curves of different loops whose boxes (widened by the sampling tolerance) meet
+    tree = shapely.STRtree([shapely.box(*c[3]) for c in curves])
+    left, right = tree.query(shapely.box(*(np.array([c[3] for c in curves]).T
+                                           + np.array([[-dist], [-dist], [dist], [dist]]))))
+    pairs = sorted({(int(x), int(y)) for x, y in zip(left, right) if curves[x][0] < curves[y][0]})
+    done = []
+    for a, b in pairs:
+        pa, pb = curves[a][0], curves[b][0]
+        if pa not in rings or pb not in rings:
+            continue
+        coords = dense(b)[0]
+        on = np.flatnonzero(nearest(a, coords)[0] <= same)
+        if len(on) < 2 or on[-1] - on[0] + 1 != len(on):
+            continue                                          # no single coincident stretch: both stay as drawn
+        stretch = LineString(coords[on[0]:on[-1] + 1])
+        if stretch.length < stretch_min:
+            continue
+
+        def on_stretch(pts):
+            d, idx = nearest(b, pts)
+            return (d <= same) & (idx >= on[0]) & (idx < on[-1])
+        ring = rings[pb][:-1]
+        flags = list(on_stretch(ring))
+        starts = [k for k in range(len(ring)) if flags[k] and not flags[k - 1]]
+        ref = [q for q, f in zip(rings[pa][:-1], on_stretch(rings[pa][:-1])) if f]
+        if len(starts) != 1 or len(ref) < 2:
+            continue                                          # the loop does not run along the stretch once
+        k0 = starts[0]
+        ring, flags = ring[k0:] + ring[:k0], flags[k0:] + flags[:k0]
+        run = flags.index(False) if False in flags else len(flags)
+        first, last = ring[0], ring[run - 1]
+        t0, t1 = stretch.project(Point(first)), stretch.project(Point(last))
+        lo, hi = min(t0, t1), max(t0, t1)
+        inner = sorted((stretch.project(Point(q)), q) for q in ref)
+        inner = [q for t, q in inner if lo + same < t < hi - same]
+        if t0 > t1:
+            inner.reverse()
+        new = [first] + inner + [last] + ring[run:]
+        rings[pb] = new + [new[0]]
+        done.append((pa, pb, stretch.length))
+    if done:
+        for k, (i, pts, err) in enumerate(paths):
+            if pts is not None:
+                paths[k] = (i, rings[i], err)
+    return done
+
+
+def hatch_boundary_path(bp, e, tol, trimmed=None, index=None, curves=None):
     """ezdxf path of one hatch boundary path. In an edge path, a spline edge that runs past the loop's corners (both
     neighbouring corners lie on its curve within tol, but not at its ends) is replaced by the exact piece between those
     corners, in the loop's direction. Joined as drawn, the extra curve and the straight joins back to the corners make
     the loop cross itself and add or remove thin lenses beside the curve (Mitra 1142A / 13CA7: splines stored whole and
     reversed, 7.6 cm and 84 cm past the corners, while the neighbouring loop uses the trimmed pieces). An edge whose
     ends already meet its neighbours, and every other path, is used exactly as drawn. trimmed collects
-    (index, edge, overshoot)."""
+    (index, edge, overshoot); curves collects (index, edge, its own path, bounding box) of every curved edge."""
     from ezdxf.entities.boundary_paths import EdgePath
     if isinstance(bp, EdgePath) and len(bp.edges) > 1:
         edges, done = _trim_spline_edges(list(bp.edges), tol)
@@ -273,6 +340,13 @@ def hatch_boundary_path(bp, e, tol, trimmed=None, index=None):
             if trimmed is not None:
                 trimmed.extend((index, j, over) for j, over in done)
             bp = fixed
+    if curves is not None and isinstance(bp, EdgePath):
+        from ezdxf.entities.boundary_paths import ArcEdge, EllipseEdge, SplineEdge
+        for j, ed in enumerate(bp.edges):
+            if isinstance(ed, (ArcEdge, EllipseEdge, SplineEdge)):
+                seg = ezpath.from_hatch_edge_path([ed], ocs=e.ocs(), elevation=e.dxf.elevation.z)
+                box = ezpath.bbox([seg])
+                curves.append((index, j, seg, (box.extmin.x, box.extmin.y, box.extmax.x, box.extmax.y)))
     return ezpath.from_hatch_boundary_path(bp, ocs=e.ocs(), elevation=e.dxf.elevation.z)
 
 
