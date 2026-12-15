@@ -346,23 +346,29 @@ class Project:
         return out
 
     def edit(self, uid, **fields):
-        allowed = {"name", "category", "note", "coords"}
+        """Change name, category, note, or the geometry (coords, and holes of a polygon). A changed geometry of an
+        accepted feature returns it to draft (it must be reviewed again); changing only the words does not."""
+        allowed = {"name", "category", "note", "coords", "holes"}
         bad = set(fields) - allowed
         if bad:
             raise SurveyError(f"Cannot edit {', '.join(sorted(bad))}.")
         f = self.feature(uid)
-        new = dict(name=f.name, category=f.category, note=f.note, coords=f.coords)
+        if "holes" in fields and f.kind != "polygon" and fields["holes"]:
+            raise SurveyError("Only a polygon can have holes.")
+        new = dict(name=f.name, category=f.category, note=f.note, coords=f.coords, holes=f.holes)
         new.update({k: (v.strip() if isinstance(v, str) else v) for k, v in fields.items()})
         info = self.source
-        new["coords"] = validate(f.kind, new["coords"], info.width, info.height)
-        if f.kind == "polygon" and f.holes:
-            validate_holes(new["coords"], f.holes, info.width, info.height)
-        status = "draft" if (new["coords"] != f.coords and f.status == "accepted") else f.status
+        new["coords"] = [list(p) for p in validate(f.kind, new["coords"], info.width, info.height)]
+        new["holes"] = ([[list(p) for p in r] for r in validate_holes(new["coords"], new["holes"], info.width, info.height)]
+                        if f.kind == "polygon" else [])
+        moved = new["coords"] != [list(p) for p in f.coords] or new["holes"] != [[list(p) for p in r] for r in f.holes]
+        status = "draft" if (moved and f.status == "accepted") else f.status
         with self._tx():
-            self.con.execute("UPDATE features SET name=?, category=?, note=?, coords=?, status=?, modified=?, "
+            self.con.execute("UPDATE features SET name=?, category=?, note=?, coords=?, holes=?, status=?, modified=?, "
                              "revision=revision+1 WHERE uid=?",
-                             (new["name"], new["category"], new["note"], json.dumps(new["coords"]), status, _now(), uid))
-            self._log(uid, "edit", {"before": f.to_dict(), "after": new,
+                             (new["name"], new["category"], new["note"], json.dumps(new["coords"]),
+                              json.dumps(new["holes"]), status, _now(), uid))
+            self._log(uid, "edit", {"before": f.to_dict(), "after": new, "geometry_changed": moved,
                                     "status_reset": status != f.status})
         return status
 

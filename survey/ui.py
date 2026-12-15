@@ -17,6 +17,7 @@ from survey import available
 
 TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"))
 PROPOSAL_COLOUR = "#1565c0"
+EDIT_COLOUR = "#7b1fa2"
 COLOURS = {"draft": "#f28c28", "accepted": "#1f9d55", "rejected": "#8a8a8a"}
 
 
@@ -79,9 +80,11 @@ class MapView(tk.Canvas):
         self.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, +1))
         self.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, -1))
         self.bind("<Motion>", self._hover)
-        self.bind("<Escape>", lambda e: self.cancel_draft())
-        self.bind("<BackSpace>", lambda e: self.undo_vertex())
-        self.bind("<Return>", lambda e: self.finish())
+        self.bind("<Escape>", lambda e: self.page.cancel_edit() if self.editing else self.cancel_draft())
+        self.bind("<BackSpace>", lambda e: self.delete_vertex() if self.editing else self.undo_vertex())
+        self.bind("<Delete>", lambda e: self.delete_vertex() if self.editing else None)
+        self.bind("<Return>", lambda e: self.page.save_edit() if self.editing else self.finish())
+        self.edit = None
         self.bind("<KeyPress-plus>", lambda e: self.zoom_at(self.winfo_width() / 2, self.winfo_height() / 2, +1))
         self.bind("<KeyPress-minus>", lambda e: self.zoom_at(self.winfo_width() / 2, self.winfo_height() / 2, -1))
         self.after(self.POLL_MS, self._poll)
@@ -94,6 +97,7 @@ class MapView(tk.Canvas):
         self.draft = []
         self.selected = None
         self.proposal = None                     # never show another image's proposal
+        self.edit = None
         worker = ss.worker if ss else None
         self.session_id = worker.session_id if worker else None
         if ss and ss.info and worker:
@@ -183,6 +187,7 @@ class MapView(tk.Canvas):
         self.move("feat", dx, dy)
         self.move("draft", dx, dy)
         self.move("proposal", dx, dy)
+        self.move("edit", dx, dy)
         self.move("assistbox", dx, dy)
         self.request(overlay=False)
 
@@ -259,9 +264,12 @@ class MapView(tk.Canvas):
         self.delete("draft")
         self.delete("proposal")
         for f in self.features:
+            if self.editing and f.uid == self.edit["uid"]:
+                continue                         # shown by the edit overlay instead
             self._draw_feature(f)
         self._draw_proposal()
         self._draw_draft()
+        self._draw_edit()
 
     def set_proposal(self, proposal):
         self.proposal = proposal
@@ -322,11 +330,37 @@ class MapView(tk.Canvas):
     def _press(self, e):
         self.focus_set()
         self._drag = (e.x, e.y, e.x, e.y)
+        if self.editing:
+            ed = self.edit
+            hit = self._edit_hit(e.x, e.y)
+            ed["drag"] = None
+            if hit and hit[0] == "v":                  # grab a vertex
+                ed["sel"] = ed["drag"] = (hit[1], hit[2])
+            elif hit and hit[0] == "m":                # grab a midpoint: a new vertex there
+                r, i = hit[1], hit[2]
+                ring = ed["rings"][r]
+                a, b = ring[i], ring[(i + 1) % len(ring)]
+                ring.insert(i + 1, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+                ed["sel"] = ed["drag"] = (r, i + 1)
+            self._draw_edit()
+            self.page.edit_changed()
 
     def _motion_drag(self, e):
         if self._drag is None:
             return
         left_only = e.state & 0x0100 and not (e.state & 0x0400 or e.state & 0x0200)
+        if self.editing and left_only and self.edit["drag"] is not None:
+            r, i = self.edit["drag"]
+            x, y = self.screen_to_px(e.x, e.y)
+            info = self.ss.info
+            self.edit["rings"][r][i] = [min(max(x, 0.0), float(info.width)), min(max(y, 0.0), float(info.height))]
+            self._draw_edit()
+            return
+        if self.editing and left_only:                 # left drag on empty space pans while editing
+            x0, y0, lx, ly = self._drag
+            self.pan_by(e.x - lx, e.y - ly)
+            self._drag = (x0, y0, e.x, e.y)
+            return
         if self.tool == "assist" and left_only:        # left drag with Assist: the box to look in
             x0, y0, _lx, _ly = self._drag
             self.delete("assistbox")
@@ -352,6 +386,14 @@ class MapView(tk.Canvas):
             return
         x0, y0, _lx, _ly = self._drag
         self._drag = None
+        if self.editing:
+            was_drag = self.edit["drag"] is not None
+            self.edit["drag"] = None
+            if was_drag:
+                self.page.edit_changed()
+            elif abs(e.x - x0) > 3 or abs(e.y - y0) > 3:
+                self.request()
+            return
         if self.tool == "assist":
             self.delete("assistbox")
             if abs(e.x - x0) > 6 and abs(e.y - y0) > 6:
@@ -388,6 +430,86 @@ class MapView(tk.Canvas):
             self.page.pointer(x, y)
             if self.draft and self.tool in ("line", "polygon"):
                 self._draw_draft(pointer=(e.x, e.y))
+
+    # ------------------------------------------------------------------ vertex editing
+    @property
+    def editing(self):
+        return getattr(self, "edit", None) is not None
+
+    def start_edit(self, feature):
+        """Edit the geometry of `feature` on the map (nothing is saved until the page saves it)."""
+        import copy
+        self.cancel_draft()
+        rings = [[list(map(float, p)) for p in feature.coords]] + [[list(map(float, p)) for p in r] for r in feature.holes]
+        self.edit = {"uid": feature.uid, "kind": feature.kind, "rings": rings, "orig": copy.deepcopy(rings),
+                     "sel": None, "drag": None}
+        self.redraw_overlay()
+
+    def stop_edit(self):
+        self.edit = None
+        self.delete("edit")
+        self.redraw_overlay()
+
+    def edit_dirty(self):
+        return self.editing and self.edit["rings"] != self.edit["orig"]
+
+    def _draw_edit(self):
+        self.delete("edit")
+        ed = getattr(self, "edit", None)
+        if not ed:
+            return
+        for r, ring in enumerate(ed["rings"]):
+            pts = [self.px_to_screen(x, y) for x, y in ring]
+            flat = [v for p in pts for v in p]
+            if ed["kind"] == "polygon" and len(pts) >= 3:
+                self.create_polygon(*flat, outline=EDIT_COLOUR, fill="", width=2, dash=() if r == 0 else (4, 3),
+                                    tags=("edit",))
+            elif ed["kind"] == "line" and len(pts) >= 2:
+                self.create_line(*flat, fill=EDIT_COLOUR, width=2, tags=("edit",))
+            if ed["kind"] != "point":                  # small circles between vertices: drag one to add a vertex
+                n = len(pts)
+                for i in range(n if ed["kind"] == "polygon" else n - 1):
+                    (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
+                    mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+                    self.create_oval(mx - 4, my - 4, mx + 4, my + 4, outline=EDIT_COLOUR, fill="white",
+                                     tags=("edit", f"em:{r}:{i}"))
+            for i, (x, y) in enumerate(pts):
+                k = 6 if ed["sel"] == (r, i) else 5
+                self.create_rectangle(x - k, y - k, x + k, y + k, outline="white",
+                                      fill="#ffb300" if ed["sel"] == (r, i) else EDIT_COLOUR, tags=("edit", f"ev:{r}:{i}"))
+
+    def _edit_hit(self, sx, sy):
+        """('v', ring, index) for a vertex handle under the pointer, ('m', ring, index) for a midpoint, or None."""
+        mid = None
+        for item in reversed(self.find_overlapping(sx - 6, sy - 6, sx + 6, sy + 6)):
+            for t in self.gettags(item):
+                if t.startswith("ev:"):
+                    return ("v",) + tuple(int(v) for v in t[3:].split(":"))
+                if t.startswith("em:") and mid is None:
+                    mid = ("m",) + tuple(int(v) for v in t[3:].split(":"))
+        return mid
+
+    def delete_vertex(self):
+        """Remove the selected vertex; a hole that would keep fewer than three vertices is removed instead."""
+        ed = self.edit
+        if not ed or ed["sel"] is None:
+            self.page.set_status("Select a vertex first (click its square).")
+            return
+        r, i = ed["sel"]
+        ring = ed["rings"][r]
+        need = {"point": 1, "line": 2, "polygon": 3}[ed["kind"]]
+        if len(ring) <= need:
+            if ed["kind"] == "polygon" and r > 0:
+                del ed["rings"][r]
+                self.page.set_status("The hole had three vertices: the hole was removed.")
+            else:
+                self.page.set_status(f"A {ed['kind']} needs at least {need} vertices; this one cannot be removed.")
+                return
+        else:
+            del ring[i]
+        ed["sel"] = None
+        self._draw_edit()
+        self.page.edit_changed()
 
     # ------------------------------------------------------------------ drawing
     def set_tool(self, tool):
@@ -674,6 +796,13 @@ class SurveyMapPage(Page):
         self.prop_accept = ttk.Button(self.prop_bar, text="Accept as draft", style="Soft.TButton",
                                       command=lambda: self.decide("accept"))
         self.prop_accept.pack(side="right", padx=2)
+        # editing a feature's vertices (shown only while editing)
+        self.edit_bar = tk.Frame(self, bg="#f3e8f8", padx=8, pady=4)
+        self.edit_text = tk.Label(self.edit_bar, anchor="w", justify="left", wraplength=640, bg="#f3e8f8", fg="#4a148c")
+        self.edit_text.pack(side="left", fill="x", expand=True)
+        ttk.Button(self.edit_bar, text="Cancel", command=self.cancel_edit).pack(side="right", padx=2)
+        ttk.Button(self.edit_bar, text="Delete vertex", command=lambda: self.view.delete_vertex()).pack(side="right", padx=2)
+        ttk.Button(self.edit_bar, text="Save shape", style="Soft.TButton", command=self.save_edit).pack(side="right", padx=2)
         # fixed-height lines first, from the bottom: on a small screen the map shrinks, never these
         self.readout = ttk.Label(self, text="", style="Muted.TLabel")
         self.readout.pack(side="bottom", anchor="w", pady=(2, 0))
@@ -715,9 +844,11 @@ class SurveyMapPage(Page):
         self.btn_draft = ttk.Button(btns, text="Back to draft", command=lambda: self.mark("draft"))
         self.btn_delete = ttk.Button(btns, text="Delete", command=self.delete, style="Danger.TButton")
         self.btn_zoom = ttk.Button(btns, text="Zoom to", command=self.zoom_to)
-        for i, b in enumerate((self.btn_save, self.btn_accept, self.btn_reject, self.btn_draft, self.btn_delete, self.btn_zoom)):
-            b.grid(row=i // 3, column=i % 3, sticky="ew", padx=1, pady=1)
-        for c in range(3):
+        self.btn_edit = ttk.Button(btns, text="Edit shape", command=self.start_edit)
+        for i, b in enumerate((self.btn_save, self.btn_accept, self.btn_reject, self.btn_edit, self.btn_draft,
+                               self.btn_delete, self.btn_zoom)):
+            b.grid(row=i // 4, column=i % 4, sticky="ew", padx=1, pady=1)
+        for c in range(4):
             btns.columnconfigure(c, weight=1)
         self.selected = None
         self._attached = None
@@ -776,6 +907,8 @@ class SurveyMapPage(Page):
 
     # features
     def _tool(self):
+        if self.view.editing:
+            self.cancel_edit()
         self.view.set_tool(self.tool.get())
         tips = {"assist": "Assist: drag a box around an object, or click inside it. A proposal (blue dashed) is grown from "
                           "similar colours — check it, then Accept as draft, Reject or Discard. Right-drag pans.",
@@ -798,6 +931,62 @@ class SurveyMapPage(Page):
         self.selected = uid
         self.shell.refresh()
         self._load_selection()
+
+    # vertex editing
+    def start_edit(self):
+        if not self.selected or self.app.busy:
+            return
+        f = self.ss.project.feature(self.selected)
+        if self.tool.get() != "pan":
+            self.tool.set("pan")
+            self.view.set_tool("pan")
+        self.view.start_edit(f)
+        if not self.edit_bar.winfo_ismapped():
+            self.edit_bar.pack(fill="x", after=self.zoom_lbl, pady=(2, 2))
+        self.edit_changed()
+        self._buttons()
+        self.view.focus_set()
+
+    def edit_changed(self):
+        ed = self.view.edit
+        if not ed:
+            return
+        n = sum(len(r) for r in ed["rings"])
+        what = {"point": "Drag the point.", "line": "Drag a vertex; drag a small circle to add one.",
+                "polygon": "Drag a vertex; drag a small circle to add one."}[ed["kind"]]
+        f = self.ss.project.feature(ed["uid"])
+        self.edit_text.configure(text=(
+            f"Editing {f.kind} '{f.name}' ({n} vertices{', ' + str(len(ed['rings']) - 1) + ' hole(s)' if len(ed['rings']) > 1 else ''}"
+            f"{', unsaved changes' if self.view.edit_dirty() else ''}). {what} Select a vertex and press Delete to remove "
+            "it. Enter saves, Esc cancels."
+            + (" Saving a new shape returns this ACCEPTED feature to draft for review." if f.status == "accepted" else "")))
+
+    def save_edit(self):
+        ed = self.view.edit
+        if not ed:
+            return
+        uid, kind, rings = ed["uid"], ed["kind"], ed["rings"]
+        try:
+            before = self.ss.project.feature(uid).status
+            status = self.ss.project.edit(uid, coords=rings[0], **({"holes": rings[1:]} if kind == "polygon" else {}))
+        except Exception as exc:                     # SurveyError: crossing edges, a hole outside, …
+            messagebox.showerror("Shape not saved", f"{exc}\n\nKeep editing, or Cancel to return to the saved shape.",
+                                 parent=self)
+            return
+        self.view.stop_edit()
+        self.edit_bar.pack_forget()
+        self.set_status("Shape saved." + (" It was accepted, so it is a DRAFT again: review and Accept it."
+                                           if before == "accepted" and status == "draft" else ""))
+        self.shell.refresh()
+        self._load_selection()
+
+    def cancel_edit(self):
+        if not self.view.editing:
+            return
+        self.view.stop_edit()
+        self.edit_bar.pack_forget()
+        self.set_status("Edit cancelled: the saved shape is unchanged.")
+        self._buttons()
 
     # assisted proposals (M2)
     def assist(self, box, seeds):
@@ -876,6 +1065,8 @@ class SurveyMapPage(Page):
         self._load_selection()
 
     def select(self, uid):
+        if self.view.editing and uid != self.view.edit["uid"]:
+            self.cancel_edit()                      # another feature chosen: leave the edit without saving
         self.selected = uid
         if uid and self.tree.exists(uid):
             self.tree.selection_set(uid)
@@ -948,6 +1139,7 @@ class SurveyMapPage(Page):
         self.btn_draft.configure(state=st(f and f.status != "draft"))
         self.btn_delete.configure(state=st(f))
         self.btn_zoom.configure(state=st(f))
+        self.btn_edit.configure(state=st(f and not self.view.editing))
 
     def save_details(self):
         if not self.selected:
@@ -982,6 +1174,8 @@ class SurveyMapPage(Page):
     def delete(self):
         if not self.selected:
             return
+        if self.view.editing:
+            self.cancel_edit()
         f = self.ss.project.feature(self.selected)
         if not messagebox.askyesno("Delete feature", f"Delete {f.kind} '{f.name}'? It stays in the project history.",
                                    parent=self):
@@ -1008,6 +1202,7 @@ class SurveyMapPage(Page):
         if self._attached != (id(ss.project), sid):
             self._attached = (id(ss.project), sid)
             self.view.attach(ss)
+            self.edit_bar.pack_forget()
             self.selected = None
             self.f_cat.set("")                      # nothing carried over from a previous image
             self._load_selection()

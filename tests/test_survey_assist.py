@@ -159,3 +159,29 @@ def test_an_m1_project_file_is_migrated_once_and_keeps_its_work(tmp_path):
     p = Project.open(path)                                                   # opening again does not migrate again
     assert len([h for h in p.history() if h["action"] == "migrate"]) == 1
     p.close()
+
+
+def test_editing_words_keeps_acceptance_editing_geometry_returns_to_draft(tmp_path):
+    info = raster.inspect(scene(tmp_path / "s.tif"))
+    proj = Project.create(tmp_path / "p" / "s.mpsurvey", info, geo.from_source(info))
+    outer = [(100, 100), (300, 100), (300, 300), (100, 300)]
+    hole = [(150, 150), (200, 150), (200, 200), (150, 200)]
+    uid = proj.add_feature("polygon", outer, holes=[hole], name="pit")
+    proj.set_status(uid, "accepted")
+    assert proj.edit(uid, name="pit A", note="checked") == "accepted"        # words only: still accepted
+    moved_hole = [(160, 160), (210, 160), (210, 210), (160, 210)]
+    assert proj.edit(uid, holes=[moved_hole]) == "draft"                     # a moved hole is a new shape
+    f = proj.feature(uid)
+    assert f.holes == [[list(p) for p in moved_hole]] and f.name == "pit A"
+    with pytest.raises(SurveyError):
+        proj.edit(uid, coords=[(100, 100), (300, 300), (300, 100), (100, 300)])   # crossing edges refused
+    with pytest.raises(SurveyError):
+        proj.edit(uid, coords=[(100, 100), (140, 100), (140, 140), (100, 140)])   # the hole would fall outside
+    assert proj.feature(uid).coords == [list(p) for p in outer]              # unchanged after refusals
+    assert proj.edit(uid, holes=[]) == "draft" and proj.feature(uid).holes == []
+    edits = [h["detail"] for h in proj.history(uid) if h["action"] == "edit"]
+    assert [e["geometry_changed"] for e in edits] == [False, True, True]
+    line = proj.add_feature("line", [(10, 10), (50, 50)])
+    with pytest.raises(SurveyError):
+        proj.edit(line, holes=[hole])
+    proj.close()

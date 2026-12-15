@@ -225,7 +225,7 @@ def test_unpositioned_image_stays_in_image_space_until_positioning_is_supplied(s
     try:                                                              # banner shown: the review controls still fit
         for w, h in ((1366, 728), tuple(app.wm_minsize())):
             _resize(app, w, h)
-            for wid in (page.btn_save, page.btn_accept, page.btn_reject, page.btn_draft, page.btn_delete, page.btn_zoom,
+            for wid in (page.btn_save, page.btn_accept, page.btn_reject, page.btn_draft, page.btn_delete, page.btn_zoom, page.btn_edit,
                         page.readout, page.status, page.banner, page.zoom_lbl, shell.primary_btn, shell.cancel_button):
                 x, y = wid.winfo_rootx() - app.winfo_rootx(), wid.winfo_rooty() - app.winfo_rooty()
                 assert wid.winfo_ismapped() and x >= 0 and y >= 0, (str(wid), w, h)
@@ -353,3 +353,80 @@ def test_assisted_proposal_accept_reject_and_resume_in_the_app(shell, tmp_path):
     page.assist(box, [(320, 220)])                                    # still rejected after reopening
     _pump(app)
     assert "was rejected on" in page.status.cget("text") and page.proposal["uid"] == pending
+
+
+def test_vertex_editing_with_the_mouse(shell, tmp_path):
+    """Edit shape: drag a vertex, drag a midpoint to add one, delete a vertex with the Delete key, Esc cancels, a
+    crossing shape is refused and the saved shape kept, saving an accepted feature returns it to draft."""
+    app = shell.app
+    img = SS.scene(tmp_path / "edit.tif")
+    shell.open_survey_image(str(img), project_path=str(tmp_path / "ed" / "edit.mpsurvey"))
+    shell.show("survey_map")
+    page = shell.pages["survey_map"]
+    view = page.view
+    _show(app)                                                        # mouse events need a mapped canvas
+    try:
+        _resize(app, 1366, 728)
+        _pump(app, timeout=30, until=_all_tiles(view))
+        proj = shell.survey.project
+        uid = proj.add_feature("polygon", [(100, 100), (200, 100), (200, 200), (100, 200)], name="block")
+        proj.set_status(uid, "accepted")
+        shell.refresh()
+        view.set_view(0, 165, 150)                                    # native: 1 screen px = 1 image px
+        _pump(app, settle=0.2)
+        assert view.view_size()[1] > 200
+        page.select(uid)
+        page.start_edit()
+        assert view.editing and page.edit_bar.winfo_manager() == "pack" and str(page.btn_edit["state"]) == "disabled"
+
+        def drag(x0, y0, x1, y1):
+            a, b = view.px_to_screen(x0, y0)
+            c, d = view.px_to_screen(x1, y1)
+            view.event_generate("<ButtonPress-1>", x=round(a), y=round(b))
+            view.event_generate("<B1-Motion>", x=round((a + c) / 2), y=round((b + d) / 2), state=0x0100)
+            view.event_generate("<B1-Motion>", x=round(c), y=round(d), state=0x0100)
+            view.event_generate("<ButtonRelease-1>", x=round(c), y=round(d))
+            app.update()
+
+        def near(p, q):
+            return abs(p[0] - q[0]) <= 1 and abs(p[1] - q[1]) <= 1
+
+        drag(200, 100, 230, 80)                                       # move a vertex
+        assert near(view.edit["rings"][0][1], (230, 80)) and "unsaved changes" in page.edit_text.cget("text")
+        drag(150, 200, 150, 230)                                      # the bottom edge's midpoint → a new vertex
+        ring = view.edit["rings"][0]
+        assert len(ring) == 5 and any(near(p, (150, 230)) for p in ring)
+        a, b = view.px_to_screen(100, 100)                            # select a corner, Delete removes it
+        view.event_generate("<ButtonPress-1>", x=round(a), y=round(b))
+        view.event_generate("<ButtonRelease-1>", x=round(a), y=round(b))
+        view.focus_force()
+        app.update()
+        view.event_generate("<Delete>")
+        app.update()
+        assert len(view.edit["rings"][0]) == 4 and not any(near(p, (100, 100)) for p in view.edit["rings"][0])
+        page.save_edit()
+        f = proj.feature(uid)
+        assert not view.editing and f.status == "draft" and len(f.coords) == 4 and any(near(p, (230, 80)) for p in f.coords)
+        assert "DRAFT again" in page.status.cget("text")
+        page.start_edit()                                             # a crossing shape is refused, nothing saved
+        view.edit["rings"][0] = [[100.0, 100.0], [200.0, 200.0], [200.0, 100.0], [100.0, 200.0]]
+        page.save_edit()
+        assert view.editing and shell.boxes["error"] and shell.boxes["error"][-1][0] == "Shape not saved"
+        assert proj.feature(uid).coords == f.coords
+        view.focus_force()
+        view.event_generate("<Escape>")                               # Esc cancels: the saved shape stays
+        app.update()
+        assert not view.editing and "cancelled" in page.status.cget("text") and proj.feature(uid).coords == f.coords
+        pt = proj.add_feature("point", [(250, 150)])                  # a point: drag it
+        shell.refresh()
+        page.select(pt)
+        page.start_edit()
+        drag(250, 150, 260, 170)
+        page.save_edit()
+        assert near(proj.feature(pt).coords[0], (260, 170))
+        page.start_edit()
+        page.select(uid)                                              # choosing another feature leaves the edit
+        assert not view.editing and not page.edit_bar.winfo_ismapped()
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
