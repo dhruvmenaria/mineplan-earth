@@ -25,6 +25,8 @@ from ui_layout import FlowRow
 
 STEPS = (("drawing", "1  Drawing"), ("checks", "2  Checks"), ("review", "3  Review"), ("export", "4  Export"),
          ("results", "5  Results"))
+# The second workflow: drone survey image -> reviewed geographic layer -> KML/KMZ (package survey/)
+SURVEY_STEPS = (("survey", "1  Survey image"), ("survey_map", "2  Map & review"), ("survey_export", "3  Survey export"))
 AUTO_CHECK_MB = 150.0          # the check starts by itself below this size; above it the user starts it (it is long)
 
 
@@ -707,6 +709,9 @@ class GuidedShell(ttk.Frame):
         self.session = None
         self.new_session()
         self.last_save = None
+        from survey.session import SurveySession
+        self.survey = SurveySession()            # the drone-survey workflow's own state (separate from the drawing's)
+        self.survey.subscribe(lambda _what: self.refresh() if getattr(self, "current", None) else None)
         self._styles()
         self.nav = ttk.Frame(self, style="Nav.TFrame", padding=(10, 14, 10, 10), width=200)
         self.nav.pack(side="left", fill="y")
@@ -719,11 +724,18 @@ class GuidedShell(ttk.Frame):
                                  padding=(22, 8, 22, 0))
         self.context.pack(side="top", fill="x")
         self.nav_buttons = {}
+        ttk.Label(self.nav, text="CAD DRAWING → KML/KMZ", style="NavHead.TLabel").pack(fill="x", pady=(0, 2))
         for name, label in STEPS:
             b = ttk.Button(self.nav, text=label, style="Nav.TButton", command=lambda n=name: self.show(n))
             b.pack(fill="x", pady=2)
             self.nav_buttons[name] = b
-        ttk.Separator(self.nav).pack(fill="x", pady=10)
+        ttk.Separator(self.nav).pack(fill="x", pady=8)
+        ttk.Label(self.nav, text="DRONE SURVEY → KML/KMZ", style="NavHead.TLabel").pack(fill="x", pady=(0, 2))
+        for name, label in SURVEY_STEPS:
+            b = ttk.Button(self.nav, text=label, style="Nav.TButton", command=lambda n=name: self.show(n))
+            b.pack(fill="x", pady=2)
+            self.nav_buttons[name] = b
+        ttk.Separator(self.nav).pack(fill="x", pady=8)
         b = ttk.Button(self.nav, text="Advanced", style="Nav.TButton", command=lambda: self.show("advanced"))
         b.pack(fill="x")
         self.nav_buttons["advanced"] = b
@@ -732,6 +744,9 @@ class GuidedShell(ttk.Frame):
                   ).pack(fill="x", pady=(4, 0))
         self.pages = {"drawing": DrawingPage(self), "checks": ChecksPage(self), "review": ReviewPage(self),
                       "export": ExportPage(self), "results": ResultsPage(self)}
+        from survey.ui import SurveyExportPage, SurveyMapPage, SurveyPage
+        self.pages.update({"survey": SurveyPage(self), "survey_map": SurveyMapPage(self),
+                           "survey_export": SurveyExportPage(self)})
         self.legacy_page = ttk.Frame(self.content, style="Panel.TFrame")
         self.pages["advanced"] = self.legacy_page
         # the persistent bar: the step's one primary action, what runs (stage, elapsed, last update) and Cancel
@@ -758,6 +773,7 @@ class GuidedShell(ttk.Frame):
         st.configure("NavCurrent.TButton", anchor="w", padding=(12, 9), background="#ffffff", foreground="#08746b",
                      font=("Segoe UI Semibold", 10))
         st.configure("NavNote.TLabel", background="#eaf1f3", foreground="#667b83", font=("Segoe UI", 8))
+        st.configure("NavHead.TLabel", background="#eaf1f3", foreground="#3d5961", font=("Segoe UI Semibold", 8))
         st.configure("H1.TLabel", font=("Segoe UI Semibold", 15), foreground="#08746b")
         st.configure("Field.TLabel", font=("Segoe UI Semibold", 9), foreground="#3d5961")
         st.configure("Tile.TLabel", font=("Segoe UI Semibold", 11))
@@ -803,11 +819,26 @@ class GuidedShell(ttk.Frame):
             "results": "⚠" if stale else "✓" if s.job is not None else "",
         }
 
+    def _survey_marks(self):
+        ss = getattr(self, "survey", None)
+        if ss is None or not ss.active:
+            return {k: "" for k, _ in SURVEY_STEPS}
+        c = ss.project.counts()
+        return {"survey": "⚠" if (ss.source_state[0] != "ok" or ss.needs_overviews) else "✓",
+                "survey_map": (f"✎ {c['draft']}" if c["draft"] else "") + (f"  ✓ {c['accepted']}" if c["accepted"] else ""),
+                "survey_export": "✓" if ss.last_export else ""}
+
     def refresh(self):
+        if not hasattr(self, "pages"):
+            return
         s = self.session
         marks = self._marks()
         for name, label in STEPS:
             self.nav_buttons[name].configure(text=f"{label}   {marks[name]}".rstrip(),
+                                             style="NavCurrent.TButton" if name == self.current else "Nav.TButton")
+        smarks = self._survey_marks()
+        for name, label in SURVEY_STEPS:
+            self.nav_buttons[name].configure(text=f"{label}   {smarks[name]}".rstrip(),
                                              style="NavCurrent.TButton" if name == self.current else "Nav.TButton")
         self.nav_buttons["advanced"].configure(style="NavCurrent.TButton" if self.current == "advanced" else "Nav.TButton")
         page = self.pages.get(self.current)
@@ -824,6 +855,18 @@ class GuidedShell(ttk.Frame):
         else:
             self.primary_btn.pack_forget()
         self.cancel_button.configure(state="normal" if self.app.busy else "disabled")
+        if self.current in dict(SURVEY_STEPS):
+            from survey.ui import survey_context
+            ss = self.survey
+            self.app.header_state.set(f"Survey: {ss.info.name}" if ss.active else "No survey image chosen")
+            self.context.configure(text="\n".join(survey_context(ss)))
+            if not self.app.busy:
+                c = ss.project.counts() if ss.active else None
+                self.activity.configure(text=(f"{ss.info.name}: {c['accepted']} accepted, {c['draft']} draft, "
+                                              f"{c['rejected']} rejected" + (f" · last export {Path(ss.last_export['path']).name}"
+                                                                             if ss.last_export else ""))
+                                        if c is not None else "No survey image chosen")
+            return
         self.app.header_state.set(f"{Path(s.source).name} — {s.state_label}" if s.source else "No drawing chosen")
         if self.current == "advanced":
             self.context.configure(text="Advanced: the main (legacy) converter and earlier tools. It uses its own legend "
@@ -853,11 +896,86 @@ class GuidedShell(ttk.Frame):
                 since = time.monotonic() - getattr(self.app, "_last_activity", time.monotonic())
                 self.activity.configure(text=f"{op['kind'].capitalize()}: {self.app.status.get()[:160]} — "
                                              f"{_hms(time.time() - op['started'])} elapsed — last update {int(since)} s ago")
+            elif self.app.busy:                  # survey work (display overviews, export): no drawing operation
+                since = time.monotonic() - getattr(self.app, "_last_activity", time.monotonic())
+                started = getattr(self.app, "_run_started", None)
+                self.activity.configure(text=f"{self.app.status.get()[:160]}"
+                                             + (f" — {_hms(time.time() - started)} elapsed" if started else "")
+                                             + f" — last update {int(since)} s ago")
             elif not self.app.busy:
                 # Refresh metadata-based validity even when an external program changes the source or rules.
                 self.refresh()
         finally:
             self.after(500, self._tick)
+
+    # ------------------------------------------------------------------ drone survey
+    def open_survey_image(self, path, project_path=None):
+        """Inspect a survey image (read-only), open or create its project, start its tile worker."""
+        if self.app.busy:
+            return
+        try:
+            self.survey.open_image(path, project_path)
+        except Exception as exc:                 # SurveyError, or rasterio missing/unable to open the file
+            messagebox.showerror("Survey image", str(exc), parent=self)
+            return
+        self.survey_opened()
+        self.show("survey")
+
+    def open_survey_project(self, path):
+        if self.app.busy:
+            return
+        try:
+            self.survey.open_project(path)
+        except Exception as exc:
+            messagebox.showerror("Survey project", str(exc), parent=self)
+            return
+        self.survey_opened()
+        self.show("survey")
+
+    def survey_opened(self):
+        """(Re)start the tile worker for the current survey image (new session id: stale tiles are ignored)."""
+        try:
+            self.survey.start_worker()
+        except Exception as exc:
+            messagebox.showerror("Survey image", f"The image cannot be displayed: {exc}", parent=self)
+        self.refresh()
+
+    def build_overviews(self):
+        """Build the display overviews of the current survey image through the shared worker/Cancel."""
+        ss = self.survey
+        if self.app.busy or not ss.active or not ss.needs_overviews or not ss.pixels_available:
+            return
+        from survey import pyramid
+        info, root, st = ss.info, ss.cache_root, ss.settings()
+        est = pyramid.estimate(info)
+        if not messagebox.askyesno("Build display overviews", (
+                f"{info.name} stores no overviews. Building them reads the whole image once "
+                f"({_size(est['read_bytes'])}, {est['decoded_bytes'] / 1e9:.1f} GB decoded) and writes about "
+                f"{_size(est['disk_bytes_estimate'])} of reduced-resolution levels to:\n{root}\n\nThe original is not "
+                "changed. Cancel stops it and removes the unfinished folder. Continue?"), parent=self):
+            return
+
+        def work(token, log, progress):
+            return pyramid.build(info, root, cancel=token.check if token is not None else None, progress=progress,
+                                 log=log, gdal_cache_mb=st["gdal_cache_mb"], threads=st["threads"])
+
+        def done(pyr):
+            if ss.info is not None and ss.info.fingerprint == info.fingerprint:
+                ss.overviews_built(pyr)
+                self.survey_opened()
+            m = pyr.manifest
+            self.app.status.set(f"Display overviews ready in {m['seconds']} s ({len(m['levels'])} levels)"
+                                + (f"; UNREADABLE rows {m['unreadable_rows']}" if m.get("unreadable_rows") else ""))
+
+        self.app._run(work, done, on_stop=lambda status, msg: self.app.status.set(
+            f"Display overviews {status}: {(msg or '').splitlines()[0][:200] if msg else ''} — nothing was kept."))
+
+    def shutdown(self):
+        """Stop the survey tile worker and close the project (on application close)."""
+        try:
+            self.survey.close()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ drawing and checks
     def set_source(self, path):

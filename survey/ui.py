@@ -1,0 +1,1025 @@
+"""The drone-survey pages of the guided shell: Survey image → Map & review → Survey export.
+
+Only the Tk thread touches widgets. Tiles are read by the session's TileWorker on its own thread; MapView polls its
+result queue and ignores results whose session id is not the current one (a newly opened image never shows tiles of
+the previous one). Long work (building display overviews, exporting) runs through App._run, with the shared Cancel.
+"""
+from __future__ import annotations
+
+import math
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from guided_ui import Collapsible, Page, _fields, open_path
+from survey import available
+
+TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"))
+COLOURS = {"draft": "#f28c28", "accepted": "#1f9d55", "rejected": "#8a8a8a"}
+
+
+def _size(n):
+    return f"{n / 2 ** 30:.2f} GB" if n >= 2 ** 30 else f"{n / 2 ** 20:.1f} MB" if n >= 2 ** 20 else f"{n / 1024:.0f} KB"
+
+
+def survey_context(ss):
+    """Two context lines for the survey steps."""
+    if not ss.active:
+        return "No survey image chosen", "Drone survey workflow (M1): view, digitise and review; export accepted features."
+    info, proj = ss.info, ss.project
+    c = proj.counts()
+    pos = ss.positioning
+    g = ss.georef()
+    first = (f"Survey image: {info.name}  ·  Project: {proj.path.name}  ·  Features: {c['accepted']} accepted, "
+             f"{c['draft']} draft, {c['rejected']} rejected")
+    state = ss.source_state
+    if state[0] != "ok":
+        first += f"  ·  ⚠ {state[1][:120]}"
+    second = (f"Positioning: {pos.origin} — {g.crs_label}" if g else "Positioning: NONE — image space; geographic export "
+              "and metric measurements unavailable")
+    return first, second
+
+
+# ---------------------------------------------------------------------------------------------- the map view
+class MapView(tk.Canvas):
+    """Tiled pan/zoom view of the session's image with the feature overlay and the drawing tools."""
+
+    POLL_MS = 30
+
+    def __init__(self, master, page):
+        super().__init__(master, bg="#dce2e5", highlightthickness=0, cursor="fleur", takefocus=1)
+        self.page = page
+        self.ss = None
+        self.z, self.ox, self.oy = 0, 0.0, 0.0
+        self.items = {}                     # (z, tx, ty) -> (canvas item, PhotoImage)
+        self.wanted = set()
+        self.session_id = None
+        self.tool = "pan"
+        self.draft = []
+        self.features = []
+        self.selected = None
+        self._drag = None
+        self._pending = False
+        self.last_status = ""
+        self.tile_errors = {}
+        self.needs_overviews = False
+        self._fit_pending = False
+        self.bind("<Configure>", lambda e: self._configured())
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._motion_drag)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Double-Button-1>", self._double)
+        self.bind("<ButtonPress-3>", lambda e: self._start_pan(e))
+        self.bind("<B3-Motion>", self._motion_drag)
+        self.bind("<ButtonPress-2>", lambda e: self._start_pan(e))
+        self.bind("<B2-Motion>", self._motion_drag)
+        self.bind("<MouseWheel>", self._wheel)
+        self.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, +1))
+        self.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, -1))
+        self.bind("<Motion>", self._hover)
+        self.bind("<Escape>", lambda e: self.cancel_draft())
+        self.bind("<BackSpace>", lambda e: self.undo_vertex())
+        self.bind("<Return>", lambda e: self.finish())
+        self.bind("<KeyPress-plus>", lambda e: self.zoom_at(self.winfo_width() / 2, self.winfo_height() / 2, +1))
+        self.bind("<KeyPress-minus>", lambda e: self.zoom_at(self.winfo_width() / 2, self.winfo_height() / 2, -1))
+        self.after(self.POLL_MS, self._poll)
+
+    # ------------------------------------------------------------------ source
+    def attach(self, ss):
+        """Show the session's current image (or nothing). Clears tiles of any previous image."""
+        self.ss = ss
+        self.clear_tiles()
+        self.draft = []
+        self.selected = None
+        worker = ss.worker if ss else None
+        self.session_id = worker.session_id if worker else None
+        if ss and ss.info and worker:
+            self._fit_pending = True             # fit once the canvas has its real size (not 1 × 1 before mapping)
+            self._configured()
+        else:
+            self._fit_pending = False
+            self.redraw_overlay()
+
+    def _configured(self):
+        if self._fit_pending and self.winfo_width() > 50 and self.winfo_height() > 50:
+            self._fit_pending = False
+            self.fit()
+        else:
+            self.request()
+
+    def clear_tiles(self):
+        for item, _ph in self.items.values():
+            self.delete(item)
+        self.items.clear()
+        self.wanted = set()
+        self.tile_errors = {}
+
+    @property
+    def scale(self):
+        return 2.0 ** self.z
+
+    def view_size(self):
+        return max(1, self.winfo_width()), max(1, self.winfo_height())
+
+    def screen_to_px(self, sx, sy):
+        return self.ox + sx / self.scale, self.oy + sy / self.scale
+
+    def px_to_screen(self, x, y):
+        return (x - self.ox) * self.scale, (y - self.oy) * self.scale
+
+    # ------------------------------------------------------------------ navigation
+    def fit(self):
+        """The whole image; without display overviews, the coarsest zoom that can be shown without them (the
+        banner says how to see the rest)."""
+        from survey.tiles import fit_zoom, plan_for
+        if not (self.ss and self.ss.info):
+            return
+        info = self.ss.info
+        w, h = self.view_size()
+        z = fit_zoom(info.width, info.height, w, h)
+        while z < 0 and plan_for(info, self.ss.pyramid, z)[0] == "needs-overviews":
+            z += 1
+        self.set_view(z, info.width / 2, info.height / 2)
+
+    def one_to_one(self):
+        w, h = self.view_size()
+        cx, cy = self.screen_to_px(w / 2, h / 2)
+        self.set_view(0, cx, cy)
+
+    def set_view(self, z, cx, cy):
+        """Zoom z centred on source pixel (cx, cy)."""
+        from survey.tiles import MAX_ZOOM, min_zoom
+        if not (self.ss and self.ss.info):
+            return
+        info = self.ss.info
+        z = max(min_zoom(info.width, info.height) - 1, min(MAX_ZOOM, int(z)))
+        w, h = self.view_size()
+        if z != self.z:
+            self.clear_tiles()
+        self.z = z
+        self.ox, self.oy = cx - w / 2 / self.scale, cy - h / 2 / self.scale
+        self.request()
+
+    def zoom_at(self, sx, sy, dz):
+        if not (self.ss and self.ss.info):
+            return
+        x, y = self.screen_to_px(sx, sy)
+        from survey.tiles import MAX_ZOOM, min_zoom
+        nz = max(min_zoom(self.ss.info.width, self.ss.info.height) - 1, min(MAX_ZOOM, self.z + dz))
+        if nz == self.z:
+            return
+        self.clear_tiles()
+        self.z = nz
+        self.ox, self.oy = x - sx / self.scale, y - sy / self.scale     # the point under the pointer stays put
+        self.request()
+
+    def pan_by(self, dx, dy):
+        self.ox -= dx / self.scale
+        self.oy -= dy / self.scale
+        self.move("tile", dx, dy)
+        self.move("feat", dx, dy)
+        self.move("draft", dx, dy)
+        self.request(overlay=False)
+
+    def _wheel(self, e):
+        self.zoom_at(e.x, e.y, +1 if e.delta > 0 else -1)
+
+    # ------------------------------------------------------------------ tiles
+    def request(self, overlay=True):
+        """Place the tiles the view needs, ask the worker for missing ones, and redraw the overlay."""
+        from survey.tiles import plan_for, span, visible_tiles
+        ss = self.ss
+        if overlay:
+            self.redraw_overlay()
+        if not (ss and ss.info and ss.worker):
+            return
+        w, h = self.view_size()
+        info = ss.info
+        keys = [(self.z,) + t for t in visible_tiles(self.z, self.ox, self.oy, w, h, info.width, info.height, margin=1)]
+        self.wanted = set(keys)
+        for k in [k for k in self.items if k not in self.wanted]:
+            self.delete(self.items.pop(k)[0])
+        s = span(self.z)
+        for k, (item, _ph) in self.items.items():
+            self.coords(item, (k[1] * s - self.ox) * self.scale, (k[2] * s - self.oy) * self.scale)
+        self.needs_overviews = plan_for(info, ss.pyramid, self.z)[0] == "needs-overviews"
+        missing = [k for k in keys if k not in self.items]
+        if missing:
+            ss.worker.want(missing)
+        self.page.view_changed()
+
+    def _poll(self):
+        try:
+            ss = self.ss
+            worker = ss.worker if ss else None
+            if worker is not None:
+                from survey.tiles import span
+                n = 0
+                while n < 64:
+                    try:
+                        sid, res = worker.results.get_nowait()
+                    except Exception:
+                        break
+                    n += 1
+                    if sid != self.session_id or res.key not in self.wanted or res.rgb is None:
+                        if res.status == "error" and res.key == ("worker",):
+                            self.page.set_status(f"⚠ The image cannot be read: {res.message}")
+                        continue
+                    if res.status == "error":
+                        self.tile_errors[res.key] = res.message
+                        self.page.set_status("⚠ " + res.message)
+                    old = self.items.pop(res.key, None)
+                    if old:
+                        self.delete(old[0])
+                    ph = _photo(self, res.rgb)
+                    s = span(res.key[0])
+                    item = self.create_image((res.key[1] * s - self.ox) * self.scale, (res.key[2] * s - self.oy) * self.scale,
+                                             image=ph, anchor="nw", tags=("tile",))
+                    self.tag_lower(item)
+                    self.items[res.key] = (item, ph)
+        finally:
+            try:
+                self.after(self.POLL_MS, self._poll)
+            except tk.TclError:
+                pass
+
+    # ------------------------------------------------------------------ overlay
+    def set_features(self, features, selected=None):
+        self.features = features
+        self.selected = selected
+        self.redraw_overlay()
+
+    def redraw_overlay(self):
+        self.delete("feat")
+        self.delete("draft")
+        for f in self.features:
+            self._draw_feature(f)
+        self._draw_draft()
+
+    def _draw_feature(self, f, ghost=None):
+        col = COLOURS[f.status]
+        sel = f.uid == self.selected
+        width = 4 if sel else 2
+        tags = ("feat", f"uid:{f.uid}")
+        pts = [self.px_to_screen(x, y) for x, y in f.coords]
+        dash = (6, 3) if f.status != "accepted" else None
+        if f.kind == "point":
+            x, y = pts[0]
+            r = 7 if sel else 5
+            self.create_oval(x - r, y - r, x + r, y + r, outline="white", width=2, fill=col, tags=tags)
+        elif f.kind == "line":
+            self.create_line(*[v for p in pts for v in p], fill=col, width=width, dash=dash, tags=tags)
+        else:
+            self.create_polygon(*[v for p in pts for v in p], outline=col, fill=col, stipple="gray25", width=width,
+                                dash=dash, tags=tags)
+        if sel:
+            for x, y in pts:
+                self.create_rectangle(x - 3, y - 3, x + 3, y + 3, outline="white", fill=col, tags=tags)
+
+    def _draw_draft(self, pointer=None):
+        self.delete("draft")
+        if not self.draft:
+            return
+        pts = [self.px_to_screen(x, y) for x, y in self.draft]
+        if pointer is not None:
+            pts.append(pointer)
+        if self.tool == "polygon" and len(pts) >= 3:
+            self.create_polygon(*[v for p in pts for v in p], outline="#0a63c9", fill="", width=2, dash=(4, 2), tags=("draft",))
+        elif len(pts) >= 2:
+            self.create_line(*[v for p in pts for v in p], fill="#0a63c9", width=2, dash=(4, 2), tags=("draft",))
+        for x, y in pts[:len(self.draft)]:
+            self.create_rectangle(x - 3, y - 3, x + 3, y + 3, outline="#0a63c9", fill="white", tags=("draft",))
+
+    # ------------------------------------------------------------------ mouse
+    def _start_pan(self, e):
+        self.focus_set()
+        self._drag = (e.x, e.y, e.x, e.y)
+
+    def _press(self, e):
+        self.focus_set()
+        self._drag = (e.x, e.y, e.x, e.y)
+
+    def _motion_drag(self, e):
+        if self._drag is None:
+            return
+        if self.tool != "pan" and e.state & 0x0100 and not (e.state & 0x0400 or e.state & 0x0200):
+            return                                     # left drag while drawing: no pan
+        x0, y0, lx, ly = self._drag
+        self.pan_by(e.x - lx, e.y - ly)
+        self._drag = (x0, y0, e.x, e.y)
+
+    def _double(self, e):
+        """Double-click finishes a line/polygon. Its second button release must not start a new drawing."""
+        self._skip_release = True
+        self.finish()
+
+    def _release(self, e):
+        if getattr(self, "_skip_release", False):
+            self._skip_release = False
+            self._drag = None
+            return
+        if self._drag is None:
+            return
+        x0, y0, _lx, _ly = self._drag
+        self._drag = None
+        if abs(e.x - x0) > 3 or abs(e.y - y0) > 3:
+            self.request()
+            return
+        if self.tool == "pan":
+            self._select_at(e.x, e.y)
+        else:
+            self.add_vertex(*self.screen_to_px(e.x, e.y))
+
+    def _select_at(self, sx, sy):
+        uid = None
+        for item in reversed(self.find_overlapping(sx - 4, sy - 4, sx + 4, sy + 4)):
+            for t in self.gettags(item):
+                if t.startswith("uid:"):
+                    uid = t[4:]
+                    break
+            if uid:
+                break
+        self.page.select(uid)
+
+    def _hover(self, e):
+        if self.ss and self.ss.info:
+            x, y = self.screen_to_px(e.x, e.y)
+            self.page.pointer(x, y)
+            if self.draft and self.tool in ("line", "polygon"):
+                self._draw_draft(pointer=(e.x, e.y))
+
+    # ------------------------------------------------------------------ drawing
+    def set_tool(self, tool):
+        self.cancel_draft()
+        self.tool = tool
+        self.configure(cursor="fleur" if tool == "pan" else "crosshair")
+
+    def add_vertex(self, x, y):
+        info = self.ss.info if self.ss else None
+        if info is None:
+            return
+        if not (0 <= x <= info.width and 0 <= y <= info.height):
+            self.page.set_status("That point is outside the image.")
+            return
+        self.draft.append((x, y))
+        if self.tool == "point":
+            self.finish()
+        else:
+            self._draw_draft()
+            need = 2 if self.tool == "line" else 3
+            self.page.set_status(f"{self.tool.capitalize()}: {len(self.draft)} vertex(es). Double-click or Enter to finish "
+                                 f"(at least {need}); Backspace removes the last; Esc cancels.")
+
+    def undo_vertex(self):
+        if self.draft:
+            self.draft.pop()
+            self._draw_draft()
+
+    def cancel_draft(self):
+        self.draft = []
+        self.delete("draft")
+
+    def finish(self):
+        if not self.draft or self.tool == "pan":
+            return
+        pts, self.draft = list(self.draft), []
+        self.delete("draft")
+        self.page.add_feature(self.tool, pts)
+
+
+def _photo(master, rgb):
+    from PIL import Image, ImageTk
+    return ImageTk.PhotoImage(Image.fromarray(rgb, "RGB"), master=master)
+
+
+# ---------------------------------------------------------------------------------------------- pages
+class SurveyPage(Page):
+    title = "Survey image"
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.ss = shell.survey
+        ttk.Label(self, wraplength=860, style="Muted.TLabel", text=(
+            "Add a drone survey image (GeoTIFF orthomosaic, JPEG…). The image is only read; it is never changed or "
+            "uploaded. Your review work is kept in a survey project file beside it (or where you choose). Nothing here "
+            "calls an AI model.")).pack(anchor="w", pady=(2, 8))
+        row = ttk.Frame(self)
+        row.pack(fill="x")
+        ttk.Button(row, text="Add survey image…", command=self.choose).pack(side="left")
+        ttk.Button(row, text="Open survey project…", command=self.choose_project).pack(side="left", padx=6)
+        self.relocate_btn = ttk.Button(row, text="Locate the image…", command=self.locate)
+        self.state = ttk.Label(self, text="", wraplength=860)
+        self.state.pack(anchor="w", pady=(8, 4))
+        holder = ttk.Frame(self)
+        holder.pack(fill="both", expand=True)
+        canvas = tk.Canvas(holder, highlightthickness=0, bg="#ffffff")
+        ys = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=ys.set)
+        ys.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        self.body = ttk.Frame(canvas)
+        win = canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+        self.facts_frame = ttk.Frame(self.body)
+        self.facts_frame.pack(fill="x")
+        self.facts = {}
+        self._shown = None
+        # positioning
+        self.pos_box = Collapsible(self.body, "Supply positioning (for an image without georeferencing)")
+        self.pos_box.pack(fill="x", pady=(10, 0))
+        b = self.pos_box.body
+        ttk.Label(b, wraplength=760, style="Warn.TLabel", text=(
+            "Positioning is never taken from another image or the previous drawing. Choose the world file made for THIS "
+            "image and state its CRS. It is recorded as user-supplied and is not verified by the app.")).pack(anchor="w")
+        r = ttk.Frame(b)
+        r.pack(anchor="w", pady=(4, 0))
+        ttk.Label(r, text="CRS (e.g. EPSG:32643)").pack(side="left")
+        self.crs = tk.StringVar()
+        ttk.Entry(r, textvariable=self.crs, width=22).pack(side="left", padx=6)
+        ttk.Button(r, text="World file + this CRS…", command=self.world_file).pack(side="left")
+        self.crs_only = ttk.Button(r, text="Use the file's transform with this CRS", command=self.crs_for_transform)
+        self.crs_only.pack(side="left", padx=6)
+        self.accept_declared = ttk.Button(b, text="Use the georeferencing the file declares now",
+                                          command=self.use_declared)
+        # display overviews
+        self.ovr = ttk.Label(self.body, text="", wraplength=840)
+        self.ovr.pack(anchor="w", pady=(10, 0))
+        self.adv = Collapsible(self.body, "Memory and display settings")
+        self.adv.pack(fill="x", pady=(8, 0))
+        a = self.adv.body
+        self.gdal_mb, self.tile_mb = tk.StringVar(), tk.StringVar()
+        for text, var in (("GDAL block cache (MB)", self.gdal_mb), ("Decoded tile cache (MB)", self.tile_mb)):
+            rr = ttk.Frame(a)
+            rr.pack(anchor="w", pady=1)
+            ttk.Label(rr, text=text, width=26).pack(side="left")
+            ttk.Entry(rr, textvariable=var, width=8).pack(side="left")
+        ttk.Button(a, text="Apply settings", command=self.apply_settings).pack(anchor="w", pady=(4, 0))
+        ttk.Label(a, wraplength=760, style="Muted.TLabel", text=(
+            "A striped image decodes whole rows: the block cache should hold one band of rows of the widest image "
+            "(the default is 6 % of this PC's memory, at most 1 GB). These are budgets, not a capacity guarantee.")
+                  ).pack(anchor="w", pady=(4, 0))
+
+    # actions
+    def choose(self):
+        if self.app.busy:
+            return
+        ok, why = available()
+        if not ok:
+            messagebox.showerror("Survey imagery", why, parent=self)
+            return
+        path = filedialog.askopenfilename(parent=self, title="Choose a drone survey image", filetypes=[
+            ("Survey images", "*.tif *.tiff *.jpg *.jpeg *.png *.jp2 *.img *.vrt"), ("All files", "*.*")])
+        if path:
+            self.shell.open_survey_image(path)
+
+    def choose_project(self):
+        if self.app.busy:
+            return
+        path = filedialog.askopenfilename(parent=self, title="Open a survey project",
+                                          filetypes=[("Survey project", "*.mpsurvey")])
+        if path:
+            self.shell.open_survey_project(path)
+
+    def locate(self):
+        path = filedialog.askopenfilename(parent=self, title="Locate the image of this project")
+        if path:
+            try:
+                self.ss.relocate(path)
+                self.shell.survey_opened()
+            except Exception as exc:
+                messagebox.showerror("Locate image", str(exc), parent=self)
+
+    def world_file(self):
+        if not self.ss.active:
+            return
+        path = filedialog.askopenfilename(parent=self, title="Choose the world file of this image",
+                                          filetypes=[("World files", "*.jgw *.jpgw *.tfw *.tifw *.pgw *.wld"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            pos = self.ss.supply_world_file(path, self.crs.get())
+        except Exception as exc:
+            messagebox.showerror("Positioning", str(exc), parent=self)
+            return
+        messagebox.showinfo("Positioning", f"Recorded: {pos.origin}.\nCheck the position on the map (for example "
+                                           "against known features) before relying on it.", parent=self)
+        self.shell.refresh()
+
+    def crs_for_transform(self):
+        try:
+            self.ss.supply_crs(self.crs.get())
+        except Exception as exc:
+            messagebox.showerror("Positioning", str(exc), parent=self)
+        self.shell.refresh()
+
+    def use_declared(self):
+        self.ss.use_declared_positioning()
+        self.shell.refresh()
+
+    def apply_settings(self):
+        try:
+            g, t = int(self.gdal_mb.get()), int(self.tile_mb.get())
+            if not (64 <= g <= 8192 and 16 <= t <= 4096):
+                raise ValueError("block cache 64–8192 MB, tile cache 16–4096 MB")
+        except ValueError as exc:
+            messagebox.showerror("Settings", f"Not applied: {exc}", parent=self)
+            return
+        self.ss.project.update_settings(gdal_cache_mb=g, tile_cache_mb=t)
+        self.shell.survey_opened()
+
+    def refresh(self):
+        ss = self.ss
+        if not ss.active:
+            self.state.configure(text="No survey image chosen yet.")
+            self._render([])
+            self.ovr.configure(text="")
+            self.relocate_btn.pack_forget()
+            return
+        info, st = ss.info, ss.source_state
+        if st[0] == "ok":
+            self.state.configure(text=f"✓ Read-only. Project: {ss.project.path}")
+            self.relocate_btn.pack_forget()
+        else:
+            self.state.configure(text=f"⚠ {st[1]}  Project: {ss.project.path}")
+            if st[0] in ("moved", "changed") and not self.relocate_btn.winfo_ismapped():
+                self.relocate_btn.pack(side="left", padx=6)
+        key = (info.path, info.fingerprint, ss.project.path, str(ss.positioning.to_dict()), st[0])
+        if key != self._shown:
+            self._shown = key
+            pos = ss.positioning
+            g = ss.georef()
+            rows = info.summary_rows()
+            rows.insert(6, ("Positioning used", (pos.origin + (" — USER-SUPPLIED, not verified" if pos.user_supplied else ""))
+                            if g else "none — " + pos.reason()))
+            self._render(rows)
+            self.crs_only.configure(state="normal" if info.has_transform and not info.crs_wkt else "disabled")
+            if st[0] == "georef-changed":
+                self.accept_declared.pack(anchor="w", pady=(6, 0))
+                if not self.pos_box.opened:
+                    self.pos_box.flip()
+            else:
+                self.accept_declared.pack_forget()
+            if not g and not self.pos_box.opened:
+                self.pos_box.flip()
+        s = ss.settings()
+        if not self.gdal_mb.get():
+            self.gdal_mb.set(str(s["gdal_cache_mb"]))
+            self.tile_mb.set(str(s["tile_cache_mb"]))
+        self.ovr.configure(text=self._overview_text())
+
+    def _overview_text(self):
+        from survey import pyramid as P
+        ss = self.ss
+        info = ss.info
+        if info.stored_overviews:
+            return f"Display: overviews stored in the file ({', '.join(map(str, info.stored_overviews))}) are used directly."
+        if ss.pyramid is not None:
+            m = ss.pyramid.manifest
+            bad = m.get("unreadable_rows") or []
+            return (f"Display overviews: built ({len(m['levels'])} levels, {_size(ss.pyramid.disk_bytes())}) in "
+                    f"{ss.pyramid.folder}." + (f" ⚠ Unreadable rows in the original: {bad} (hatched at full resolution)."
+                                               if bad else "")
+                    + (f" {m.get('transient_read_failures')} read(s) failed once and succeeded on retry."
+                       if m.get("transient_read_failures") else ""))
+        e = P.estimate(info)
+        return (f"Display overviews: NOT BUILT. This image stores none, so zooming out further than ×{2} would decode the "
+                f"whole file every time. Build them once: reads {_size(e['read_bytes'])} ({e['decoded_bytes'] / 1e9:.1f} GB "
+                f"decoded), writes about {_size(e['disk_bytes_estimate'])} of reduced-resolution levels to {ss.cache_root}. "
+                "Native-resolution views always read the original.")
+
+    def _render(self, rows):
+        for w in self.facts_frame.winfo_children():
+            w.destroy()
+        self.facts = _fields(self.facts_frame, rows, width=640)
+
+    def primary(self):
+        ss = self.ss
+        if not ss.active:
+            return "Add survey image…", self.choose
+        if ss.pixels_available and ss.needs_overviews:
+            return "Build display overviews", self.shell.build_overviews
+        return "Next: Map & review", lambda: self.shell.show("survey_map")
+
+
+class SurveyMapPage(Page):
+    title = "Map & review"
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.ss = shell.survey
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(2, 4))
+        self.tool = tk.StringVar(value="pan")
+        for key, text in TOOLS:
+            ttk.Radiobutton(bar, text=text, value=key, variable=self.tool, command=self._tool).pack(side="left", padx=(0, 8))
+        for text, cmd in (("Fit", lambda: self.view.fit()), ("1:1", lambda: self.view.one_to_one()),
+                          ("−", lambda: self._zoom(-1)), ("+", lambda: self._zoom(+1))):
+            ttk.Button(bar, text=text, width=4 if len(text) < 3 else None, command=cmd).pack(side="left", padx=2)
+        self.zoom_lbl = ttk.Label(self, text="", style="Muted.TLabel", wraplength=1000, justify="left")
+        self.zoom_lbl.pack(fill="x", anchor="w")
+        self.banner = tk.Label(self, anchor="w", justify="left", wraplength=1000, padx=8, pady=4, bg="#fff4e5", fg="#7a3d00")
+        # fixed-height lines first, from the bottom: on a small screen the map shrinks, never these
+        self.readout = ttk.Label(self, text="", style="Muted.TLabel")
+        self.readout.pack(side="bottom", anchor="w", pady=(2, 0))
+        self.status = ttk.Label(self, text="", wraplength=1000)
+        self.status.pack(side="bottom", anchor="w")
+        split = ttk.Panedwindow(self, orient="horizontal")
+        split.pack(fill="both", expand=True, pady=(2, 0))
+        left = ttk.Frame(split)
+        split.add(left, weight=4)
+        self.view = MapView(left, self)
+        self.view.pack(fill="both", expand=True)
+        right = ttk.Frame(split, padding=(8, 0, 0, 0))
+        split.add(right, weight=2)
+        cols = ("name", "kind", "status", "measure")
+        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=4, selectmode="browse")
+        for c, w in zip(cols, (130, 60, 70, 120)):
+            self.tree.heading(c, text=c)
+            self.tree.column(c, width=w, stretch=c in ("name", "measure"))
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._tree_select())
+        # the panel's fixed parts are packed from the bottom first; the list takes what is left
+        self.measure = ttk.Label(right, text="", wraplength=360, style="Muted.TLabel", justify="left")
+        self.measure.pack(side="bottom", anchor="w", pady=(4, 0))
+        btns = ttk.Frame(right)
+        btns.pack(side="bottom", fill="x", pady=(4, 0))
+        form = ttk.Frame(right)
+        form.pack(side="bottom", fill="x", pady=(6, 0))
+        self.tree.pack(side="top", fill="both", expand=True)
+        self.f_name, self.f_cat, self.f_note = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        from survey.store import CATEGORIES
+        for i, (lab, var) in enumerate((("Name", self.f_name), ("Category", self.f_cat), ("Note", self.f_note))):
+            ttk.Label(form, text=lab).grid(row=i, column=0, sticky="w")
+            w = (ttk.Combobox(form, textvariable=var, values=CATEGORIES) if lab == "Category"
+                 else ttk.Entry(form, textvariable=var))
+            w.grid(row=i, column=1, sticky="ew", pady=1)
+        form.columnconfigure(1, weight=1)
+        self.btn_save = ttk.Button(btns, text="Save details", command=self.save_details)
+        self.btn_accept = ttk.Button(btns, text="Accept", command=lambda: self.mark("accepted"), style="Soft.TButton")
+        self.btn_reject = ttk.Button(btns, text="Reject", command=lambda: self.mark("rejected"))
+        self.btn_draft = ttk.Button(btns, text="Back to draft", command=lambda: self.mark("draft"))
+        self.btn_delete = ttk.Button(btns, text="Delete", command=self.delete, style="Danger.TButton")
+        self.btn_zoom = ttk.Button(btns, text="Zoom to", command=self.zoom_to)
+        for i, b in enumerate((self.btn_save, self.btn_accept, self.btn_reject, self.btn_draft, self.btn_delete, self.btn_zoom)):
+            b.grid(row=i // 3, column=i % 3, sticky="ew", padx=1, pady=1)
+        for c in range(3):
+            btns.columnconfigure(c, weight=1)
+        self.selected = None
+        self._attached = None
+        self._rows = {}
+
+    # view callbacks
+    def view_changed(self):
+        from survey.tiles import plan_for
+        ss = self.ss
+        if not (ss.active and ss.info):
+            self.zoom_lbl.configure(text="")
+            return
+        how, arg = plan_for(ss.info, ss.pyramid, self.view.z)
+        src = {"native": "original, native pixels", "stored": "overview stored in the file", "direct": "original, reduced ×2",
+               "needs-overviews": "needs display overviews"}.get(how) or f"display overview ×{arg['factor']}"
+        z = self.view.z
+        g = ss.georef()
+        sp = ss.info.pixel_spacing_m()
+        ground = f" ≈ {sp[0] * 2.0 ** -z:.3g} m" if (g and sp) else ""
+        self.zoom_lbl.configure(text=f"Zoom {'1:' + str(2 ** -z) if z <= 0 else str(2 ** z) + ':1'} · 1 screen px = "
+                                     f"{2.0 ** -z:g} image px{ground} · pixels from: {src}")
+        self._banner()
+
+    def _banner(self):
+        ss = self.ss
+        msgs = []
+        if ss.active and not ss.georef():
+            msgs.append("IMAGE SPACE: this image is not positioned. Features keep pixel coordinates; geographic export "
+                        "and measurements in metres stay unavailable until positioning is supplied (Survey image step).")
+        if ss.active and self.view.needs_overviews:
+            msgs.append("Zoomed out this far, this image needs display overviews (Survey image step → Build display "
+                        "overviews). Zoom in to see the original.")
+        if ss.active and not ss.pixels_available:
+            msgs.append(ss.source_state[1])
+        if msgs:
+            self.banner.configure(text="\n".join(msgs))
+            if not self.banner.winfo_ismapped():
+                self.banner.pack(fill="x", after=self.zoom_lbl, pady=(2, 2))
+        else:
+            self.banner.pack_forget()
+
+    def set_status(self, text):
+        self.status.configure(text=text)
+
+    def pointer(self, x, y):
+        g = self.ss.georef()
+        txt = f"pixel x {x:,.1f}  y {y:,.1f}"
+        if g:
+            X, Y = g.pixel_to_crs(x, y)
+            lon, lat = g.pixel_to_lonlat(x, y)
+            txt += f"   |   {g.crs_label.split(' (')[0]}: {X:,.2f}, {Y:,.2f}   |   {lat:.7f}°, {lon:.7f}° (WGS84)"
+        else:
+            txt += "   |   image space — no geographic coordinates"
+        self.readout.configure(text=txt)
+
+    # features
+    def _tool(self):
+        self.view.set_tool(self.tool.get())
+        tips = {"pan": "Drag to pan, wheel to zoom, click a feature to select it. Right-drag pans in every tool.",
+                "point": "Click to place a point.", "line": "Click vertices; double-click or Enter finishes.",
+                "polygon": "Click vertices; double-click or Enter closes the polygon."}
+        self.set_status(tips[self.tool.get()])
+
+    def _zoom(self, dz):
+        w, h = self.view.view_size()
+        self.view.zoom_at(w / 2, h / 2, dz)
+
+    def add_feature(self, kind, pts):
+        try:
+            uid = self.ss.project.add_feature(kind, pts, category=self.f_cat.get() if self.selected is None else "")
+        except Exception as exc:
+            self.set_status(f"Not added: {exc}")
+            return
+        self.set_status(f"Added {kind} as a DRAFT. Review it, then Accept (only accepted features are exported).")
+        self.selected = uid
+        self.shell.refresh()
+        self._load_selection()
+
+    def select(self, uid):
+        self.selected = uid
+        if uid and self.tree.exists(uid):
+            self.tree.selection_set(uid)
+            self.tree.see(uid)
+        else:
+            self.tree.selection_remove(self.tree.selection())
+        self._load_selection()
+
+    def _tree_select(self):
+        sel = self.tree.selection()
+        uid = sel[0] if sel else None
+        if uid != self.selected:
+            self.selected = uid
+            self._load_selection()
+
+    def _load_selection(self):
+        f = None
+        if self.selected:
+            try:
+                f = self.ss.project.feature(self.selected)
+            except Exception:
+                self.selected = None
+        if f:
+            self.f_name.set(f.name)
+            self.f_cat.set(f.category)
+            self.f_note.set(f.note)
+            self.measure.configure(text=self._measure_text(f, long=True))
+        else:
+            self.f_name.set("")
+            self.f_note.set("")
+            self.measure.configure(text="")
+        self.view.set_features(self.view.features, self.selected)
+        self._buttons()
+
+    def _measure_text(self, f, long=False):
+        g = self.ss.georef()
+        if f.kind == "point":
+            if g:
+                lon, lat = g.pixel_to_lonlat(*f.coords[0])
+                return f"{lat:.7f}°, {lon:.7f}°"
+            return f"px {f.coords[0][0]:.1f}, {f.coords[0][1]:.1f}"
+        if not g:
+            geom = f.geometry()
+            return ("— (not positioned)" if not long else
+                    f"Not measured: the image is not positioned. In image pixels: "
+                    + (f"length {geom.length:,.1f} px" if f.kind == "line" else f"area {geom.area:,.0f} px²"))
+        m = g.measure(f.geometry())
+        if "length_m" in m:
+            short = f"{m['length_m']:,.2f} m"
+            extra = f"\nPlanar ({m['planar_crs']}): {m['planar_length_m']:,.2f} m" if "planar_length_m" in m else ""
+        else:
+            short = f"{m['area_m2'] / 1e4:,.4f} ha"
+            extra = (f"\nPlanar ({m['planar_crs']}): {m['planar_area_m2']:,.1f} m²" if "planar_area_m2" in m else "")
+            if long:
+                short = f"{m['area_m2']:,.1f} m² ({m['area_m2'] / 1e4:,.4f} ha), perimeter {m['perimeter_m']:,.2f} m"
+        return short if not long else (f"{short} — {m['method']}{extra}\nFrom the image's positioning; pixel spacing and "
+                                       "these digits are not survey accuracy.")
+
+    def _buttons(self):
+        f = None
+        if self.selected:
+            try:
+                f = self.ss.project.feature(self.selected)
+            except Exception:
+                f = None
+        st = lambda ok: "normal" if ok else "disabled"
+        self.btn_save.configure(state=st(f))
+        self.btn_accept.configure(state=st(f and f.status != "accepted"))
+        self.btn_reject.configure(state=st(f and f.status != "rejected"))
+        self.btn_draft.configure(state=st(f and f.status != "draft"))
+        self.btn_delete.configure(state=st(f))
+        self.btn_zoom.configure(state=st(f))
+
+    def save_details(self):
+        if not self.selected:
+            return
+        try:
+            self.ss.project.edit(self.selected, name=self.f_name.get(), category=self.f_cat.get(), note=self.f_note.get())
+        except Exception as exc:
+            messagebox.showerror("Feature", str(exc), parent=self)
+            return
+        self.set_status("Details saved.")
+        self.shell.refresh()
+
+    def mark(self, status):
+        """Review decision on the selected feature (unsaved detail edits are saved with it)."""
+        if not self.selected:
+            return
+        try:
+            if (self.f_name.get(), self.f_cat.get(), self.f_note.get()) != self._current_details():
+                self.ss.project.edit(self.selected, name=self.f_name.get(), category=self.f_cat.get(), note=self.f_note.get())
+            self.ss.project.set_status(self.selected, status)
+        except Exception as exc:
+            messagebox.showerror("Review", str(exc), parent=self)
+            return
+        self.status.configure(text=f"Feature marked {status.upper()}.")
+        self.shell.refresh()
+        self._load_selection()
+
+    def _current_details(self):
+        f = self.ss.project.feature(self.selected)
+        return f.name, f.category, f.note
+
+    def delete(self):
+        if not self.selected:
+            return
+        f = self.ss.project.feature(self.selected)
+        if not messagebox.askyesno("Delete feature", f"Delete {f.kind} '{f.name}'? It stays in the project history.",
+                                   parent=self):
+            return
+        self.ss.project.delete(self.selected)
+        self.selected = None
+        self.shell.refresh()
+        self._load_selection()
+
+    def zoom_to(self):
+        if not self.selected:
+            return
+        from survey.tiles import MAX_ZOOM
+        f = self.ss.project.feature(self.selected)
+        minx, miny, maxx, maxy = f.geometry().bounds
+        w, h = self.view.view_size()
+        ext = max(maxx - minx, maxy - miny, 64)
+        z = min(MAX_ZOOM - 1, math.floor(math.log2(min(w, h) * 0.7 / ext)))
+        self.view.set_view(z, (minx + maxx) / 2, (miny + maxy) / 2)
+
+    def refresh(self):
+        ss = self.ss
+        sid = ss.worker.session_id if ss.worker else None
+        if self._attached != (id(ss.project), sid):
+            self._attached = (id(ss.project), sid)
+            self.view.attach(ss)
+            self.selected = None
+            self.f_cat.set("")                      # nothing carried over from a previous image
+            self._load_selection()
+        feats = ss.project.features() if ss.active else []
+        sig = (tuple((f.uid, f.revision, f.status, f.name) for f in feats), ss.positioning_key())
+        if sig != self._rows:                       # rebuild only when a feature or the positioning changed
+            self._rows = sig
+            self.tree.delete(*self.tree.get_children())
+            for f in feats:
+                self.tree.insert("", "end", iid=f.uid, values=(f.name, f.kind, f.status, self._measure_text(f)))
+            if self.selected and self.tree.exists(self.selected):
+                self.tree.selection_set(self.selected)
+            self.view.set_features(feats, self.selected)
+        self._buttons()
+        self._banner()
+        if not ss.active:
+            self.set_status("Add a survey image first (Survey image step).")
+
+    def primary(self):
+        ss = self.ss
+        if not ss.active:
+            return "Add survey image…", self.shell.pages["survey"].choose
+        return "Next: Survey export", lambda: self.shell.show("survey_export")   # it says what is still missing
+
+
+class SurveyExportPage(Page):
+    title = "Survey export"
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.ss = shell.survey
+        ttk.Label(self, wraplength=860, style="Muted.TLabel", text=(
+            "Exports only ACCEPTED features of this survey project, read from the same project the review saves to. "
+            "Coordinates come from the image's positioning (WGS84 longitude/latitude in KML). No heights: RGB imagery "
+            "gives none. Features digitised on imagery are not surveyed, legal or lease boundaries. Each file is read "
+            "back after writing.")).pack(anchor="w", pady=(2, 8))
+        self.info = ttk.Label(self, wraplength=860)
+        self.info.pack(anchor="w")
+        r = ttk.Frame(self)
+        r.pack(anchor="w", pady=(8, 0))
+        self.fmt = tk.StringVar(value="kmz")
+        for v, t in (("kmz", "KMZ (Google Earth)"), ("kml", "KML (plain text)")):
+            ttk.Radiobutton(r, text=t, value=v, variable=self.fmt).pack(side="left", padx=(0, 12))
+        self.gpkg = tk.BooleanVar(value=False)
+        ttk.Checkbutton(r, text="Also a GeoPackage in the source CRS", variable=self.gpkg).pack(side="left")
+        self.where = ttk.Label(self, wraplength=860)
+        self.where.pack(anchor="w", pady=(8, 0))
+        ttk.Button(self, text="Change output folder…", command=self.choose_folder).pack(anchor="w", pady=(4, 0))
+        self.result = tk.Label(self, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
+        self.result.pack(fill="x", pady=(12, 4))
+        acts = ttk.Frame(self)
+        acts.pack(anchor="w")
+        self.open_folder = ttk.Button(acts, text="Open output folder", command=self._open_folder, state="disabled")
+        self.open_folder.pack(side="left")
+        self.open_file = ttk.Button(acts, text="Open in Google Earth", command=self._open_file, state="disabled")
+        self.open_file.pack(side="left", padx=6)
+
+    def out_folder(self):
+        ss = self.ss
+        custom = ss.project.settings.get("export_folder") if ss.active else None
+        return Path(custom) if custom else (ss.project.folder / "exports" if ss.active else None)
+
+    def choose_folder(self):
+        if not self.ss.active:
+            return
+        p = filedialog.askdirectory(parent=self, title="Choose the export folder")
+        if p:
+            self.ss.project.update_settings(export_folder=p)
+            self.refresh()
+
+    def _open_folder(self):
+        if self.out_folder():
+            open_path(self.out_folder(), self)
+
+    def _open_file(self):
+        if self.ss.last_export:
+            open_path(self.ss.last_export["path"], self)
+
+    def refresh(self):
+        ss = self.ss
+        if not ss.active:
+            self.info.configure(text="Add a survey image first.")
+            self.where.configure(text="")
+            return
+        c = ss.project.counts()
+        g = ss.georef()
+        pos = (f"Positioning: {ss.positioning.origin} ({g.crs_label})" + (" — USER-SUPPLIED, not verified"
+                                                                          if ss.positioning.user_supplied else "")
+               if g else "⚠ NOT POSITIONED: " + (ss.source_state[1] if ss.source_state[0] == "georef-changed"
+                                                 else ss.positioning.reason()))
+        self.info.configure(text=f"To export: {c['accepted']} accepted feature(s). Not exported: {c['draft']} draft, "
+                                 f"{c['rejected']} rejected.\n{pos}")
+        self.where.configure(text=f"Output folder: {self.out_folder()}")
+        le = ss.last_export
+        if le:
+            rb = le["readback"]
+            self.result.configure(text=(f"✓ Exported {le['exported']} feature(s): {le['path']}\nRead back from disk: "
+                                        f"{rb['checked']} checked, largest difference {rb.get('max_error_deg', 0):.1e}°. "
+                                        f"Report: {le.get('report', '—')}" + (f"\nGeoPackage: {le['gpkg']}" if le.get("gpkg") else "")),
+                                  bg="#eaf7f3", fg="#0b5f57")
+        else:
+            self.result.configure(text="No export in this session yet.", bg="#eef5f6", fg="#18333b")
+        self.open_folder.configure(state="normal" if le else "disabled")
+        self.open_file.configure(state="normal" if le else "disabled")
+
+    def primary(self):
+        ss = self.ss
+        if not ss.active:
+            return "Add survey image…", self.shell.pages["survey"].choose
+        if not ss.georef():
+            return "Supply positioning first", lambda: self.shell.show("survey")
+        if not ss.project.counts()["accepted"]:
+            return "Review features first", lambda: self.shell.show("survey_map")
+        return f"Export {self.fmt.get().upper()}", self.run_export
+
+    def run_export(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        proj_path = ss.project.path
+        fmt, gpkg = self.fmt.get(), bool(self.gpkg.get())
+        out = self.out_folder() / f"{ss.project.name}_reviewed_{time.strftime('%Y%m%d-%H%M%S')}"
+
+        def work(token, log, progress):
+            from survey.export import export_gpkg, export_kml
+            from survey.store import Project
+            proj = Project.open(proj_path)          # a connection owned by this worker thread
+            try:
+                token.check()
+                res = export_kml(proj, out, kmz=fmt == "kmz", cancel=token.check)
+                if gpkg:
+                    token.check()
+                    res["gpkg"] = export_gpkg(proj, out)["path"]
+                return dict(res)
+            finally:
+                proj.close()
+
+        def done(res):
+            ss.last_export = res
+            self.app.last_output = res["path"]
+            self.app.status.set(f"Survey export: {res['exported']} feature(s) → {res['path']} (read back OK)")
+            self.shell.refresh()
+
+        def stopped(status, msg):
+            self.result.configure(text=f"Export {status}: {msg}. No file was left under the final name.",
+                                  bg="#fff4e5", fg="#7a3d00")
+
+        self.app._run(work, done, on_stop=stopped)

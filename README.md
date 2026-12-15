@@ -2,11 +2,19 @@
 
 **Dhruv Menaria**
 
-**Moving to another PC:** follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md). [Current integration status](docs/PROJECT_STATUS_20261215.md) records the reviewed changes and the unfinished large-file check. The [drone-survey roadmap](docs/ORTHOMOSAIC_ROADMAP.md) is a plan, not an implemented image-to-KML feature. Original data and private saved decisions must be transferred separately.
+**Moving to another PC:** follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md). [Current integration status](docs/PROJECT_STATUS_20261215.md) records the reviewed changes and the unfinished large-file check. Original data and private saved decisions must be transferred separately.
+
+**Two workflows in one window.** *CAD drawing → KML/KMZ* (below) and *Drone survey → KML/KMZ*. The drone-survey
+workflow implements milestone M1 of the [drone-survey roadmap](docs/ORTHOMOSAIC_ROADMAP.md): a read-only image viewer
+with bounded pan/zoom, the image's declared positioning (or image-space mode without it), a manually drawn and
+reviewed point/line/polygon layer, and KML/KMZ export of accepted features. It needs the optional
+`requirements-survey.txt`. No AI, no upload; segmentation and automatic proposals (M2/M3) are not implemented. Details:
+[survey M1](docs/SURVEY_M1_20261215.md) and the user guide.
 
 ## Everyday use: the guided steps
 
-The main window opens on five steps in the left column. Short guide: `docs/USER_GUIDE.md`.
+The main window opens on the steps in the left column: five for a CAD drawing, three for a drone survey image. Short
+guide: `docs/USER_GUIDE.md`.
 
 1. **Drawing**: choose the DXF (or a DWG, with an installed ODA File Converter or LibreDWG `dwg2dxf`). The drawing is
    only read. The output folder defaults to `<drawing>_IBM_KMZ` beside it.
@@ -551,6 +559,9 @@ External converter software and licenses are not included. DWG conversion has no
 - Preview sampling affects only the preview. Export processes the full selected geometry.
 - Coordinates in the report are boundary extents, not an accuracy certification.
 - KML and its JSON report are each written atomically, but the pair is not a single filesystem transaction.
+- Drone survey images: RGB(A) pixels give no heights, volumes, legal boundaries, geology or designs. A declared CRS and
+  pixel spacing are not survey accuracy; user-supplied positioning is not verified by the app. Features are digitised
+  by a reviewer, not detected.
 
 ## Optional command line
 
@@ -573,3 +584,8 @@ Add `--layer "Year 1"` to limit export, `--fill` for transparent polygons, or `-
 
 The tests exercise real synthetic DXF extraction, known coordinate conversion, layer selection, elevation handling,
 KML/KMZ structure, cancellation, label filtering, and invalid-setting/geometry rejection. These do not establish field accuracy.
+
+The drone-survey tests (`tests/test_survey_core.py`, `tests/test_survey_ui.py`) need `requirements-survey.txt`; without
+rasterio they are skipped. They use small synthetic rasters whose colours encode their own pixel position, so crops,
+resizes, tiles and overviews are checked pixel by pixel. `tools/survey_benchmark.py IMAGE --cache DIR [--build]`
+measures the viewer on a real image (read-only) on the PC it runs on.

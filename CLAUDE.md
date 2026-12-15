@@ -2,7 +2,7 @@
 
 ## Current entry point — PC migration, 15 December 2026
 
-Read `NEW_PC_SETUP.md` and `docs/PROJECT_STATUS_20261215.md` first. The reviewed guided-workflow and geometry fixes are being integrated for the user's new PC; inspect current Git refs rather than relying on the historical folder/branch descriptions below. `docs/ORTHOMOSAIC_ROADMAP.md` describes the planned drone-survey workflow, which is not yet implemented. Large survey images, private review stores and environments are not in Git. The latest long-drawing validation remains incomplete after an interrupted run; do not claim it passed.
+Read `NEW_PC_SETUP.md` and `docs/PROJECT_STATUS_20261215.md` first. The reviewed guided-workflow and geometry fixes are being integrated for the user's new PC; inspect current Git refs rather than relying on the historical folder/branch descriptions below. `docs/ORTHOMOSAIC_ROADMAP.md` describes the drone-survey workflow; its M1 (viewer, positioning, reviewed KML/KMZ) is implemented in `survey/` on branch `feat/survey-m1-viewer` (see `docs/SURVEY_M1_20261215.md`), not merged; M2+ is not implemented. Survey image file names, positions and hashes stay out of Git (local `inspection/` only). Large survey images, private review stores and environments are not in Git. The latest long-drawing validation remains incomplete after an interrupted run; do not claim it passed.
 
 The sections below preserve older recovery context and may describe a state superseded by the current status document. Keep source data unchanged and treat coverage separately from independently measured accuracy.
 

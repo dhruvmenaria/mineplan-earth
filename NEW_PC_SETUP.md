@@ -12,6 +12,14 @@
    .\.venv\Scripts\python.exe -m pip install -r requirements-windows-py313.txt
    ```
 
+   For the optional drone-survey steps (survey image viewer and reviewed KML/KMZ), also install the raster package:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pip install -r requirements-survey.txt -c constraints-windows-py313.txt
+   ```
+
+   If only a newer Python is installed, the Windows Python install manager can add 3.13 beside it: `py install 3.13`,
+   then create the environment with `py -V:3.13 -m venv .venv`.
 3. Double-click **Start MinePlan Earth.cmd**. The guided workflow should open; older tools are under **Advanced**. `Setup or Repair.cmd` also installs the general requirements, but the command above reproduces the tested Python 3.13 dependency versions.
 4. Try a small DXF before starting a large job. Google Earth Pro is needed to inspect exports there. Reading DWG also needs a separately installed ODA File Converter or supported LibreDWG converter; neither AutoCAD nor an AI key is required for deterministic DXF conversion.
 

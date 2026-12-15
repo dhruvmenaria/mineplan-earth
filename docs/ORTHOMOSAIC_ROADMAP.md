@@ -1,4 +1,11 @@
-# Drone survey workflow — planned, not implemented
+# Drone survey workflow — M1 implemented on a branch; M2–M5 planned
+
+**Status, 15 December 2026.** Milestone M1 (viewer, positioning, reviewed export) is implemented in the `survey/`
+package and the guided shell's *Drone survey* steps on branch `feat/survey-m1-viewer`; it is not merged. See
+[SURVEY_M1_20261215.md](SURVEY_M1_20261215.md) for what it does, the tests and the measured results on the new PC.
+Not in M1: a reviewed photography mask for annotated JPEGs (white or black areas stay image content), control-point
+fitting for unpositioned images (a world file plus an explicit CRS is the supported route), vertex editing (redraw),
+an imagery super-overlay. M2 onwards is unchanged below.
 
 The user wants one MinePlan Earth application with two entry paths: **CAD drawing → reviewed export** and **drone survey → reviewed geographic layers → export**. Preserve the existing converter. Add a separate image-processing module and share the reviewed project/geometry model where appropriate.
 

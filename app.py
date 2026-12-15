@@ -1776,6 +1776,7 @@ class App(tk.Tk):
         self.busy = True
         self._on_stop = on_stop
         self._last_activity = __import__("time").monotonic()
+        self._run_started = __import__("time").time()
         self.verify_panel.set_busy(True)
         self.token = cad.CancellationToken()
         self.progressbar.configure(mode="indeterminate")    # until the work reports a real fraction
@@ -1882,6 +1883,9 @@ class App(tk.Tk):
             if not messagebox.askyesno("Conversion in progress", "Cancel the operation and close?"):
                 return
             self._cancel()
+        shutdown = getattr(getattr(self, "shell", None), "shutdown", None)
+        if shutdown is not None:
+            shutdown()                               # stop the survey tile worker and close its project
         self.destroy()
 
 

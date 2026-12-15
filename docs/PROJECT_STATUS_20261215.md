@@ -24,11 +24,27 @@ The old checkout had an uncommitted update to `docs/INTEGRATION_STATUS.md`. It w
 
 Three ignored legacy review-rule JSON files were found and backed up separately. They are not published in Git. No default per-user IBM decision-store folder was found at the inspected location. Original survey drawings, images, outputs and private configuration must be transferred separately; they are not supplied by cloning the repository.
 
+## Later on 15 December: the new PC and drone-survey M1
+
+The repository was cloned on the new PC; Python 3.13.17 was added beside the installed 3.15 and the tested profile
+installed (`pip check` clean). Drone-survey milestone M1 is implemented on branch `feat/survey-m1-viewer`, not merged
+or pushed: [SURVEY_M1_20261215.md](SURVEY_M1_20261215.md). It adds the optional `requirements-survey.txt` (rasterio);
+the CAD modules are unchanged apart from the shell's second step group and the App's close hook.
+
+**The new PC is not stable under load.** A Windows bugcheck 0x50 occurred during a 4-thread image decode, a full test
+run ended in an access violation (not reproducible), and bugchecks 0x0A / 0xFC plus five unexpected restarts are logged
+for 13–14 December. Check the hardware (memory first) before trusting long runs on it. The regression suite was
+therefore completed in two processes (746 tests: 694 passed, 52 skipped, 0 failed), not one uninterrupted run. The
+two Mitra sample DXFs used by 49 optional tests are not on this PC, so those tests skipped here.
+
+The 1.75 GB export validation interrupted on the old PC is **still not counted as passed**; it was not rerun, and should
+not be until the new PC is stable.
+
 ## Next work
 
 1. Finish the latest long-drawing export and interruption/cancellation/cleanup checks on the new PC in an isolated output folder.
 2. Pilot the guided workflow using the same reviewed feature store and confirm that saved review decisions affect the next export.
-3. Build orthomosaic M1 from [the roadmap](ORTHOMOSAIC_ROADMAP.md), preserving CAD behavior.
+3. Orthomosaic M1 is on branch `feat/survey-m1-viewer` for review; M2 starts only after the owner's go-ahead.
 4. Obtain independent survey controls/approved labels and measure actual accuracy. Do not substitute coverage or test counts for it.
 
 The new explicit user request authorises integrating these reviewed changes and pushing main for PC migration. It supersedes earlier instructions to keep the reviewed branches local; it does not remove any unresolved validation limitation.

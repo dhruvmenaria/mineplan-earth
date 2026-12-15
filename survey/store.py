@@ -1,0 +1,401 @@
+"""The survey project: one SQLite file (*.mpsurvey) per surveyed image.
+
+It records the source image by path and identity (size, modification time, sampled fingerprint, dimensions and the
+georeferencing the file declared when it was added) — the raster is referenced, never copied — the positioning in
+use, settings, and the reviewed feature layer with its history.
+
+Features are stored in PIXEL coordinates of the source (survey.geo convention), exactly as drawn, so an image without
+positioning still keeps its work; geographic coordinates are derived on export from the recorded positioning. Status
+is draft, accepted or rejected. Export reads only accepted features from this same store: a review decision cannot be
+saved to one place and exported from another. Every change is one SQLite transaction and leaves a history row (the
+previous state included), so an interrupted save leaves the last committed state.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from survey import SURVEY_VERSION
+from survey.geo import Positioning
+from survey.raster import SourceInfo, SurveyError, same_source
+
+SCHEMA_VERSION = 1
+SUFFIX = ".mpsurvey"
+KINDS = ("point", "line", "polygon")
+STATUSES = ("draft", "accepted", "rejected")
+CATEGORIES = ("road / track", "structure", "vegetation", "disturbed / excavated ground", "water (candidate)",
+              "stockpile (candidate)", "marker / reference (unverified)", "other", "unknown")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS features(
+    uid TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('point', 'line', 'polygon')),
+    name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK(status IN ('draft', 'accepted', 'rejected')),
+    coords TEXT NOT NULL,
+    created TEXT NOT NULL, modified TEXT NOT NULL, reviewed TEXT,
+    revision INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT, action TEXT NOT NULL, at TEXT NOT NULL, detail TEXT NOT NULL);
+"""
+
+
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+@dataclass
+class Feature:
+    uid: str
+    kind: str
+    name: str
+    category: str
+    note: str
+    status: str
+    coords: list                  # [[x, y], ...] source pixel coordinates; a polygon ring is not repeated at the end
+    created: str
+    modified: str
+    reviewed: str | None
+    revision: int
+
+    def geometry(self):
+        """The shapely geometry in pixel space."""
+        from shapely.geometry import LineString, Point, Polygon
+        if self.kind == "point":
+            return Point(self.coords[0])
+        if self.kind == "line":
+            return LineString(self.coords)
+        return Polygon(self.coords)
+
+    def to_dict(self):
+        return dict(self.__dict__)
+
+
+def validate(kind, coords, width, height):
+    """Raise SurveyError unless `coords` make a valid feature of `kind` inside a width × height image."""
+    if kind not in KINDS:
+        raise SurveyError(f"Unknown feature kind {kind!r}.")
+    try:
+        pts = [(float(x), float(y)) for x, y in coords]
+    except (TypeError, ValueError) as exc:
+        raise SurveyError(f"Coordinates must be pairs of numbers: {exc}") from exc
+    if not pts or not all(math.isfinite(v) for p in pts for v in p):
+        raise SurveyError("A feature needs finite coordinates.")
+    outside = [p for p in pts if not (0 <= p[0] <= width and 0 <= p[1] <= height)]
+    if outside:
+        raise SurveyError(f"{len(outside)} vertex/vertices lie outside the image ({width} × {height} pixels).")
+    distinct = []
+    for p in pts:
+        if not distinct or (abs(p[0] - distinct[-1][0]) > 1e-9 or abs(p[1] - distinct[-1][1]) > 1e-9):
+            distinct.append(p)
+    if kind == "point":
+        if len(pts) != 1:
+            raise SurveyError("A point has exactly one coordinate.")
+        return pts
+    if kind == "line":
+        if len(distinct) < 2:
+            raise SurveyError("A line needs at least two different vertices.")
+        return distinct
+    if len(distinct) > 1 and distinct[0] == distinct[-1]:
+        distinct = distinct[:-1]
+    if len(distinct) < 3:
+        raise SurveyError("A polygon needs at least three different vertices.")
+    from shapely.geometry import Polygon
+    poly = Polygon(distinct)
+    if poly.area <= 0:
+        raise SurveyError("The polygon has no area (its vertices are in a line).")
+    if not poly.is_valid:
+        from shapely.validation import explain_validity
+        raise SurveyError(f"The polygon is not valid ({explain_validity(poly)}): its edges must not cross.")
+    return distinct
+
+
+class Project:
+    """An open survey project. Use Project.create / Project.open; close() when done."""
+
+    def __init__(self, path, con):
+        self.path = Path(path)
+        self.con = con
+
+    # ------------------------------------------------------------------ open / create
+    @classmethod
+    def create(cls, path, info, positioning, settings=None):
+        p = Path(path)
+        if p.suffix.lower() != SUFFIX:
+            p = p.with_suffix(SUFFIX)
+        if p.exists():
+            raise SurveyError(f"A survey project already exists at {p}. Open it instead.")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(p), isolation_level=None)
+        try:
+            con.executescript(_SCHEMA)
+            proj = cls(p, con)
+            with proj._tx():
+                for k, v in (("schema_version", SCHEMA_VERSION), ("created", _now()), ("survey_version", SURVEY_VERSION),
+                             ("source", info.to_dict()), ("declared_positioning", _declared(info)),
+                             ("positioning", positioning.to_dict()), ("settings", settings or {})):
+                    proj._set(k, v)
+                proj._log(None, "create", {"source": info.path, "fingerprint": info.fingerprint,
+                                           "positioning": positioning.kind})
+            return proj
+        except Exception:
+            con.close()
+            try:
+                p.unlink()
+            except OSError:
+                pass
+            raise
+
+    @classmethod
+    def open(cls, path):
+        p = Path(path)
+        if not p.is_file():
+            raise SurveyError(f"No survey project at {p}.")
+        con = sqlite3.connect(str(p), isolation_level=None)
+        try:
+            ver = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        except sqlite3.DatabaseError as exc:
+            con.close()
+            raise SurveyError(f"{p.name} is not a survey project: {exc}") from exc
+        if not ver or json.loads(ver[0]) != SCHEMA_VERSION:
+            con.close()
+            raise SurveyError(f"{p.name} has an unsupported project version {ver[0] if ver else 'none'}.")
+        return cls(p, con)
+
+    def close(self):
+        try:
+            self.con.close()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ meta
+    def _tx(self):
+        return _Tx(self.con)
+
+    def _set(self, key, value):
+        self.con.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         (key, json.dumps(value)))
+
+    def get(self, key, default=None):
+        row = self.con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def _log(self, uid, action, detail):
+        self.con.execute("INSERT INTO history(uid, action, at, detail) VALUES(?, ?, ?, ?)",
+                         (uid, action, _now(), json.dumps(detail)))
+
+    @property
+    def folder(self):
+        return self.path.parent
+
+    @property
+    def name(self):
+        return self.path.stem
+
+    @property
+    def source(self):
+        return SourceInfo.from_dict(self.get("source"))
+
+    @property
+    def positioning(self):
+        return Positioning.from_dict(self.get("positioning"))
+
+    @property
+    def settings(self):
+        return self.get("settings", {}) or {}
+
+    def update_settings(self, **kw):
+        s = dict(self.settings)
+        s.update(kw)
+        with self._tx():
+            self._set("settings", s)
+            self._log(None, "settings", kw)
+
+    def set_positioning(self, positioning):
+        old = self.get("positioning")
+        with self._tx():
+            self._set("positioning", positioning.to_dict())
+            self._log(None, "positioning", {"before": old, "after": positioning.to_dict()})
+
+    def check_source(self):
+        """(state, text): 'ok' when the recorded image is at its path unchanged; 'moved' when it is not there;
+        'changed' when a different or modified file is there; 'georef-changed' when the same pixels now declare other
+        georeferencing (a sidecar added or removed)."""
+        info = self.source
+        if not Path(info.path).is_file():
+            return "moved", f"The image is not at {info.path}. Locate it (the same file is checked by its identity)."
+        ok, why = same_source(info, info.path)
+        if not ok:
+            return "changed", f"The file at {info.path} is not the image of this project: {why}."
+        from survey.raster import inspect
+        now = inspect(info.path, with_fingerprint=False)
+        if not _same_declared(_declared(now), self.get("declared_positioning")):
+            return "georef-changed", ("The image now declares different georeferencing than when the project was "
+                                      "created (a sidecar file was added, removed or changed). Review the positioning "
+                                      "before exporting.")
+        return "ok", ""
+
+    def relocate(self, new_path):
+        """Point the project at the same image in a new place (identity checked)."""
+        info = self.source
+        ok, why = same_source(info, new_path)
+        if not ok:
+            raise SurveyError(f"{Path(new_path).name} is not the image of this project: {why}.")
+        d = info.to_dict()
+        old = d["path"]
+        d["path"] = str(Path(new_path).resolve())
+        with self._tx():
+            self._set("source", d)
+            self._log(None, "relocate", {"from": old, "to": d["path"]})
+
+    # ------------------------------------------------------------------ features
+    def add_feature(self, kind, coords, name="", category="", note=""):
+        info = self.source
+        pts = validate(kind, coords, info.width, info.height)
+        uid = uuid.uuid4().hex[:12]
+        t = _now()
+        with self._tx():
+            self.con.execute("INSERT INTO features(uid, kind, name, category, note, status, coords, created, modified) "
+                             "VALUES(?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+                             (uid, kind, name.strip() or f"{kind} {uid[:4]}", category.strip(), note.strip(),
+                              json.dumps(pts), t, t))
+            self._log(uid, "add", {"kind": kind, "coords": pts, "name": name, "category": category})
+        return uid
+
+    def feature(self, uid):
+        row = self.con.execute("SELECT uid, kind, name, category, note, status, coords, created, modified, reviewed, "
+                               "revision FROM features WHERE uid=?", (uid,)).fetchone()
+        if not row:
+            raise SurveyError(f"No feature {uid} in this project.")
+        return _feature(row)
+
+    def features(self, status=None):
+        q = ("SELECT uid, kind, name, category, note, status, coords, created, modified, reviewed, revision FROM features"
+             + (" WHERE status=?" if status else "") + " ORDER BY rowid")       # the order they were drawn in
+        return [_feature(r) for r in self.con.execute(q, (status,) if status else ())]
+
+    def counts(self):
+        out = {s: 0 for s in STATUSES}
+        for s, n in self.con.execute("SELECT status, COUNT(*) FROM features GROUP BY status"):
+            out[s] = n
+        return out
+
+    def edit(self, uid, **fields):
+        allowed = {"name", "category", "note", "coords"}
+        bad = set(fields) - allowed
+        if bad:
+            raise SurveyError(f"Cannot edit {', '.join(sorted(bad))}.")
+        f = self.feature(uid)
+        new = dict(name=f.name, category=f.category, note=f.note, coords=f.coords)
+        new.update({k: (v.strip() if isinstance(v, str) else v) for k, v in fields.items()})
+        info = self.source
+        new["coords"] = validate(f.kind, new["coords"], info.width, info.height)
+        status = "draft" if (new["coords"] != f.coords and f.status == "accepted") else f.status
+        with self._tx():
+            self.con.execute("UPDATE features SET name=?, category=?, note=?, coords=?, status=?, modified=?, "
+                             "revision=revision+1 WHERE uid=?",
+                             (new["name"], new["category"], new["note"], json.dumps(new["coords"]), status, _now(), uid))
+            self._log(uid, "edit", {"before": f.to_dict(), "after": new,
+                                    "status_reset": status != f.status})
+        return status
+
+    def set_status(self, uid, status):
+        if status not in STATUSES:
+            raise SurveyError(f"Unknown status {status!r}.")
+        f = self.feature(uid)
+        if status == "accepted":
+            info = self.source
+            validate(f.kind, f.coords, info.width, info.height)
+        with self._tx():
+            self.con.execute("UPDATE features SET status=?, reviewed=?, modified=?, revision=revision+1 WHERE uid=?",
+                             (status, _now(), _now(), uid))
+            self._log(uid, "status", {"before": f.status, "after": status})
+
+    def delete(self, uid):
+        f = self.feature(uid)
+        with self._tx():
+            self.con.execute("DELETE FROM features WHERE uid=?", (uid,))
+            self._log(uid, "delete", {"before": f.to_dict()})
+
+    def history(self, uid=None):
+        q = "SELECT id, uid, action, at, detail FROM history" + (" WHERE uid=?" if uid else "") + " ORDER BY id"
+        return [{"id": i, "uid": u, "action": a, "at": t, "detail": json.loads(d)}
+                for i, u, a, t, d in self.con.execute(q, (uid,) if uid else ())]
+
+
+class _Tx:
+    def __init__(self, con):
+        self.con = con
+
+    def __enter__(self):
+        self.con.execute("BEGIN IMMEDIATE")
+        return self.con
+
+    def __exit__(self, et, ev, tb):
+        self.con.execute("ROLLBACK" if et else "COMMIT")
+        return False
+
+
+def _feature(row):
+    uid, kind, name, category, note, status, coords, created, modified, reviewed, revision = row
+    return Feature(uid, kind, name, category, note, status, json.loads(coords), created, modified, reviewed, revision)
+
+
+def _declared(info):
+    """The georeferencing the file itself declares (to notice later changes). Sidecars are named by their role
+    relative to the image (<stem>.jgw, <name>.aux.xml), so moving or renaming the image together with them is not
+    a change."""
+    return {"positioning": info.positioning, "transform": list(info.transform) if info.has_transform else None,
+            "crs_wkt": info.crs_wkt, "files": _sidecar_roles(info.files)}
+
+
+def _sidecar_roles(files):
+    if not files:
+        return []
+    main = Path(files[0])
+    out = []
+    for f in files[1:]:
+        n = Path(f).name
+        if n.lower().startswith(main.name.lower()):
+            out.append("<name>" + n[len(main.name):].lower())
+        elif n.lower().startswith(main.stem.lower()):
+            out.append("<stem>" + n[len(main.stem):].lower())
+        else:
+            out.append(n.lower())
+    return sorted(out)
+
+
+def _same_declared(a, b):
+    """Same declared georeferencing: kind, files, transform (to 1e-9 relative) and CRS compared by meaning, so a newer
+    GDAL writing the same CRS as different WKT text is not a change."""
+    if not a or not b or a.get("positioning") != b.get("positioning") or a.get("files") != b.get("files"):
+        return False
+    ta, tb = a.get("transform"), b.get("transform")
+    if (ta is None) != (tb is None):
+        return False
+    if ta is not None and any(abs(x - y) > 1e-9 * max(1.0, abs(x), abs(y)) for x, y in zip(ta, tb)):
+        return False
+    ca, cb = a.get("crs_wkt"), b.get("crs_wkt")
+    if (ca is None) != (cb is None):
+        return False
+    if ca is not None and ca != cb:
+        from pyproj import CRS
+        try:
+            return CRS.from_wkt(ca).equals(CRS.from_wkt(cb))
+        except Exception:
+            return False
+    return True
+
+
+def default_project_path(image_path):
+    """<image folder>/<image stem>_survey/<image stem>.mpsurvey"""
+    p = Path(image_path)
+    return p.parent / f"{p.stem}_survey" / f"{p.stem}{SUFFIX}"

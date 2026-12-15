@@ -1,6 +1,9 @@
 # Windows x64 / Python 3.13 tested dependency constraints, 15 December 2026.
 # Use through requirements-windows-py313.txt; regenerate only after validation.
+affine==3.0.1
+attrs==26.1.0
 certifi==2026.11.20
+click==8.5.1
 colorama==0.4.6
 contourpy==1.4.0
 cycler==0.12.1
@@ -22,6 +25,7 @@ pyproj==3.7.2
 pyshp==2.4.2
 pytest==9.2.0
 python-dateutil==4.0.0
+rasterio==1.5.2
 shapely==2.1.2
 typing_extensions==4.16.0
 tzdata==2026.6

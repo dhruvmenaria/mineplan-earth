@@ -1,0 +1,311 @@
+"""The drone-survey steps inside the real App (guided shell): choosing an image, display overviews through the shared
+worker and Cancel, the tiled map (tiles arrive, zoom/pan, stale results of a previous image ignored), drawing and
+reviewing point/line/polygon features, export of accepted features with read-back, image-space mode for an
+unpositioned image, the CAD steps untouched, and reachability of the primary action and Cancel at small sizes."""
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("rasterio")
+sys.path.insert(0, str(Path(__file__).parent))
+import survey_synth as SS  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app(shared_app):
+    from tk_start import reset_app
+    reset_app(shared_app)
+    yield shared_app
+    shared_app.shell.shutdown()
+    reset_app(shared_app)
+
+
+@pytest.fixture
+def shell(app, monkeypatch):
+    from tkinter import messagebox
+    seen = {"info": [], "error": [], "ask": [], "answers": []}
+
+    def ask(title, text, **k):
+        seen["ask"].append((title, text))
+        return seen["answers"].pop(0) if seen["answers"] else True
+    monkeypatch.setattr(messagebox, "showinfo", lambda t, m, **k: seen["info"].append((t, m)))
+    monkeypatch.setattr(messagebox, "showerror", lambda t, m, **k: seen["error"].append((t, m)))
+    monkeypatch.setattr(messagebox, "askyesno", ask)
+    sh = app.shell
+    sh.boxes = seen
+    yield sh
+    _pump(app)
+    sh.shutdown()
+    sh.show("drawing")
+
+
+def _pump(app, timeout=120, settle=0.3, until=None):
+    t0 = time.monotonic()
+    app.update()
+    while time.monotonic() - t0 < timeout and (app.busy or (until is not None and not until())):
+        app.update()
+        time.sleep(0.02)
+    t1 = time.monotonic()
+    while time.monotonic() - t1 < settle:
+        app.update()
+        time.sleep(0.02)
+    assert not app.busy
+
+
+def _all_tiles(view):
+    return lambda: bool(view.wanted) and all(k in view.items for k in view.wanted)
+
+
+def _resize(app, w, h, timeout=3.0):
+    """Resize and wait until the window manager has applied it (one update is not always enough on Windows)."""
+    app.geometry(f"{w}x{h}")
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        app.update()
+        if abs(app.winfo_width() - w) <= 2 and abs(app.winfo_height() - h) <= 2:
+            break
+        time.sleep(0.02)
+    for _ in range(3):
+        app.update()
+        time.sleep(0.02)
+
+
+def _show(app):
+    app.attributes("-alpha", 0.0)
+    app.deiconify()
+    app.geometry("1320x678")
+    app.update()
+
+
+def test_the_window_offers_both_workflows(shell):
+    nav = shell.nav_buttons
+    assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
+                                  "survey_export", "advanced"))
+    shell.show("survey")
+    assert shell.primary_btn.cget("text") == "Add survey image…"
+    assert shell.app.header_state.get() == "No survey image chosen"
+    shell.show("survey_export")
+    assert shell.primary_btn.cget("text") == "Add survey image…"
+    shell.show("drawing")                       # the CAD steps keep their own state and header
+    assert shell.app.header_state.get() == "No drawing chosen" and shell.primary_btn.cget("text") == "Choose drawing…"
+
+
+def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
+    app = shell.app
+    src = tmp_path / "images"
+    src.mkdir()
+    img = SS.geotiff(src / "site.tif", width=3000, height=2000, transparent_cols=200)
+    before = SS.folder_state(src)
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "proj" / "site.mpsurvey"))
+        ss = shell.survey
+        assert ss.active and shell.current == "survey" and ss.needs_overviews
+        assert shell.primary_btn.cget("text") == "Build display overviews"
+        facts = {k: v.cget("text") for k, v in shell.pages["survey"].facts.items()}
+        assert "EPSG:32643" in facts["CRS"] and "not survey accuracy" in facts["Pixel spacing"]
+        assert "declared by site.tif" in facts["Positioning used"]
+        shell._primary()                                         # confirmed (askyesno → True), runs via App._run
+        _pump(app)
+        assert ss.pyramid is not None and not ss.needs_overviews and "Display overviews ready" in app.status.get()
+        assert shell.primary_btn.cget("text") == "Next: Map & review"
+        shell._primary()
+        page = shell.pages["survey_map"]
+        view = page.view
+        _pump(app, timeout=30, until=_all_tiles(view))
+        from survey.tiles import fit_zoom
+        vw, vh = view.view_size()
+        assert vw > 300 and vh > 200                             # fitted to the real canvas, not 1 × 1
+        assert shell.current == "survey_map" and view.z == fit_zoom(3000, 2000, vw, vh) <= -2 and _all_tiles(view)()
+        assert f"display overview ×{2 ** -view.z}" in page.zoom_lbl.cget("text")
+        z0 = view.z
+        view.zoom_at(400, 300, +1)                               # the wheel: one step in, the point under it kept
+        assert view.z == z0 + 1
+        view.set_view(-1, 1500, 1000)                            # ×2 reduced: from the first cached level
+        _pump(app, timeout=30, until=_all_tiles(view))
+        assert view.z == -1 and "display overview ×2" in page.zoom_lbl.cget("text") and _all_tiles(view)()
+        view.set_view(0, 1500, 1000)                             # native pixels of the original
+        _pump(app, timeout=30, until=_all_tiles(view))
+        assert "original, native pixels" in page.zoom_lbl.cget("text") and _all_tiles(view)()
+        view.pan_by(-300, -200)
+        _pump(app, timeout=30, until=_all_tiles(view))
+        assert view.z == 0 and all(k[0] == 0 for k in view.items) and _all_tiles(view)()
+        assert view.screen_to_px(0, 0) == (1500 - view.view_size()[0] / 2 + 300, 1000 - view.view_size()[1] / 2 + 200)
+        page.tool.set("polygon")
+        page._tool()
+        for x, y in ((500, 500), (900, 520), (880, 900), (520, 880)):
+            view.add_vertex(x, y)
+        view.finish()
+        page.tool.set("line")
+        page._tool()
+        view.add_vertex(300, 300)
+        view.add_vertex(1500, 1200)
+        view.finish()
+        page.tool.set("point")
+        page._tool()
+        view.add_vertex(1234.5, 987.25)
+        feats = ss.project.features()
+        assert [f.kind for f in feats] == ["polygon", "line", "point"] and {f.status for f in feats} == {"draft"}
+        assert "ha" in page.tree.item(feats[0].uid, "values")[3]  # measured: the image is positioned
+        assert shell.nav_buttons["survey_map"].cget("text").endswith("✎ 3")
+        for f in feats[:2]:
+            page.select(f.uid)
+            page.f_name.set(f"Reviewed {f.kind}")
+            page.mark("accepted")
+        page.select(feats[2].uid)
+        page.mark("rejected")
+        assert ss.project.counts() == {"draft": 0, "accepted": 2, "rejected": 1}
+        assert ss.project.feature(feats[0].uid).name == "Reviewed polygon"
+        assert shell.primary_btn.cget("text") == "Next: Survey export"
+        shell._primary()
+        assert shell.current == "survey_export" and shell.primary_btn.cget("text") == "Export KMZ"
+        exp = shell.pages["survey_export"]
+        exp.gpkg.set(True)
+        shell._primary()
+        _pump(app)
+        res = ss.last_export
+        assert res and res["exported"] == 2 and res["readback"]["ok"] and Path(res["path"]).is_file()
+        assert Path(res["gpkg"]).is_file() and "Exported 2 feature(s)" in exp.result.cget("text")
+        from survey.export import read_kml_features
+        assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
+        assert SS.folder_state(src) == before                    # nothing written beside the original
+        for name in ("survey", "survey_map", "survey_export"):   # primary and Cancel visible at the small size
+            shell.show(name)
+            for w, h in (tuple(app.wm_minsize()), (1366, 728)):
+                _resize(app, w, h)
+                for btn in (shell.primary_btn, shell.cancel_button):
+                    x = btn.winfo_rootx() - app.winfo_rootx()
+                    y = btn.winfo_rooty() - app.winfo_rooty()
+                    assert btn.winfo_ismapped() and 0 <= x and x + btn.winfo_width() <= app.winfo_width() + 1
+                    assert 0 <= y and y + btn.winfo_height() <= app.winfo_height() + 1, (name, w, h)
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_cancel_during_overview_build_keeps_nothing(shell, tmp_path, monkeypatch):
+    app = shell.app
+    img = SS.geotiff(tmp_path / "slow.tif", width=2000, height=3000)
+    shell.open_survey_image(str(img), project_path=str(tmp_path / "p" / "slow.mpsurvey"))
+    from survey import pyramid
+    real = pyramid.down2
+
+    def slow(*a, **k):
+        time.sleep(0.05)
+        return real(*a, **k)
+    monkeypatch.setattr(pyramid, "down2", slow)
+    shell.build_overviews()
+    t0 = time.monotonic()
+    while not app.busy and time.monotonic() - t0 < 5:
+        app.update()
+    app.after(400, app._cancel)
+    _pump(app)
+    assert app.status.get().startswith("Display overviews cancelled") or "Cancelled" in app.status.get()
+    assert shell.survey.pyramid is None and not any((tmp_path / "p" / "display_cache").glob("*"))
+
+
+def test_unpositioned_image_stays_in_image_space_until_positioning_is_supplied(shell, tmp_path):
+    app = shell.app
+    img = SS.jpeg(tmp_path / "lease.jpg", width=1200, height=900)
+    shell.open_survey_image(str(img), project_path=str(tmp_path / "lp" / "lease.mpsurvey"))
+    ss = shell.survey
+    assert ss.georef() is None and "image space" in shell.context.cget("text").lower() or "NONE" in shell.context.cget("text")
+    shell.show("survey_map")
+    page = shell.pages["survey_map"]
+    assert page.f_name.get() == "" and page.f_cat.get() == ""          # nothing carried over from the last image
+    _pump(app, timeout=30, until=_all_tiles(page.view))
+    assert "IMAGE SPACE" in page.banner.cget("text") and _all_tiles(page.view)()
+    page.set_status("status line")
+    page.pointer(10, 20)
+    _show(app)
+    try:                                                              # banner shown: the review controls still fit
+        for w, h in ((1366, 728), tuple(app.wm_minsize())):
+            _resize(app, w, h)
+            for wid in (page.btn_save, page.btn_accept, page.btn_reject, page.btn_draft, page.btn_delete, page.btn_zoom,
+                        page.readout, page.status, page.banner, page.zoom_lbl, shell.primary_btn, shell.cancel_button):
+                x, y = wid.winfo_rootx() - app.winfo_rootx(), wid.winfo_rooty() - app.winfo_rooty()
+                assert wid.winfo_ismapped() and x >= 0 and y >= 0, (str(wid), w, h)
+                assert x + wid.winfo_width() <= app.winfo_width() + 1 and y + wid.winfo_height() <= app.winfo_height() + 1, \
+                    (str(wid), (w, h), (x, y, wid.winfo_width(), wid.winfo_height()), app.winfo_height())
+            assert page.view.winfo_height() > 150                     # the map shrinks but stays usable
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+    assert page.view.z == -1 and "reduced ×2" in page.zoom_lbl.cget("text")   # no overviews yet: closest showable fit
+    page.view.zoom_at(100, 100, -1)
+    assert "needs display overviews" in page.banner.cget("text")
+    page.view.fit()
+    page.pointer(10, 20)
+    assert "no geographic coordinates" in page.readout.cget("text")
+    page.tool.set("polygon")
+    page._tool()
+    view = page.view
+    pts = [view.px_to_screen(x, y) for x, y in ((100, 100), (400, 100), (400, 300))]
+    for i, (sx, sy) in enumerate(pts):                       # real mouse events; the last vertex is a double-click
+        view.event_generate("<ButtonPress-1>", x=int(sx), y=int(sy))
+        view.event_generate("<ButtonRelease-1>", x=int(sx), y=int(sy))
+    sx, sy = pts[-1]
+    view._double(None)                                       # Tk's <Double-Button-1> on the second press
+    view.event_generate("<ButtonRelease-1>", x=int(sx), y=int(sy))
+    app.update()
+    assert len(ss.project.features()) == 1 and view.draft == []   # finished; no stray vertex starts a new shape
+    uid = ss.project.features()[0].uid
+    page.select(uid)
+    page.mark("accepted")
+    assert "not positioned" in page.measure.cget("text") and page.tree.item(uid, "values")[3] == "— (not positioned)"
+    shell.show("survey_export")
+    assert shell.primary_btn.cget("text") == "Supply positioning first"
+    assert "NOT POSITIONED" in shell.pages["survey_export"].info.cget("text")
+    import rasterio
+    from survey import geo
+    w = tmp_path / "lease_world.jgw"
+    w.write_text(geo.world_file_text(rasterio.transform.from_origin(500000, 2000000, 0.03, 0.03)), encoding="ascii")
+    ss.supply_world_file(str(w), "EPSG:32643")
+    shell.refresh()
+    assert shell.primary_btn.cget("text") == "Export KMZ"
+    assert "USER-SUPPLIED" in shell.pages["survey_export"].info.cget("text")
+    shell._primary()
+    _pump(app)
+    assert ss.last_export and ss.last_export["readback"]["ok"]
+
+
+def test_results_of_a_previous_image_are_never_drawn(shell, tmp_path):
+    app = shell.app
+    a = SS.geotiff(tmp_path / "a.tif", width=800, height=600)
+    b = SS.geotiff(tmp_path / "b.tif", width=900, height=700, transform=None)
+    shell.open_survey_image(str(a), project_path=str(tmp_path / "pa" / "a.mpsurvey"))
+    old_worker = shell.survey.worker
+    old_sid = old_worker.session_id
+    shell.show("survey_map")
+    view = shell.pages["survey_map"].view
+    _pump(app, timeout=30, until=_all_tiles(view))
+    from survey.tiles import TileResult
+    import numpy as np
+    shell.open_survey_image(str(b), project_path=str(tmp_path / "pb" / "b.mpsurvey"))
+    shell.show("survey_map")
+    assert not old_worker.alive and SS.release(a)              # the previous image's handles are closed
+    new = shell.survey.worker
+    assert new.session_id != old_sid and view.session_id == new.session_id
+    _pump(app, timeout=30, until=_all_tiles(view))
+    new.stop()                                                  # from here on only injected results arrive
+    while not new.results.empty():
+        new.results.get_nowait()
+    view.clear_tiles()
+    key = (view.z, 0, 0)
+    view.wanted = {key}
+    new.results.put((old_sid, TileResult(key, np.zeros((256, 256, 3), np.uint8), "ok")))   # late, previous image
+    for _ in range(6):
+        app.update()
+        time.sleep(0.04)
+    assert key not in view.items                                # ignored
+    new.results.put((new.session_id, TileResult(key, np.zeros((256, 256, 3), np.uint8), "ok")))
+    for _ in range(6):
+        app.update()
+        time.sleep(0.04)
+    assert key in view.items                                    # the current image's result is drawn
+    shell.shutdown()
+    assert not new.alive and SS.release(b)

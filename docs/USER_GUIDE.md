@@ -97,6 +97,18 @@ An export from the app uses the rule library plus your saved decisions. To get t
 
 Without `--decisions` the command line uses the rule library alone, as it always did. If the store you name is missing, damaged or holds two decisions that contradict each other, nothing is converted and the message says why. The store is never treated as empty. `ibm-preflight` takes the same option.
 
+## Drone survey image → KML/KMZ (milestone M1)
+
+The second group of steps in the left column works on a drone survey image (an orthomosaic GeoTIFF, or a JPEG) instead of a CAD drawing. It needs the optional raster package: `.venv\Scripts\python.exe -m pip install -r requirements-survey.txt` (`Setup or Repair.cmd` tries it too). Nothing here calls an AI model or uploads the image.
+
+1. **Survey image**: press **Add survey image…**. The image is only read; it is never changed, and nothing is written beside it except the survey project folder `<image>_survey` (or a folder you choose). The page lists what the file itself declares: size, bands, transparency (alpha band, no-data value or none), CRS and transform, pixel spacing, overviews and layout. Pixel spacing is not survey accuracy, and a CRS in the file is the producer's statement, not proof of ground accuracy.
+   * **Display overviews.** An image that stores no overviews (for example a striped Pix4D GeoTIFF, or a JPEG) can only be shown zoomed out by decoding the whole file. Press **Build display overviews** once: it reads the image, writes reduced-resolution levels (×2 and smaller, never full resolution) into the project folder, and can be cancelled (the unfinished folder is removed). Rows the app cannot decode are listed, not hidden.
+   * **Positioning.** An image without georeferencing stays in **image space**: you can view and draw, but geographic export and measurements in metres are unavailable. To supply positioning, open *Supply positioning*, type the CRS explicitly (for example `EPSG:32643`) and choose the world file made for this image. Nothing is taken from another image or the last drawing. User-supplied positioning is recorded as such and is not verified by the app.
+2. **Map & review**: pan (drag, or right-drag in every tool), zoom with the wheel or **+ / −**, **Fit** and **1:1**. The line above the map says where the pixels come from (the original's native pixels, an overview stored in the file, or a display overview). Choose **Point**, **Line** or **Polygon** and click on the image; double-click or Enter finishes a line or polygon, Backspace removes the last vertex, Esc cancels. Each new feature is a **draft**. Select it (click it in *Pan / select*, or in the list), give it a name, category and note, then **Accept** or **Reject**. Moving an accepted feature's vertices returns it to draft. Every change is saved at once in the project file (`.mpsurvey`) with its history. Transparent parts of the image show as a checkerboard; unreadable image data shows as red hatching.
+3. **Survey export**: exports only **accepted** features, to KMZ (or KML), optionally with a GeoPackage in the image's own CRS. It is refused while the image is not positioned. Each file is written under a temporary name, renamed when complete, and read back from disk; the result line and the `.report.json` beside the export say how many features were checked.
+
+What it does not do: it infers no heights, volumes, legal or lease boundaries, geology or designs from RGB pixels. A line drawn on the image is not a surveyed boundary, and a red outline drawn into an image is a picture, not an authoritative lease boundary.
+
 ## What the figures do not mean
 
 * An assigned category is not proof that the category is right.
