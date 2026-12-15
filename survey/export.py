@@ -47,15 +47,21 @@ def _coords_text(lonlat):
     return " ".join(f"{_fmt(x)},{_fmt(y)}" for x, y in lonlat)
 
 
-def _feature_lonlat(g, feat):
-    """[(lon, lat), ...] of a feature; a polygon ring closed and counter-clockwise (KML outer boundary)."""
+def _feature_rings(g, feat):
+    """[[(lon, lat), ...], ...]: one list for a point or line; for a polygon the outer ring (closed, counter-clockwise)
+    followed by its holes (closed, clockwise)."""
     from shapely.geometry import polygon as P
     geom = g.to_lonlat(feat.geometry())
     if feat.kind == "point":
-        return [geom.coords[0]]
+        return [[geom.coords[0]]]
     if feat.kind == "line":
-        return list(geom.coords)
-    return list(P.orient(geom, 1.0).exterior.coords)
+        return [list(geom.coords)]
+    o = P.orient(geom, 1.0)
+    return [list(o.exterior.coords)] + [list(r.coords) for r in o.interiors]
+
+
+def _feature_lonlat(g, feat):
+    return _feature_rings(g, feat)[0]
 
 
 def _measure_text(g, feat):
@@ -89,22 +95,27 @@ def build_kml(project, features, g):
             continue
         out.append(f"<Folder><name>{title}</name>")
         for f in group:
-            ll = _feature_lonlat(g, f)
+            rings = _feature_rings(g, f)
+            ll = rings[0]
             desc = "\n".join(x for x in (f"Category: {f.category or '—'}", _measure_text(g, f),
                                          f"Note: {f.note}" if f.note else "", f"Reviewed: {f.reviewed or '—'}",
                                          DISCLAIMER) if x)
             ext = "".join(f'<Data name="{k}"><value>{escape(str(v))}</value></Data>' for k, v in (
                 ("uid", f.uid), ("kind", f.kind), ("category", f.category), ("status", f.status),
                 ("reviewed", f.reviewed or ""), ("revision", f.revision), ("source_fingerprint", info.fingerprint),
-                ("pixel_coords", json.dumps(f.coords))))
+                ("origin", f.origin or "drawn by the reviewer"), ("pixel_coords", json.dumps(f.coords)),
+                ("pixel_holes", json.dumps(f.holes))))
             if kind == "point":
                 geo = f"<Point><altitudeMode>clampToGround</altitudeMode><coordinates>{_coords_text(ll)}</coordinates></Point>"
             elif kind == "line":
                 geo = (f"<LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode>"
                        f"<coordinates>{_coords_text(ll)}</coordinates></LineString>")
             else:
+                inner = "".join(f"<innerBoundaryIs><LinearRing><coordinates>{_coords_text(r)}</coordinates></LinearRing>"
+                                "</innerBoundaryIs>" for r in rings[1:])
                 geo = (f"<Polygon><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><outerBoundaryIs>"
-                       f"<LinearRing><coordinates>{_coords_text(ll)}</coordinates></LinearRing></outerBoundaryIs></Polygon>")
+                       f"<LinearRing><coordinates>{_coords_text(ll)}</coordinates></LinearRing></outerBoundaryIs>{inner}"
+                       "</Polygon>")
             out.append(f"<Placemark><name>{escape(f.name)}</name><description>{escape(desc)}</description>"
                        f"<styleUrl>#{KIND_STYLE[kind]}</styleUrl><ExtendedData>{ext}</ExtendedData>{geo}</Placemark>")
         out.append("</Folder>")
@@ -113,7 +124,8 @@ def build_kml(project, features, g):
 
 
 def read_kml_features(path):
-    """{uid: (kind, [(lon, lat), ...])} parsed from a written .kml or .kmz (what is on disk)."""
+    """{uid: (kind, [(lon, lat), ...] outer/only ring, [inner rings])} parsed from a written .kml or .kmz (what is on
+    disk)."""
     p = Path(path)
     if p.suffix.lower() == ".kmz":
         with zipfile.ZipFile(p) as z:
@@ -133,11 +145,16 @@ def read_kml_features(path):
         for tag, kind in (("Point", "point"), ("LineString", "line"), ("Polygon", "polygon")):
             el = pm.find(f".//{NS}{tag}")
             if el is not None:
-                txt = el.find(f".//{NS}coordinates").text.strip()
-                pts = [tuple(float(v) for v in t.split(",")[:2]) for t in txt.split()]
+                def ring(c):
+                    return [tuple(float(v) for v in t.split(",")[:2]) for t in c.text.strip().split()]
+                if tag == "Polygon":
+                    pts = ring(el.find(f"{NS}outerBoundaryIs//{NS}coordinates"))
+                    inner = [ring(c) for c in el.findall(f"{NS}innerBoundaryIs//{NS}coordinates")]
+                else:
+                    pts, inner = ring(el.find(f".//{NS}coordinates")), []
                 if uid in out:
                     raise SurveyError(f"{p.name}: feature {uid} appears twice")
-                out[uid] = (kind, pts)
+                out[uid] = (kind, pts, inner)
     return out
 
 
@@ -190,13 +207,15 @@ def _readback(path, feats, g):
         if f.uid not in got:
             problems.append(f"{f.uid} missing")
             continue
-        kind, pts = got[f.uid]
-        want = _feature_lonlat(g, f)
-        if kind != f.kind or len(pts) != len(want):
-            problems.append(f"{f.uid}: {kind}/{len(pts)} vertices, expected {f.kind}/{len(want)}")
+        kind, pts, inner = got[f.uid]
+        want = _feature_rings(g, f)
+        have = [pts] + inner
+        if kind != f.kind or [len(r) for r in have] != [len(r) for r in want]:
+            problems.append(f"{f.uid}: {kind} with rings {[len(r) for r in have]}, expected {f.kind} {[len(r) for r in want]}")
             continue
-        for (a, b), (c, d) in zip(pts, want):
-            worst = max(worst, abs(a - c), abs(b - d))
+        for hr, wr in zip(have, want):
+            for (a, b), (c, d) in zip(hr, wr):
+                worst = max(worst, abs(a - c), abs(b - d))
     extra = set(got) - {f.uid for f in feats}
     if extra:
         problems.append(f"unexpected features {sorted(extra)[:5]}")
@@ -216,6 +235,7 @@ def export_gpkg(project, out_path):
     out.parent.mkdir(parents=True, exist_ok=True)
     rows = [{"uid": f.uid, "kind": f.kind, "name": f.name, "category": f.category, "note": f.note, "status": f.status,
              "reviewed": f.reviewed or "", "revision": f.revision, "pixel_coords": json.dumps(f.coords),
+             "pixel_holes": json.dumps(f.holes), "origin": f.origin or "drawn by the reviewer",
              "geometry": g.to_crs(f.geometry())} for f in feats]
     gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs=g.crs)
     tmp = out.with_name(f"partial-{os.getpid()}-{out.name}")

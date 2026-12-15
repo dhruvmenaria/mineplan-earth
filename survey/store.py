@@ -17,14 +17,14 @@ import math
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from survey import SURVEY_VERSION
 from survey.geo import Positioning
 from survey.raster import SourceInfo, SurveyError, same_source
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2                # 2: polygon holes, feature origin, proposals (M2); version 1 files are migrated
 SUFFIX = ".mpsurvey"
 KINDS = ("point", "line", "polygon")
 STATUSES = ("draft", "accepted", "rejected")
@@ -42,10 +42,27 @@ CREATE TABLE IF NOT EXISTS features(
     status TEXT NOT NULL CHECK(status IN ('draft', 'accepted', 'rejected')),
     coords TEXT NOT NULL,
     created TEXT NOT NULL, modified TEXT NOT NULL, reviewed TEXT,
-    revision INTEGER NOT NULL DEFAULT 1);
+    revision INTEGER NOT NULL DEFAULT 1,
+    holes TEXT NOT NULL DEFAULT '[]',
+    origin TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS history(
     id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT, action TEXT NOT NULL, at TEXT NOT NULL, detail TEXT NOT NULL);
+""" + """
+CREATE TABLE IF NOT EXISTS proposals(
+    uid TEXT PRIMARY KEY, key TEXT NOT NULL, method TEXT NOT NULL, method_version TEXT NOT NULL,
+    params TEXT NOT NULL, prompt TEXT NOT NULL, patch TEXT NOT NULL, source_fingerprint TEXT NOT NULL,
+    outer TEXT NOT NULL, holes TEXT NOT NULL, metrics TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending', 'accepted', 'rejected', 'discarded')),
+    feature_uid TEXT, created TEXT NOT NULL, decided TEXT);
+CREATE INDEX IF NOT EXISTS proposals_key ON proposals(key);
 """
+_MIGRATE_1_2 = """
+ALTER TABLE features ADD COLUMN holes TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE features ADD COLUMN origin TEXT NOT NULL DEFAULT '';
+"""
+_FEATURE_COLS = "uid, kind, name, category, note, status, coords, created, modified, reviewed, revision, holes, origin"
+_PROPOSAL_COLS = ("uid, key, method, method_version, params, prompt, patch, source_fingerprint, outer, holes, metrics, "
+                  "status, feature_uid, created, decided")
 
 
 def _now():
@@ -65,6 +82,8 @@ class Feature:
     modified: str
     reviewed: str | None
     revision: int
+    holes: list = field(default_factory=list)   # polygon interior rings (pixel coordinates), e.g. from a proposal
+    origin: str = ""                            # '' for drawn by hand; 'proposal:<uid> <method> v<version>' otherwise
 
     def geometry(self):
         """The shapely geometry in pixel space."""
@@ -73,10 +92,26 @@ class Feature:
             return Point(self.coords[0])
         if self.kind == "line":
             return LineString(self.coords)
-        return Polygon(self.coords)
+        return Polygon(self.coords, self.holes or None)
 
     def to_dict(self):
         return dict(self.__dict__)
+
+
+def validate_holes(outer, holes, width, height):
+    """Clean interior rings of a polygon: each needs three different vertices inside the image, and the polygon with
+    its holes must be valid (holes inside the outer ring, not crossing). Returns the rings."""
+    out = []
+    for ring in holes or []:
+        pts = validate("polygon", ring, width, height)
+        out.append(pts)
+    if out:
+        from shapely.geometry import Polygon
+        poly = Polygon(outer, out)
+        if not poly.is_valid or poly.area <= 0:
+            from shapely.validation import explain_validity
+            raise SurveyError(f"The polygon's holes are not valid ({explain_validity(poly)}).")
+    return out
 
 
 def validate(kind, coords, width, height):
@@ -165,7 +200,23 @@ class Project:
         except sqlite3.DatabaseError as exc:
             con.close()
             raise SurveyError(f"{p.name} is not a survey project: {exc}") from exc
-        if not ver or json.loads(ver[0]) != SCHEMA_VERSION:
+        v = json.loads(ver[0]) if ver else None
+        if v == 1:
+            try:                                   # M1 project: add holes/origin and the proposals table, once
+                con.execute("BEGIN IMMEDIATE")
+                for stmt in [x for x in _MIGRATE_1_2.split(";") if x.strip()]:
+                    con.execute(stmt)
+                for stmt in [x for x in _SCHEMA.split(";") if "proposals" in x and x.strip()]:
+                    con.execute(stmt)
+                con.execute("UPDATE meta SET value=? WHERE key='schema_version'", (json.dumps(SCHEMA_VERSION),))
+                con.execute("INSERT INTO history(uid, action, at, detail) VALUES(NULL, 'migrate', ?, ?)",
+                            (_now(), json.dumps({"from": 1, "to": SCHEMA_VERSION})))
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                con.close()
+                raise
+        elif v != SCHEMA_VERSION:
             con.close()
             raise SurveyError(f"{p.name} has an unsupported project version {ver[0] if ver else 'none'}.")
         return cls(p, con)
@@ -257,28 +308,34 @@ class Project:
             self._log(None, "relocate", {"from": old, "to": d["path"]})
 
     # ------------------------------------------------------------------ features
-    def add_feature(self, kind, coords, name="", category="", note=""):
+    def add_feature(self, kind, coords, name="", category="", note="", holes=None, origin=""):
+        with self._tx():
+            return self._insert_feature(kind, coords, name, category, note, holes, origin)
+
+    def _insert_feature(self, kind, coords, name, category, note, holes, origin):
         info = self.source
         pts = validate(kind, coords, info.width, info.height)
+        hl = validate_holes(pts, holes, info.width, info.height) if kind == "polygon" else []
+        if holes and kind != "polygon":
+            raise SurveyError("Only a polygon can have holes.")
         uid = uuid.uuid4().hex[:12]
         t = _now()
-        with self._tx():
-            self.con.execute("INSERT INTO features(uid, kind, name, category, note, status, coords, created, modified) "
-                             "VALUES(?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
-                             (uid, kind, name.strip() or f"{kind} {uid[:4]}", category.strip(), note.strip(),
-                              json.dumps(pts), t, t))
-            self._log(uid, "add", {"kind": kind, "coords": pts, "name": name, "category": category})
+        self.con.execute("INSERT INTO features(uid, kind, name, category, note, status, coords, created, modified, "
+                         "holes, origin) VALUES(?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)",
+                         (uid, kind, name.strip() or f"{kind} {uid[:4]}", category.strip(), note.strip(),
+                          json.dumps(pts), t, t, json.dumps(hl), origin))
+        self._log(uid, "add", {"kind": kind, "coords": pts, "holes": hl, "name": name, "category": category,
+                               "origin": origin})
         return uid
 
     def feature(self, uid):
-        row = self.con.execute("SELECT uid, kind, name, category, note, status, coords, created, modified, reviewed, "
-                               "revision FROM features WHERE uid=?", (uid,)).fetchone()
+        row = self.con.execute(f"SELECT {_FEATURE_COLS} FROM features WHERE uid=?", (uid,)).fetchone()
         if not row:
             raise SurveyError(f"No feature {uid} in this project.")
         return _feature(row)
 
     def features(self, status=None):
-        q = ("SELECT uid, kind, name, category, note, status, coords, created, modified, reviewed, revision FROM features"
+        q = (f"SELECT {_FEATURE_COLS} FROM features"
              + (" WHERE status=?" if status else "") + " ORDER BY rowid")       # the order they were drawn in
         return [_feature(r) for r in self.con.execute(q, (status,) if status else ())]
 
@@ -298,6 +355,8 @@ class Project:
         new.update({k: (v.strip() if isinstance(v, str) else v) for k, v in fields.items()})
         info = self.source
         new["coords"] = validate(f.kind, new["coords"], info.width, info.height)
+        if f.kind == "polygon" and f.holes:
+            validate_holes(new["coords"], f.holes, info.width, info.height)
         status = "draft" if (new["coords"] != f.coords and f.status == "accepted") else f.status
         with self._tx():
             self.con.execute("UPDATE features SET name=?, category=?, note=?, coords=?, status=?, modified=?, "
@@ -314,6 +373,8 @@ class Project:
         if status == "accepted":
             info = self.source
             validate(f.kind, f.coords, info.width, info.height)
+            if f.holes:
+                validate_holes(f.coords, f.holes, info.width, info.height)
         with self._tx():
             self.con.execute("UPDATE features SET status=?, reviewed=?, modified=?, revision=revision+1 WHERE uid=?",
                              (status, _now(), _now(), uid))
@@ -324,6 +385,65 @@ class Project:
         with self._tx():
             self.con.execute("DELETE FROM features WHERE uid=?", (uid,))
             self._log(uid, "delete", {"before": f.to_dict()})
+
+    # ------------------------------------------------------------------ proposals (M2)
+    def add_proposal(self, rec):
+        """Store a proposal record (survey.assist.propose) as pending. A proposal whose key (method, version,
+        parameters, source and prompt) was REJECTED before is not stored again: the rejected record is returned with
+        status 'rejected', so a rejection never silently comes back."""
+        old = self.rejected_proposal(rec["key"])
+        if old is not None:
+            return old
+        uid = uuid.uuid4().hex[:12]
+        with self._tx():
+            self.con.execute("UPDATE proposals SET status='discarded', decided=? WHERE status='pending'", (_now(),))
+            self.con.execute(f"INSERT INTO proposals({_PROPOSAL_COLS}) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', "
+                             "NULL, ?, NULL)",
+                             (uid, rec["key"], rec["method"], rec["method_version"], json.dumps(rec["params"]),
+                              json.dumps(rec["prompt"]), json.dumps(rec["patch"]), rec["source_fingerprint"],
+                              json.dumps(rec["outer"]), json.dumps(rec["holes"]), json.dumps(rec["metrics"]), _now()))
+            self._log(uid, "proposal", {"method": rec["method"], "version": rec["method_version"], "key": rec["key"],
+                                        "prompt": rec["prompt"], "metrics": rec["metrics"]})
+        return self.proposal(uid)
+
+    def proposal(self, uid):
+        row = self.con.execute(f"SELECT {_PROPOSAL_COLS} FROM proposals WHERE uid=?", (uid,)).fetchone()
+        if not row:
+            raise SurveyError(f"No proposal {uid} in this project.")
+        return _proposal(row)
+
+    def proposals(self, status=None):
+        q = f"SELECT {_PROPOSAL_COLS} FROM proposals" + (" WHERE status=?" if status else "") + " ORDER BY rowid"
+        return [_proposal(r) for r in self.con.execute(q, (status,) if status else ())]
+
+    def pending_proposal(self):
+        p = self.proposals("pending")
+        return p[-1] if p else None
+
+    def rejected_proposal(self, key):
+        row = self.con.execute(f"SELECT {_PROPOSAL_COLS} FROM proposals WHERE key=? AND status='rejected' "
+                               "ORDER BY rowid DESC LIMIT 1", (key,)).fetchone()
+        return _proposal(row) if row else None
+
+    def decide_proposal(self, uid, decision, name="", category="", note=""):
+        """accept: a DRAFT polygon feature (holes kept) is created from it, linked both ways; the reviewer still
+        names, categorises and accepts that feature before it is exported. reject: remembered, never shown again for
+        the same prompt and settings. discard: put aside without a rejection (e.g. retried with other settings)."""
+        if decision not in ("accept", "reject", "discard"):
+            raise SurveyError(f"Unknown decision {decision!r}.")
+        pr = self.proposal(uid)
+        if pr["status"] != "pending":
+            raise SurveyError(f"Proposal {uid} was already {pr['status']}.")
+        with self._tx():
+            fid = None
+            if decision == "accept":
+                fid = self._insert_feature("polygon", pr["outer"], name or f"proposal {uid[:4]}", category, note,
+                                           pr["holes"], f"proposal:{uid} {pr['method']} v{pr['method_version']}")
+            status = {"accept": "accepted", "reject": "rejected", "discard": "discarded"}[decision]
+            self.con.execute("UPDATE proposals SET status=?, feature_uid=?, decided=? WHERE uid=?",
+                             (status, fid, _now(), uid))
+            self._log(uid, f"proposal-{status}", {"feature": fid})
+        return fid
 
     def history(self, uid=None):
         q = "SELECT id, uid, action, at, detail FROM history" + (" WHERE uid=?" if uid else "") + " ORDER BY id"
@@ -345,8 +465,17 @@ class _Tx:
 
 
 def _feature(row):
-    uid, kind, name, category, note, status, coords, created, modified, reviewed, revision = row
-    return Feature(uid, kind, name, category, note, status, json.loads(coords), created, modified, reviewed, revision)
+    uid, kind, name, category, note, status, coords, created, modified, reviewed, revision, holes, origin = row
+    return Feature(uid, kind, name, category, note, status, json.loads(coords), created, modified, reviewed, revision,
+                   json.loads(holes or "[]"), origin or "")
+
+
+def _proposal(row):
+    keys = [k.strip() for k in _PROPOSAL_COLS.split(",")]
+    d = dict(zip(keys, row))
+    for k in ("params", "prompt", "patch", "outer", "holes", "metrics"):
+        d[k] = json.loads(d[k])
+    return d
 
 
 def _declared(info):

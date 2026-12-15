@@ -309,3 +309,47 @@ def test_results_of_a_previous_image_are_never_drawn(shell, tmp_path):
     assert key in view.items                                    # the current image's result is drawn
     shell.shutdown()
     assert not new.alive and SS.release(b)
+
+
+def test_assisted_proposal_accept_reject_and_resume_in_the_app(shell, tmp_path):
+    """M2: the Assist tool makes a proposal through the App's worker; Accept turns it into a draft polygon with its
+    hole; a rejected proposal is not shown again for the same box and similarity, also after reopening; a pending
+    proposal survives reopening the project."""
+    app = shell.app
+    img = SS.scene(tmp_path / "scene.tif")
+    proj = tmp_path / "ap" / "scene.mpsurvey"
+    shell.open_survey_image(str(img), project_path=str(proj))
+    shell.show("survey_map")
+    page = shell.pages["survey_map"]
+    page.tool.set("assist")
+    page._tool()
+    box = (250, 150, 650, 450)
+    page.assist(box, [(320, 220)])
+    _pump(app)
+    pr = page.proposal
+    assert pr is not None and pr["status"] == "pending" and page.prop_bar.winfo_manager() == "pack"
+    assert "colour-region v1" in page.prop_text.cget("text") and "not what the material is" in page.prop_text.cget("text")
+    assert "m²" in page.prop_text.cget("text")                        # positioned: the area in square metres
+    page.decide("accept")
+    feats = shell.survey.project.features()
+    assert len(feats) == 1 and feats[0].status == "draft" and len(feats[0].holes) == 1
+    assert page.selected == feats[0].uid and page.proposal is None and not page.prop_bar.winfo_ismapped()
+    page.tolerance.set("30")
+    page.assist(box, [(320, 220)])
+    _pump(app)
+    page.decide("reject")
+    page.assist(box, [(320, 220)])                                    # the same request again
+    _pump(app)
+    assert page.proposal is None and "was rejected on" in page.status.cget("text")
+    page.tolerance.set("26")
+    page.assist(box, [(320, 220)])                                    # a different request: proposed, left pending
+    _pump(app)
+    pending = page.proposal["uid"]
+    shell.shutdown()
+    shell.open_survey_project(str(proj))                              # resume
+    shell.show("survey_map")
+    assert page.proposal is not None and page.proposal["uid"] == pending
+    page.tolerance.set("30")
+    page.assist(box, [(320, 220)])                                    # still rejected after reopening
+    _pump(app)
+    assert "was rejected on" in page.status.cget("text") and page.proposal["uid"] == pending

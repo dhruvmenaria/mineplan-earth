@@ -15,7 +15,8 @@ from tkinter import filedialog, messagebox, ttk
 from guided_ui import Collapsible, Page, _fields, open_path
 from survey import available
 
-TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"))
+TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"))
+PROPOSAL_COLOUR = "#1565c0"
 COLOURS = {"draft": "#f28c28", "accepted": "#1f9d55", "rejected": "#8a8a8a"}
 
 
@@ -92,6 +93,7 @@ class MapView(tk.Canvas):
         self.clear_tiles()
         self.draft = []
         self.selected = None
+        self.proposal = None                     # never show another image's proposal
         worker = ss.worker if ss else None
         self.session_id = worker.session_id if worker else None
         if ss and ss.info and worker:
@@ -180,6 +182,8 @@ class MapView(tk.Canvas):
         self.move("tile", dx, dy)
         self.move("feat", dx, dy)
         self.move("draft", dx, dy)
+        self.move("proposal", dx, dy)
+        self.move("assistbox", dx, dy)
         self.request(overlay=False)
 
     def _wheel(self, e):
@@ -253,9 +257,25 @@ class MapView(tk.Canvas):
     def redraw_overlay(self):
         self.delete("feat")
         self.delete("draft")
+        self.delete("proposal")
         for f in self.features:
             self._draw_feature(f)
+        self._draw_proposal()
         self._draw_draft()
+
+    def set_proposal(self, proposal):
+        self.proposal = proposal
+        self.delete("proposal")
+        self._draw_proposal()
+
+    def _draw_proposal(self):
+        pr = getattr(self, "proposal", None)
+        if not pr:
+            return
+        for i, ring in enumerate([pr["outer"]] + list(pr["holes"])):
+            pts = [v for x, y in ring for v in self.px_to_screen(x, y)]
+            self.create_polygon(*pts, outline=PROPOSAL_COLOUR, fill="" if i else PROPOSAL_COLOUR,
+                                stipple="" if i else "gray12", width=3 if i == 0 else 2, dash=(8, 4), tags=("proposal",))
 
     def _draw_feature(self, f, ghost=None):
         col = COLOURS[f.status]
@@ -273,6 +293,9 @@ class MapView(tk.Canvas):
         else:
             self.create_polygon(*[v for p in pts for v in p], outline=col, fill=col, stipple="gray25", width=width,
                                 dash=dash, tags=tags)
+            for hole in f.holes:                     # holes: outlined (a canvas polygon cannot be cut)
+                hp = [v for x, y in hole for v in self.px_to_screen(x, y)]
+                self.create_polygon(*hp, outline=col, fill="", width=max(1, width - 1), dash=(3, 3), tags=tags)
         if sel:
             for x, y in pts:
                 self.create_rectangle(x - 3, y - 3, x + 3, y + 3, outline="white", fill=col, tags=tags)
@@ -303,7 +326,13 @@ class MapView(tk.Canvas):
     def _motion_drag(self, e):
         if self._drag is None:
             return
-        if self.tool != "pan" and e.state & 0x0100 and not (e.state & 0x0400 or e.state & 0x0200):
+        left_only = e.state & 0x0100 and not (e.state & 0x0400 or e.state & 0x0200)
+        if self.tool == "assist" and left_only:        # left drag with Assist: the box to look in
+            x0, y0, _lx, _ly = self._drag
+            self.delete("assistbox")
+            self.create_rectangle(x0, y0, e.x, e.y, outline=PROPOSAL_COLOUR, width=2, dash=(4, 3), tags=("assistbox",))
+            return
+        if self.tool != "pan" and left_only:
             return                                     # left drag while drawing: no pan
         x0, y0, lx, ly = self._drag
         self.pan_by(e.x - lx, e.y - ly)
@@ -323,6 +352,17 @@ class MapView(tk.Canvas):
             return
         x0, y0, _lx, _ly = self._drag
         self._drag = None
+        if self.tool == "assist":
+            self.delete("assistbox")
+            if abs(e.x - x0) > 6 and abs(e.y - y0) > 6:
+                a, b = self.screen_to_px(x0, y0)
+                c, d = self.screen_to_px(e.x, e.y)
+                self.page.assist((a, b, c, d), None)
+            else:                                    # a click: grow from this point inside a box around it
+                x, y = self.screen_to_px(e.x, e.y)
+                half = max(48.0, 160.0 / self.scale)
+                self.page.assist((x - half, y - half, x + half, y + half), [(x, y)])
+            return
         if abs(e.x - x0) > 3 or abs(e.y - y0) > 3:
             self.request()
             return
@@ -353,7 +393,7 @@ class MapView(tk.Canvas):
     def set_tool(self, tool):
         self.cancel_draft()
         self.tool = tool
-        self.configure(cursor="fleur" if tool == "pan" else "crosshair")
+        self.configure(cursor="fleur" if tool == "pan" else "tcross" if tool == "assist" else "crosshair")
 
     def add_vertex(self, x, y):
         info = self.ss.info if self.ss else None
@@ -617,9 +657,23 @@ class SurveyMapPage(Page):
         for text, cmd in (("Fit", lambda: self.view.fit()), ("1:1", lambda: self.view.one_to_one()),
                           ("−", lambda: self._zoom(-1)), ("+", lambda: self._zoom(+1))):
             ttk.Button(bar, text=text, width=4 if len(text) < 3 else None, command=cmd).pack(side="left", padx=2)
+        ttk.Label(bar, text="Assist similarity").pack(side="left", padx=(12, 4))
+        self.tolerance = tk.StringVar(value="22")
+        ttk.Spinbox(bar, from_=4, to=80, increment=2, width=4, textvariable=self.tolerance).pack(side="left")
         self.zoom_lbl = ttk.Label(self, text="", style="Muted.TLabel", wraplength=1000, justify="left")
         self.zoom_lbl.pack(fill="x", anchor="w")
         self.banner = tk.Label(self, anchor="w", justify="left", wraplength=1000, padx=8, pady=4, bg="#fff4e5", fg="#7a3d00")
+        # a pending assisted proposal: what it is and the three decisions (shown only while one is pending)
+        self.prop_bar = tk.Frame(self, bg="#e8f0fb", padx=8, pady=4)
+        self.prop_text = tk.Label(self.prop_bar, anchor="w", justify="left", wraplength=640, bg="#e8f0fb", fg="#0d3c78")
+        self.prop_text.pack(side="left", fill="x", expand=True)
+        self.prop_reject = ttk.Button(self.prop_bar, text="Reject", command=lambda: self.decide("reject"))
+        self.prop_reject.pack(side="right", padx=2)
+        self.prop_discard = ttk.Button(self.prop_bar, text="Discard", command=lambda: self.decide("discard"))
+        self.prop_discard.pack(side="right", padx=2)
+        self.prop_accept = ttk.Button(self.prop_bar, text="Accept as draft", style="Soft.TButton",
+                                      command=lambda: self.decide("accept"))
+        self.prop_accept.pack(side="right", padx=2)
         # fixed-height lines first, from the bottom: on a small screen the map shrinks, never these
         self.readout = ttk.Label(self, text="", style="Muted.TLabel")
         self.readout.pack(side="bottom", anchor="w", pady=(2, 0))
@@ -668,6 +722,7 @@ class SurveyMapPage(Page):
         self.selected = None
         self._attached = None
         self._rows = {}
+        self.proposal = None
 
     # view callbacks
     def view_changed(self):
@@ -722,7 +777,9 @@ class SurveyMapPage(Page):
     # features
     def _tool(self):
         self.view.set_tool(self.tool.get())
-        tips = {"pan": "Drag to pan, wheel to zoom, click a feature to select it. Right-drag pans in every tool.",
+        tips = {"assist": "Assist: drag a box around an object, or click inside it. A proposal (blue dashed) is grown from "
+                          "similar colours — check it, then Accept as draft, Reject or Discard. Right-drag pans.",
+                "pan": "Drag to pan, wheel to zoom, click a feature to select it. Right-drag pans in every tool.",
                 "point": "Click to place a point.", "line": "Click vertices; double-click or Enter finishes.",
                 "polygon": "Click vertices; double-click or Enter closes the polygon."}
         self.set_status(tips[self.tool.get()])
@@ -739,6 +796,82 @@ class SurveyMapPage(Page):
             return
         self.set_status(f"Added {kind} as a DRAFT. Review it, then Accept (only accepted features are exported).")
         self.selected = uid
+        self.shell.refresh()
+        self._load_selection()
+
+    # assisted proposals (M2)
+    def assist(self, box, seeds):
+        """Make a proposal for `box` (source pixels) through the App's worker and Cancel; show it when done."""
+        ss = self.ss
+        if self.app.busy or not (ss.active and ss.pixels_available):
+            return
+        try:
+            tol = float(self.tolerance.get())
+        except ValueError:
+            self.set_status("Assist similarity must be a number (4–80).")
+            return
+        info, pyr, proj_path = ss.info, ss.pyramid, ss.project.path
+        params = {"tolerance": max(1.0, min(200.0, tol))}
+
+        def work(token, log, progress):
+            from survey import assist
+            progress(0.1, "Assist: reading the box…")
+            rec = assist.propose(info, pyr, box, seeds, params)
+            token.check()
+            return rec
+
+        def done(rec):
+            if not ss.active or ss.project.path != proj_path:
+                return                              # another project was opened meanwhile
+            stored = ss.project.add_proposal(rec)
+            if stored["status"] == "rejected":
+                self.set_status(f"This exact proposal (same box, point and similarity) was rejected on "
+                                f"{stored['decided']}; it is not shown again. Change the box or the similarity.")
+                self.app.status.set("Assist: previously rejected proposal not shown.")
+                return
+            self.show_proposal(stored)
+            self.app.status.set(f"Assist proposal ready ({stored['metrics']['pixels_from']}).")
+
+        def stopped(status, msg):
+            self.set_status(f"Assist {status}: {(msg or '').splitlines()[0][:200] if msg else ''}")
+        self.set_status("Assist: working…")
+        self.app._run(work, done, on_stop=stopped)
+
+    def show_proposal(self, pr):
+        self.proposal = pr
+        self.view.set_proposal(pr)
+        if pr is None:
+            self.prop_bar.pack_forget()
+            return
+        m = pr["metrics"]
+        g = self.ss.georef()
+        size = f"{m['area_px']:,.0f} px²"
+        if g:
+            from shapely.geometry import Polygon
+            size = f"{g.measure(Polygon(pr['outer'], pr['holes'] or None))['area_m2']:,.1f} m²"
+        self.prop_text.configure(text=(
+            f"Proposal ({pr['method']} v{pr['method_version']}, similarity {pr['params']['tolerance']:g}): {size}, "
+            f"{m['holes']} hole(s), from {m['pixels_from']}. A shape from colour similarity — not what the material is."
+            + ("\n" + " ".join(m["notes"]) if m.get("notes") else "")))
+        if not self.prop_bar.winfo_ismapped():
+            self.prop_bar.pack(fill="x", after=self.zoom_lbl, pady=(2, 2))
+
+    def decide(self, decision):
+        pr = getattr(self, "proposal", None)
+        if not pr or self.app.busy:
+            return
+        try:
+            fid = self.ss.project.decide_proposal(pr["uid"], decision, category=self.f_cat.get() if decision == "accept" else "")
+        except Exception as exc:
+            messagebox.showerror("Proposal", str(exc), parent=self)
+            return
+        self.show_proposal(None)
+        if decision == "accept":
+            self.selected = fid
+            self.set_status("Proposal added as a DRAFT polygon. Name it, choose its category and Accept it to export it.")
+        else:
+            self.set_status("Proposal rejected: the same prompt and settings will not propose it again."
+                            if decision == "reject" else "Proposal discarded.")
         self.shell.refresh()
         self._load_selection()
 
@@ -878,6 +1011,7 @@ class SurveyMapPage(Page):
             self.selected = None
             self.f_cat.set("")                      # nothing carried over from a previous image
             self._load_selection()
+            self.show_proposal(ss.project.pending_proposal() if ss.active else None)   # a pending one survives reopening
         feats = ss.project.features() if ss.active else []
         sig = (tuple((f.uid, f.revision, f.status, f.name) for f in feats), ss.positioning_key())
         if sig != self._rows:                       # rebuild only when a feature or the positioning changed

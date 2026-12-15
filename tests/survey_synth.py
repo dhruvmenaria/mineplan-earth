@@ -108,3 +108,31 @@ def release(path):
         return True
     except OSError:
         return False
+
+
+RED, GREY = (200, 40, 40), (120, 120, 120)
+
+
+def scene(path, width=800, height=600, sq=(300, 200, 500, 400), hole=(375, 275, 425, 325), clear=(500, 200, 560, 400),
+          noise=0):
+    """RGBA GeoTIFF: grey background, red square `sq` with a grey `hole`, and a transparent strip `clear` that has the
+    same red colour (only the alpha says it is not image). Boxes are (x0, y0, x1, y1) in pixels."""
+    import rasterio
+    from rasterio.transform import from_origin
+    rgb = np.empty((3, height, width), np.uint8)
+    rgb[:] = np.array(GREY, np.uint8)[:, None, None]
+    for box, col in ((sq, RED), (hole, GREY), (clear, RED)):
+        x0, y0, x1, y1 = box
+        rgb[:, y0:y1, x0:x1] = np.array(col, np.uint8)[:, None, None]
+    if noise:
+        rng = np.random.default_rng(1)
+        rgb = np.clip(rgb.astype(int) + rng.integers(-noise, noise + 1, rgb.shape), 0, 255).astype(np.uint8)
+    a = np.full((height, width), 255, np.uint8)
+    x0, y0, x1, y1 = clear
+    a[y0:y1, x0:x1] = 0
+    with rasterio.Env(GDAL_PAM_ENABLED="NO"):
+        with rasterio.open(path, "w", driver="GTiff", width=width, height=height, count=4, dtype="uint8",
+                           crs="EPSG:32643", transform=from_origin(500000, 2700000, 0.05, 0.05), photometric="RGB",
+                           alpha="YES", tiled=True, blockxsize=256, blockysize=256, compress="deflate") as ds:
+            ds.write(np.concatenate([rgb, a[None]]))
+    return Path(path)
