@@ -300,6 +300,17 @@ class Classifier:
                 gs.append(Point(g[0]))
             elif k == "hatch":
                 hp = hatch_polygon(g["rings"])
+                if g.get("trimmed_edges"):
+                    tr = g["trimmed_edges"]
+                    decide(27, pk, f'{it["h"]} HATCH: {len(tr)} spline boundary edge(s) do not end at their loop\'s corners '
+                                   f'(boundary path(s) {", ".join(str(i + 1) for i in sorted({p for p, _, _ in tr}))}; up to '
+                                   f'{max(o for _, _, o in tr) * D.unit_to_m:.3f} m beyond them) — each loop uses its curve between its '
+                                   f'own corners, as drawn by the neighbouring loops', "🟡", it["h"])
+                if g.get("shared_curves"):
+                    sc = g["shared_curves"]
+                    decide(27, pk, f'{it["h"]} HATCH: {len(sc)} boundary curve(s) drawn identically by two adjacent boundary paths '
+                                   f'(paths {", ".join(f"{a + 1}+{b + 1}" for a, b, _ in sc)}; {sum(l for _, _, l in sc) * D.unit_to_m:.2f} m) '
+                                   f'are sampled once for both, so their shared boundary matches', "🟡", it["h"])
                 if hp is not None:
                     # boundary pieces that enclose (almost) nothing — degenerate islands, slivers left by the
                     # island subtraction — are not written as polygons; disclosed on the item, never silent
@@ -367,6 +378,23 @@ class Classifier:
         it["e"] = None
         self._to_store(S, it)
         self.pre_decisions.setdefault(pk, []).append((hkey(it["h"]), col))
+
+    def corner_pillars(self, pk):
+        """-> {corner index of the plate's lease ring: name of the pillar placemark written at that corner}. Pillar
+        placemarks are written at the printed coordinates (features.pillar_pms); a placemark belongs to the corner
+        nearest to it on this plate, if that corner is within the pillar-letter distance."""
+        D = self.D
+        lv = D.plates[pk]["lease_ring"]
+        lim = self.P.pillar_letter_to_vertex_m * D.unit_to_m_inv
+        out = {}
+        for name, s in getattr(D, "supplied", {}).items():
+            if s.get("utm") is None or not lv:
+                continue
+            q = D.from_utm(pk, s["utm"])
+            d, i = min((math.dist(q, v), i) for i, v in enumerate(lv))
+            if d < lim:
+                out.setdefault(i, name)
+        return out
 
     # ------------------------------------------------------------------ classify one plate
     def classify(self, pk):
@@ -564,6 +592,7 @@ class Classifier:
                 hatch_feat.setdefault(it["aci"], it)
 
         # ---- phase B1: structural rules
+        corner_pms = None
         for it in items:
             if it["feat"]:
                 continue
@@ -573,9 +602,19 @@ class Classifier:
                 continue
             if t == "POINT":
                 pt = it["geoms"][0][1][0]
-                dv = min(math.dist(pt, v) for v in lv)
+                dv, vi = min((math.dist(pt, v), i) for i, v in enumerate(lv))
                 if dv < 0.5 * u:
-                    setf(it, "PILLARPT", "5", "HIGH", f"point on a lease corner ({dv * D.unit_to_m:.2f} m) — carried by the pillar placemark")
+                    if corner_pms is None:
+                        corner_pms = self.corner_pillars(pk)
+                    name = corner_pms.get(vi)
+                    if name:
+                        setf(it, "PILLARPT", "5", "HIGH", f'point on a lease corner ({dv * D.unit_to_m:.2f} m) — carried by the pillar placemark "{name}"')
+                        it["carried_by"] = name
+                    else:
+                        setf(it, "PILLARPT", "5", "HIGH", f"point on lease corner {vi + 1} ({dv * D.unit_to_m:.2f} m) — no pillar "
+                                                          "placemark at this corner (no printed coordinate there)")
+                        it["no_placemark"] = True
+                        D.decide(3, pk, f"Point {h} on lease corner {vi + 1}: no pillar placemark at this corner — not shown in the export", handle=h)
                     continue
             if survey_pts and t in ("LWPOLYLINE", "POINT", "CIRCLE") and min(sp.distance(shp) for sp in survey_pts) < P.survey_symbol_m * u \
                     and shp.length < 20 * u and self.in_any_legend("SURVEY"):
@@ -905,8 +944,38 @@ class Classifier:
         lab_pats = [(re.compile(lp["re"], re.I), lp) for lp in self.R.get("label_patterns", [])]
         excl_rx = re.compile(self.R["structural"].get("exclude_text_re", r"$^"))
         pillar_texts = set(p.get("pillar_texts", []))
+        # A single letter beside a lease corner is a pillar letter only if it is the letter of that corner, and it is
+        # carried by a pillar placemark only if a placemark of that name is written (features.pillar_pms).
+        vletters = list(p.get("vertex_letters") or [])
+        pillar_names = {n for n, s in getattr(D, "supplied", {}).items() if s.get("utm") is not None}
+        corr = getattr(D, "corr", {}) or {}
+        letter_lim = P.pillar_letter_to_vertex_m * u
+        # a letter that is not its corner's pillar letter is read by the label rules only when its primed partner
+        # (same layer and height, as section-line ends are drawn) is on this plate; otherwise it is kept for review
+        primed = {}
+        for t in texts:
+            if t["s"].endswith("'"):
+                primed.setdefault((t["s"][:-1], t["layer"], round(t["height"] or 0, 3)), t["h"])
         labs = []
         S = self.stores.get(pk)
+
+        def pillar_letter(s, pos):
+            """-> None (not beside a corner), ("carried", note), ("no placemark", note) or ("not a corner letter", note)."""
+            near = sorted((math.dist(pos, v), i) for i, v in enumerate(lv) if math.dist(pos, v) < letter_lim)
+            if not near:
+                return None
+            if any(i < len(vletters) and vletters[i] == s for _, i in near):
+                if s in pillar_names:
+                    return "carried", "pillar letter — carried by the pillar placemark"
+                other = corr.get(s)
+                why = (f'the pillar placemark at this corner is named "{other}" after its printed coordinate'
+                       if other and other != s else "no printed coordinate names this corner")
+                return "no placemark", f'pillar letter of a lease corner — no pillar placemark is named "{s}" ({why})'
+            d, i = near[0]
+            corner = vletters[i] if i < len(vletters) and vletters[i] else None
+            where = f'lease corner {i + 1}, lettered "{corner}"' if corner else f"lease corner {i + 1}"
+            return "not a corner letter", (f'not a pillar letter: {d * D.unit_to_m:.1f} m from {where}, and no pillar '
+                                           f'placemark is named "{s}"')
 
         def near_feat(pos, feats, maxd):
             if S is not None:
@@ -924,12 +993,23 @@ class Classifier:
             lab = {"h": tx["h"], "s": s, "pos": pos, "aci": aci, "rgb": rgb_of(tx["e"], D.doc)[0], "layer": tx["layer"],
                    "feat": None, "year": None, "note": "", "height": tx["height"], "rot": tx["rot"], "conf": "HIGH", "kind": None}
             ring_it = self.ring_labels.get(pk, {}).get(tx["h"])
+            pl = pillar_letter(s, pos) if ring_it is None and tx["h"] not in pillar_texts and name_rx.match(s) else None
+            partner = (primed.get((s, tx["layer"], round(tx["height"] or 0, 3)))
+                       if pl and pl[0] == "not a corner letter" else None)
             if ring_it is not None:
                 lab.update(feat=ring_it["feat"], note=f'label of ring {ring_it["h"]}')
             elif tx["h"] in pillar_texts:
                 lab.update(feat="PILLARTXT", note="pillar geo-coordinate text — used for the pillar placemarks, not drawn as map text")
-            elif name_rx.match(s) and min(math.dist(pos, v) for v in lv) < P.pillar_letter_to_vertex_m * u:
-                lab.update(feat="PILLARTXT", note="pillar letter — carried by the pillar placemark")
+            elif pl and pl[0] == "carried":
+                lab.update(feat="PILLARTXT", note=pl[1], carried_by=s)
+            elif pl and pl[0] == "no placemark":
+                lab.update(feat="PILLARTXT", note=pl[1], no_placemark=True)
+                D.decide(3, pk, f'Text {tx["h"]} "{s}": {pl[1]} — not shown in the export', handle=tx["h"])
+            elif pl and partner is None:
+                # beside a corner but not its letter, and no partner: ambiguous by construction (a pillar letter is what
+                # it resembles), so it is kept for review instead of being given a category by the single-letter patterns
+                lab.update(feat="UNRESOLVED", conf="LOW", note=f"single letter beside a lease corner, {pl[1]}; kept for review")
+                D.decide(12, pk, f'Text {tx["h"]} "{s}" (ACI {aci}): {pl[1]} — kept under layer "{tx["layer"]}" for review', handle=tx["h"])
             elif excl_rx.match(s):
                 lab.update(feat="EXCLUDED", note="grid text — left out (standing rule)")
             elif bm_anchor and re.fullmatch(r"(B\.?|M\.?|B\.?\s*M\.?|\d{3,4}(\.\d+)?)", s.strip()) and aci in (1, 58) \
@@ -990,6 +1070,9 @@ class Classifier:
                 else:
                     lab.update(feat="UNRESOLVED", conf="LOW", note="text not attributable to a feature")
                     D.decide(12, pk, f'Text {tx["h"]} "{s}" (ACI {aci}) not attributable — kept under layer "{tx["layer"]}"', handle=tx["h"])
+            if partner is not None:
+                what = "read as a section-line end" if lab["kind"] == "section_end" else "classified by the label rules"
+                lab["note"] = "; ".join(x for x in (lab["note"], f'{pl[1]}; its partner "{s}\'" ({partner}) is on this plate — {what}') if x)
             labs.append(lab)
         self.labels[pk] = labs
 

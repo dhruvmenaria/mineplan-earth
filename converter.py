@@ -18,6 +18,7 @@ from shapely.geometry import Polygon, MultiPolygon
 from shapely import affinity, make_valid
 
 from vendor import cad_to_gis as cad
+import dxf_read
 import plan_sheets
 import review_rules
 import semantic_layers
@@ -116,10 +117,10 @@ def scan(options, *, cancel=None, log=lambda _: None, progress=lambda *_: None):
     return cad.scan_cad_files(job_for(options), cancel=cancel, log=log, progress=progress)
 
 
-def analyze_plan_sheets(options):
+def analyze_plan_sheets(options, cancel=None):
     if options.frozen_plan_detection_json:
         return json.loads(options.frozen_plan_detection_json)
-    return plan_sheets.detect(options.input_path, margin=options.plan_margin)
+    return plan_sheets.detect(options.input_path, margin=options.plan_margin, cancel=cancel)
 
 
 def preview(options, *, cancel=None, log=lambda _: None, progress=lambda *_: None):
@@ -127,7 +128,7 @@ def preview(options, *, cancel=None, log=lambda _: None, progress=lambda *_: Non
         job = job_for(options)
         token = cancel or cad.CancellationToken()
         report = cad.QualityReport(job)
-        detection = analyze_plan_sheets(options)
+        detection = analyze_plan_sheets(options, token.check)
         if not detection.get("available"):
             raise ValueError(detection.get("reason") or "Plan sheets could not be aligned.")
         extractor = cad.DXFExtractor(job, report, token, progress, log)
@@ -157,7 +158,7 @@ def prepare_semantic_review(options, *, cancel=None, log=lambda _: None,
     plan_detection = None
     if options.plan_ids is not None:
         progress(0.58, "Aligning selected plan sheets")
-        plan_detection = analyze_plan_sheets(options)
+        plan_detection = analyze_plan_sheets(options, token.check)
         if not plan_detection.get("available"):
             raise ValueError(plan_detection.get("reason") or
                              "Plan sheets could not be aligned for review.")
@@ -278,11 +279,11 @@ def _alignment_review(options, detection):
             'selected_fit_diagnostics': diagnostics}
 
 
-def _plan_preflight(options):
+def _plan_preflight(options, cancel=None):
     """Prevent a repeated paper-plan layout from becoming a plausible but wrong map."""
     if Path(options.input_path).suffix.lower() != ".dxf":
         return None
-    detection = analyze_plan_sheets(options)
+    detection = analyze_plan_sheets(options, cancel)
     if not detection.get("available"):
         return None
     plans = detection.get("plans") or []
@@ -652,7 +653,7 @@ def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=l
     report_path = output.with_suffix(".report.json")
     try:
         progress(0.01, "Checking drawing layout and survey controls")
-        plan_detection = _plan_preflight(options)
+        plan_detection = _plan_preflight(options, token.check)
         alignment_review = _alignment_review(options, plan_detection)
         if alignment_review['unverified_alignment_acknowledged']:
             quality.add_issue('warning', 'unverified_plan_alignment',
@@ -662,7 +663,7 @@ def convert(options, output_path, *, cancel=None, log=lambda _: None, progress=l
         semantic_summary = None
         if options.plan_ids is not None:
             progress(0.66, "Detecting and aligning repeated plan sheets")
-            plan_detection = plan_detection or analyze_plan_sheets(options)
+            plan_detection = plan_detection or analyze_plan_sheets(options, token.check)
             if not plan_detection.get("available"):
                 raise ValueError(plan_detection.get("reason") or "Plan sheets could not be aligned.")
             records = plan_sheets.align_records(
@@ -986,7 +987,7 @@ def convert_submission(options, parent_directory, *, cancel=None,
     if options.plan_ids is None:
         raise ValueError("Enable Plan mode and select the detected plan sheets first.")
     token = cancel or cad.CancellationToken()
-    detection = _plan_preflight(options) or analyze_plan_sheets(options)
+    detection = _plan_preflight(options, token.check) or analyze_plan_sheets(options, token.check)
     if not detection.get("available"):
         raise ValueError(detection.get("reason") or "Plan sheets could not be detected.")
     groups = submission_groups(detection, options.plan_ids)
@@ -1015,11 +1016,13 @@ def convert_submission(options, parent_directory, *, cancel=None,
     }
     try:
         legend_styles, legend_report = semantic_layers.learn_legend_styles_from_dxf(
-            options.input_path, plan_detection=detection)
+            options.input_path, plan_detection=detection, cancel=token.check)
         log(
             f"Read {legend_report['legend_labels_found']} recognised legend entries "
             f"and learned {len(legend_styles)} file-local style rule(s).")
     except Exception as exc:
+        if dxf_read.is_cancel(exc):
+            raise                     # the user cancelled during the read: not a reason to try the other loader
         # A DWG needs the configured converter before its legend can be read.
         # Reuse the upstream loader so DXF and DWG receive the same policy.
         try:

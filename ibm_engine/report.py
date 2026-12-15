@@ -55,13 +55,15 @@ def traceability_rows(D, C, R):
             rows.append([base, p["title"], p["plate_no"], it["layer"], it["h"], it["t"], it["aci"],
                          f'#{it["tc"]:06X}' if it.get("tc") is not None else "", it["lt"],
                          C.fname(pk, f)[0] if f not in NOT_FEATURES else f,
-                         folder_of.get((pk, it["h"]), "LEASE BOUNDARY (pillar placemark)" if f == "PILLARPT" else ("— (excluded)" if f == "EXCLUDED" else "")),
+                         folder_of.get((pk, it["h"]), ("— (no pillar placemark)" if it.get("no_placemark") else "LEASE BOUNDARY (pillar placemark)")
+                                       if f == "PILLARPT" else ("— (excluded)" if f == "EXCLUDED" else "")),
                          ROMAN.get(it["year"], "") if it["year"] else "", it["step"], it["conf"], it["note"]])
         for l in C.labels[pk]:
             f = l["feat"]
             rows.append([base, p["title"], p["plate_no"], l["layer"], l["h"], "TEXT", l["aci"], "", "",
                          (C.fname(pk, f)[0] if f not in NOT_FEATURES else f) + " (label)",
-                         folder_of.get((pk, l["h"]), "LEASE BOUNDARY (pillar placemark)" if f == "PILLARTXT" else ""),
+                         folder_of.get((pk, l["h"]), ("— (no pillar placemark)" if l.get("no_placemark") else
+                                                      "LEASE BOUNDARY (pillar placemark)") if f == "PILLARTXT" else ""),
                          ROMAN.get(l["year"], "") if l.get("year") else "", "", l.get("conf", ""), (l["s"] + " — " + l["note"]).strip(" —")])
     return plate_rows, ledger_rows(D, D.ledger, base)
 
@@ -232,6 +234,22 @@ def check_issues(D, C, R, B=None):
     critical = ("3", "6", "10", "14", "19")
     for pk, k in list(R.get("kmz", {}).items()) + ([("COMBINED", R["combined"])] if R.get("combined") else []):
         si = k.get("source_invalid", [])
+        hm = k.get("holes_merged", [])
+        if hm:
+            # the read-back check fails these handles too; a handle already disclosed as rewritten on the output grid
+            # is shown for review, as its read-back finding is, and every other one stays red
+            rewritten = {d["handle"] for d in D.decisions if d["case"] == 26 and d.get("handle")}
+            for flag, rows in (("🔴", [x for x in hm if not set(x[0]) & rewritten]), ("🟡", [x for x in hm if set(x[0]) & rewritten])):
+                if rows:
+                    out.append({"flag": flag, "kind": "output",
+                                "what": "Hole not written: fewer than four positions remain after the writer's vertex merge",
+                                "where": f"plate {plate_no(D, pk)}" if pk in D.plates else "combined KMZ",
+                                "detail": "; ".join(f'{", ".join(h) or n}: {c} hole(s), largest {a:.3g} m²' for h, n, c, a in rows[:6])
+                                          + (f" … +{len(rows) - 6}" if len(rows) > 6 else "")
+                                          + f" — once consecutive positions closer than {D.params.vertex_dedup_m * 1000:g} mm are merged, "
+                                            f"fewer than four remain, so no ring can be written (a small or thin hole; its size alone "
+                                            f"does not decide it)",
+                                "fix": "DWG mein hatch boundary / island check karein (bahut chhota ya patla hole); QP review."})
         if si:
             out.append({"flag": "🔴", "kind": "source", "what": "Closed outline is invalid in the drawing itself (self-intersection) — written as drawn, not repaired",
                         "where": f"plate {plate_no(D, pk)}" if pk in D.plates else "combined KMZ",
@@ -631,6 +649,10 @@ def build_report(D, C, B, R, out_md):
              "PASS" if all(x["ok"] for x in rt.values()) else "FAIL",
              f'{sum(x["placemarks"] for x in rt.values())} placemarks; worst {max((x["worst_m"] for x in rt.values()), default=0) * 1000:.1f} mm, '
              f'worst area {max((x["worst_area_pct"] for x in rt.values()), default=0):.4f} %'
+             + (f'; polygon parts of {sum(x.get("components_checked", 0) for x in rt.values())} entities paired one for one'
+                if any("components_checked" in x for x in rt.values()) else "")
+             + (f' ({sum(x.get("components_excluded", 0) for x in rt.values())} piece(s) under 0.01 m² not written, as disclosed)'
+                if any(x.get("components_excluded") for x in rt.values()) else "")
              + ("; fails: " + "; ".join(f"{h} {w}" for x in rt.values() for h, _, w in x["fails"][:3]) if not all(x["ok"] for x in rt.values()) else "")),
             ("Projection — independent Krüger series vs pyproj", "PASS" if c8["projection"]["ok"] else "FAIL",
              f'{c8["projection"]["n"]} points, worst {c8["projection"]["worst_m"] * 1000:.3f} mm'),

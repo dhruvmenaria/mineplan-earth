@@ -107,7 +107,10 @@ class App(tk.Tk):
         self.detected_location = None
         self.coordinate_control_report = None
         self.location_summary = tk.StringVar(value="No embedded latitude/longitude detected yet.")
-        self.status = tk.StringVar(value="Ready. Load your DXF or try the synthetic demo.")
+        self.status = tk.StringVar(value="Ready. Choose a drawing to start.")
+        self.header_state = tk.StringVar(value="No drawing")
+        self._on_stop = None
+        self._last_activity = 0.0
         self._styles()
         self._build()
         for variable in [self.crs, self.scale, self.rotation, self.offset_x, self.offset_y]:
@@ -175,7 +178,7 @@ class App(tk.Tk):
         style.configure("TPanedwindow", background=COLORS["canvas"], sashwidth=8)
 
     def _build(self):
-        header = tk.Frame(self, bg=COLORS["header"], padx=24, pady=15)
+        header = tk.Frame(self, bg=COLORS["header"], padx=24, pady=10)
         header.pack(fill="x")
         brand = tk.Frame(header, bg=COLORS["header"])
         brand.pack(side="left")
@@ -184,20 +187,27 @@ class App(tk.Tk):
         title_row = tk.Frame(brand, bg=COLORS["header"])
         title_row.pack(anchor="w")
         tk.Label(title_row, text="MinePlan Earth", bg=COLORS["header"], fg="white",
-                 font=("Segoe UI Semibold", 23)).pack(side="left")
+                 font=("Segoe UI Semibold", 18)).pack(side="left")
         tk.Label(title_row, text=f"  v{converter.APP_VERSION}", bg=COLORS["header"], fg="#9fd8d2",
                  font=("Segoe UI Semibold", 9)).pack(side="left", pady=(7, 0))
-        tk.Label(header, text="Turn CAD mine plans into structured, review-ready Google Earth files.",
-                 bg=COLORS["header"], fg="#b9d9d3", font=("Segoe UI", 10)).pack(side="left", padx=30)
-        self.demo_button = ttk.Button(header, text="Try demo drawing", command=self._demo)
-        self.demo_button.pack(side="right")
+        # the active drawing and the state of its work (set by the guided shell)
+        tk.Label(header, textvariable=self.header_state, bg=COLORS["header"], fg="#d8ebe7", anchor="w",
+                 font=("Segoe UI Semibold", 10)).pack(side="left", padx=30, fill="x", expand=True)
         tk.Label(header, text=converter.APP_AUTHOR,
                  bg=COLORS["header"], fg="#d8ebe7",
                  font=("Segoe UI Semibold", 9)).pack(side="right", padx=(10, 18))
         tk.Label(header, text="LOCAL • PRIVATE • NO UPLOAD", bg="#17494d", fg="#bceae4",
                  padx=10, pady=5, font=("Segoe UI Semibold", 8)).pack(side="right", padx=(0, 8))
 
-        panels = ttk.Panedwindow(self, orient="horizontal")
+        # Global status line at the very bottom; above it the guided shell (steps + persistent action bar). The earlier
+        # layout below, with every capability it had, is the shell's Advanced page.
+        footer = ttk.Frame(self, padding=(18, 7), style="Status.TFrame")
+        footer.pack(side="bottom", fill="x")
+        from guided_ui import GuidedShell
+        self.shell = GuidedShell(self, self)
+        self.shell.pack(fill="both", expand=True, padx=(0, 0), pady=(0, 0))
+        host = self.shell.legacy_page
+        panels = ttk.Panedwindow(host, orient="horizontal")
         panels.pack(fill="both", expand=True, padx=16, pady=(14, 10))
         left_shell = ttk.Frame(panels, width=450, style="Panel.TFrame")
         panels.add(left_shell, weight=0)
@@ -222,6 +232,11 @@ class App(tk.Tk):
                 widget = getattr(widget, "master", None)
         self.bind_all("<MouseWheel>", scroll_settings, add="+")
 
+        intro = ttk.Frame(left)
+        intro.pack(fill="x", pady=(0, 8))
+        ttk.Label(intro, text="Main (legacy) converter", style="Title.TLabel").pack(side="left")
+        self.demo_button = ttk.Button(intro, text="Try demo drawing", command=self._demo)
+        self.demo_button.pack(side="right")
         self._section(left, "1  Drawing")
         row = ttk.Frame(left)
         row.pack(fill="x", pady=(7, 3))
@@ -339,15 +354,11 @@ class App(tk.Tk):
         log_tab = ttk.Frame(self.tabs)
         self.tabs.add(log_tab, text="Activity")
         self.log_text = self._text_box(log_tab)
-        # Footer and action bar are packed at the bottom before the panels, so the expanding panels never take their
-        # space; the actions wrap onto a second row when the window is narrow (validation F7).
-        footer = ttk.Frame(self, padding=(18, 7), style="Status.TFrame")
-        footer.pack(side="bottom", fill="x", before=panels)
-        bottom = ttk.Frame(self, padding=(18, 11), style="Action.TFrame")
+        # The action bar is packed at the bottom before the panels, so the expanding panels never take its space; the
+        # actions wrap onto a second row when the window is narrow (validation F7). Cancel is the shell's, always shown.
+        bottom = ttk.Frame(host, padding=(18, 11), style="Action.TFrame")
         bottom.pack(side="bottom", fill="x", padx=16, pady=(0, 0), before=panels)
-        self.cancel_button = ttk.Button(bottom, text="Cancel", command=self._cancel,
-                                        state="disabled", style="Danger.TButton")
-        self.cancel_button.pack(side="right", anchor="n", padx=(8, 0))
+        self.cancel_button = self.shell.cancel_button
         self.action_row = actions = FlowRow(bottom, gap=8, style="Action.TFrame")
         actions.pack(side="left", fill="x", expand=True)
         self.preview_button = actions.add(ttk.Button(actions, text="Preview selected layers", command=self._preview))
@@ -510,7 +521,7 @@ class App(tk.Tk):
             scanned = converter.scan(options, cancel=token, log=log,
                                      progress=lambda p, s: progress(p * .65, s))
             progress(.7, "Detecting repeated plan sheets and survey controls")
-            plans = converter.analyze_plan_sheets(options)
+            plans = converter.analyze_plan_sheets(options, token.check if token is not None else None)
             progress(1, "Drawing analysis complete")
             return {"scan": scanned, "plans": plans}
         self._run(operation, done)
@@ -1541,6 +1552,9 @@ class App(tk.Tk):
         coverage = metrics.get("classification_coverage_out_of_100")
         lines[0:0] = [
             f"Classification coverage: {coverage:.2f}/100" if coverage is not None else "Classification coverage: not assessed",
+            "Engine: main converter. Its coverage counts its own legend matching and decisions saved in its review "
+            "windows; IBM signature decisions are not used by this converter (they apply to the IBM mining-plan export "
+            "when it is rebuilt).",
             "Independently verified accuracy: not measured",
             f"Processing time: {report.get('performance', {}).get('processing_seconds', 0):.3f} seconds",
             "Coverage measures assignments, not their correctness.", "",
@@ -1756,11 +1770,16 @@ class App(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Demo", str(exc))
 
-    def _run(self, operation, done):
+    def _run(self, operation, done, on_stop=None):
+        """Run operation(token, log, progress) on a worker thread; done(result) runs on the Tk thread. on_stop(status,
+        message) is called on the Tk thread when the operation is cancelled ('cancelled') or fails ('failed')."""
         self.busy = True
+        self._on_stop = on_stop
+        self._last_activity = __import__("time").monotonic()
         self.verify_panel.set_busy(True)
         self.token = cad.CancellationToken()
-        self.progressbar["value"] = 0
+        self.progressbar.configure(mode="indeterminate")    # until the work reports a real fraction
+        self.progressbar.start(60)
         for button in [self.browse_button, self.scan_button, self.demo_button,
                        self.preview_button, self.export_button, self.submission_button,
                        self.plan_button, self.review_button, self.control_button, self.ibm_button]:
@@ -1778,9 +1797,12 @@ class App(tk.Tk):
             except Exception as exc:
                 self.events.put(("error", (str(exc), traceback.format_exc())))
         threading.Thread(target=worker, daemon=True).start()
+        self.shell.refresh()
 
     def _finish(self):
         self.busy = False
+        self.progressbar.stop()
+        self.progressbar.configure(mode="determinate")
         self.verify_panel.set_busy(False)
         for button in [self.browse_button, self.scan_button, self.demo_button,
                        self.preview_button, self.export_button, self.ibm_button]:
@@ -1794,6 +1816,7 @@ class App(tk.Tk):
             state="normal" if self.plan_info.get("available") else "disabled")
         self.file_entry.configure(state="normal")
         self.cancel_button.configure(state="disabled")
+        self.shell.refresh()
 
     def _poll(self):
         try:
@@ -1812,22 +1835,34 @@ class App(tk.Tk):
             self.after(100, self._poll)
 
     def _handle_event(self, event, data):
+        if event in ("log", "progress"):
+            self._last_activity = __import__("time").monotonic()
         if event == "log":
             self._log(data)
         elif event == "progress":
+            if data[0] > 0 and str(self.progressbar.cget("mode")) == "indeterminate":
+                self.progressbar.stop()
+                self.progressbar.configure(mode="determinate")
             self.progressbar["value"] = max(0, min(1, data[0]))
             self.status.set(data[1])
         elif event == "done":
+            self._on_stop = None
             self._finish()
             self.progressbar["value"] = 1
             data[0](data[1])
         elif event == "cancelled":
+            stop, self._on_stop = getattr(self, "_on_stop", None), None
             self._finish()
             self.status.set("Cancelled.")
+            if stop is not None:
+                stop("cancelled", "Cancelled by the user.")
         elif event == "error":
+            stop, self._on_stop = getattr(self, "_on_stop", None), None
             self._finish()
             self._log(data[1])
             self.status.set("Could not complete. See Activity for details.")
+            if stop is not None:
+                stop("failed", data[0])
             messagebox.showerror(f"MinePlan Earth {converter.APP_VERSION}", data[0])
 
     def _cancel(self):

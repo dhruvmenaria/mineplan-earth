@@ -2,10 +2,42 @@
 
 **Dhruv Menaria**
 
+## Everyday use: the guided steps
+
+The main window opens on five steps in the left column. Short guide: `docs/USER_GUIDE.md`.
+
+1. **Drawing**: choose the DXF (or a DWG, with an installed ODA File Converter or LibreDWG `dwg2dxf`). The drawing is
+   only read. The output folder defaults to `<drawing>_IBM_KMZ` beside it.
+2. **Checks**: the drawing is checked automatically below 150 MB; larger drawings start when you press
+   **Check drawing**. You get the plates found, 🔴 / 🟡 items and the corrections list. A check is reused while the
+   drawing, rules, decisions, mapping and options are unchanged.
+3. **Review**: the objects neither the plate index nor the rule library explains, from the check (before the first
+   export) or from the shown export, with evidence and, after an export with overlay pictures, a preview. Selecting
+   rows decides nothing: assign a category to the rows you are sure about, then **Save decisions and export** (or
+   **… and rebuild export**).
+4. **Export**: **Mining plan package** made by the **experimental** IBM engine (KMZ per plate, combined all-year KMZ,
+   shapefiles, QA report, corrections, traceability). It is the default of the guided steps only **provisionally**,
+   until its outputs have been validated on representative drawings. Processing options are under *Advanced
+   processing options*. With strict batches on, the app lists what will be left out before it starts.
+5. **Results**: separate answers for completeness, unresolved items, issues, internal checks, coordinate evidence,
+   independent accuracy (not measured), professional review (required) and submission suitability (not assessed).
+   After a review save it says **Results need rebuilding** until the rebuild succeeds; the previous job stays.
+
+Review decisions are kept per user (`%APPDATA%\MinePlan Earth\ibm_rules\<template>.decisions.json`); rule-library
+files, including the shipped `ibm_engine/rules/default_template.json`, are only read. The command line uses them only
+when asked: `cli.py ibm-export plan.dxf out --decisions user` (or `--decisions path\to\store.json`, also for
+`ibm-preflight`) builds the same rules as the app, prints the library, store and revision used, and records them in
+the job; without `--decisions` the command line uses the rule library alone, as before. A missing, damaged or
+conflicting store is refused. **Advanced** holds the main
+(legacy) converter with every earlier tool: layers, CRS, coordinate controls, AI review, government and grouped
+exports, verification and the IBM window. Its coverage figure belongs to that converter and does not include the
+review decisions made in the guided steps.
+
 ### IBM mining plan — deterministic engine (no AI) — EXPERIMENTAL
 
-Status: experimental and template-specific. It is a separate button / command; the existing
-converter is unchanged and nothing is routed through the engine silently. Engine 1.2.0 was run end to
+Status: experimental and template-specific. The guided steps use it for the Mining plan package and say so on the
+Export step; that default is provisional until representative drawings have been validated. The existing converter
+is unchanged (Advanced) and nothing is routed through the engine silently. Engine 1.2.0 was run end to
 end on four real drawings (ML 242/2009, Mitra, SHIVSHANKAR, updated.dxf) — results and limits in
 `ibm_engine/REVIEW_RESPONSE.md`. 03-2020, SHRI NATH and Rampal have not been run.
 
@@ -85,6 +117,50 @@ classification only, not georeferencing accuracy or regulatory approval. Broad
 style promotion, automatic acceptance from model agreement, automatic boundary
 repair, and learned local classifiers are not enabled. Right-side swatches and
 multi-colour composite-symbol inference still need representative test drawings.
+
+### Accuracy against independent references (delivered exports, including the IBM engine)
+
+`reference_accuracy.py` (also `cli.py accuracy …`) measures a **delivered** export (an IBM engine job's `output`
+folder, or a legacy KML/KMZ) against references that come from outside the tool. It never invents a reference.
+With no signed labels or no independent checkpoints it reports "not measured".
+
+```powershell
+# Classification: blind, stratified sample (the labels CSV never shows the tool's category)
+.\.venv\Scripts\python.exe cli.py accuracy class-sample "out\jobs\<id>\output" refs\mitra_labels --total 150
+#   give the reviewer refs\mitra_labels.labels.csv + .INSTRUCTIONS.txt; keep refs\mitra_labels.json private
+.\.venv\Scripts\python.exe cli.py accuracy class-score refs\mitra_labels.json --out refs\mitra_class_report
+#   later engine version, same drawing, same labels:  --predictions "out\jobs\<new id>\output"
+
+# Coordinates: independent survey checkpoints, each tied to a DXF handle
+.\.venv\Scripts\python.exe cli.py accuracy coord-template refs\checkpoints.csv
+.\.venv\Scripts\python.exe cli.py accuracy coord-score "out\jobs\<id>\output" --checkpoints refs\checkpoints.csv --out refs\coord_report
+#   optional: --tolerance-m 1.0 --tolerance-approved-by "<reviewer>"  (not applied without a named approver)
+```
+
+* **Classification:** the sample is drawn from the objects the export **delivered** (found in its KMZs). Objects
+  left out on purpose (SHEET, OUTSIDE, EXCLUDED, NO_EXTENT) are a separate population
+  (`--population not-exported`), never mixed in. The sample is stratified by the tool's category, with at least
+  one object of every category (`--min-per-category`, default 3), so rare categories are sampled too. The rows
+  are in random order. Estimates are weighted back to the whole export, and per-category precision, recall and
+  accuracy by confidence use intervals for the stratified design (withheld when one sample stands for many
+  objects).
+* **Whole-export accuracy is stated only when every sampled object has a signed, decided label.** With blank,
+  unsigned or `UNSURE` rows it is "not measured". The report then gives bounds (each unanswered object counted
+  wrong, then right where it could be) and the accuracy on answered objects, marked as conditional, with the
+  share of the export its categories hold. The report also gives abstentions (UNRESOLVED), a confusion table and
+  accuracy by the tool's own confidence. Edited identity columns are refused (Excel's number for a hex handle
+  such as 1E5 is recognised). Labels used to write or tune the rule library cannot measure it afterwards.
+* **Coordinates:** each checkpoint is found in the export by its source handle, never by the nearest feature. The
+  match is a point, a given vertex, or the nearest vertex; a nearest vertex is refused when a second vertex is
+  within twice the distance. Rows with non-finite or out-of-range positions, a negative precision or a geometry
+  with non-finite coordinates are refused with the reason. Repeated observations of one place count as one
+  **site**: the same delivered vertex (under one handle or several), or survey positions within 0.5 m of each
+  other. Every row stays in the report with its site. The report gives the east, north and horizontal error of
+  every observation, then RMSE, bias, median and maximum over sites (all sites, away from and at calibration
+  controls), and the NSSDA 95 % figure from 20 distinct sites. Reports are standard JSON (no NaN).
+* A checkpoint equal (within 5 cm) to a coordinate **printed on the drawing** is the calibration's own input. It is
+  listed as not independent and left out of every statistic. Coordinates copied from the drawing, the KMZ,
+  imagery, or a lease deed that prints the same values are not checkpoints.
 
 Version 0.22.0 simplifies AI review into one guided window:
 
@@ -264,9 +340,9 @@ Conversion and drawing preview run locally without a map or AI API key. Optional
 Claude-assisted classification sends selected evidence only when explicitly requested.
 The initial dependency installation requires internet access. Some specialized coordinate transformations may require separately supplied PROJ grid files.
 
-## Try the demo
+## Try the demo (main converter, under Advanced)
 
-1. Click **Try demo drawing**. This creates a clearly labeled synthetic drawing near Udaipur, not an actual mining lease.
+1. Open **Advanced** and click **Try demo drawing**. This creates a clearly labeled synthetic drawing near Udaipur, not an actual mining lease.
 2. It uses **EPSG:32643 (WGS 84 / UTM zone 43N)**, in metres.
 3. Click **Preview selected layers** to view the source drawing.
 4. For this synthetic file, tick **I verified the source CRS and drawing units**.
@@ -274,9 +350,9 @@ The initial dependency installation requires internet access. Some specialized c
 6. Save the file, then click **Open last export**. If Windows has no KML/KMZ association, open Google Earth Pro and use File > Open.
 7. In Google Earth's Places panel, toggle the separate layer folders. The first lease vertex is 73.7 longitude, 24.58 latitude.
 
-## Your own drawing
+## Your own drawing in the main converter (Advanced)
 
-1. Browse to a DXF and analyse its layers.
+1. Open **Advanced**, browse to a DXF and analyse its layers.
 2. Include/exclude layers with a click. Remove title blocks, legends, and other sheet furniture as appropriate.
 3. If the drawing contains repeated side-by-side plans, the app enables **Clip and align detected plan maps**. Open **Choose detected plans / map margin** to select individual years or plan types.
 4. Preview the selected content. Normal preview uses original drawing coordinates; Plan mode previews the clipped maps after alignment.

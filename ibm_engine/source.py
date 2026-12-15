@@ -10,6 +10,7 @@ import math
 import re
 from pathlib import Path
 
+import dxf_read
 import ezdxf
 import numpy as np
 from ezdxf import bbox
@@ -165,23 +166,32 @@ class Drawing:
         if size_mb > self.params.max_file_mb and not size_ok:
             raise EngineError(f"File {size_mb:.0f} MB hai — single-pass mode ki limit {self.params.max_file_mb:.0f} MB hai (poori drawing memory mein "
                               f"load hoti hai). Batched mode use karein (automatic above {self.params.batched_above_mb:.0f} MB; CLI: --mode batched).")
+        # A cancel is noticed while the file is hashed and read, not only after the read (dxf_read); it is re-raised
+        # as itself, never taken for a damaged file and never followed by a recovery read.
+        cancel = getattr(self, "cancel_cb", None)
+        progress = lambda text: self.log("   " + text)  # noqa: E731 - long reads say how far they have got
         h = hashlib.sha256()
         with open(p, "rb") as fh:
             head = fh.read(32)
             h.update(head)
             for chunk in iter(lambda: fh.read(1 << 20), b""):
+                if cancel:
+                    cancel()
                 h.update(chunk)
         self.sha256 = h.hexdigest()
         if head.startswith(b"AutoCAD Binary DXF"):
             raise EngineError("Ye file padhi nahi ja rahi (binary DXF). Apne IT/QP se ASCII DXF maangiye.")
         try:
-            self.doc = ezdxf.readfile(self.path)
+            self.doc = dxf_read.readfile(self.path, cancel=cancel, progress=progress)
         except Exception as exc:  # corrupt / not DXF
+            if dxf_read.is_cancel(exc):
+                raise
             try:
-                from ezdxf import recover
-                self.doc, auditor = recover.readfile(self.path)
+                self.doc, auditor = dxf_read.recover_readfile(self.path, cancel=cancel, progress=progress)
                 self.decide(22, "ALL", f"DXF needed recovery ({len(auditor.errors)} errors fixed by the reader) — compare with the DWG", "🟡")
-            except Exception:
+            except Exception as again:
+                if dxf_read.is_cancel(again):
+                    raise
                 raise EngineError(f"Ye file padhi nahi ja rahi. Apne IT/QP se ASCII DXF maangiye. ({exc})")
         self.msp = self.doc.modelspace()
         ents = sorted(self.msp, key=lambda e: hkey(e.dxf.handle))

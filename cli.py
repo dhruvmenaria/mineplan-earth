@@ -1,13 +1,21 @@
 """Optional terminal interface for repeatable local conversions."""
 import argparse
 import json
+import sys
 from pathlib import Path
 import converter
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["accuracy"]:            # its own sub-commands and options (reference_accuracy.py)
+        import reference_accuracy
+        return reference_accuracy.main(argv[1:])
     parser = argparse.ArgumentParser(description="MinePlan Earth: local DXF/DWG to KML/KMZ")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("accuracy", add_help=False,
+                        help="Accuracy against independent references: class-sample, class-score, coord-template, "
+                             "coord-score (see 'accuracy -h')")
     demo = commands.add_parser("demo", help="Generate a synthetic drawing, not a real survey")
     demo.add_argument("--directory", default="demo")
     scan = commands.add_parser("scan", help="List drawing layers")
@@ -28,6 +36,7 @@ def main():
     ibm.add_argument("output", help="New output folder")
     ibm.add_argument("--mapping", help="Optional overrides (start from mapping_draft.json of an earlier run)")
     ibm.add_argument("--rules", help="Rule library of the drafting template (default: ibm_engine/rules/default_template.json)")
+    ibm.add_argument("--decisions", metavar="STORE", help="Also apply saved review decisions: 'user' = the per-user decision store the app uses for this rule library's template, or the path of a decision-store JSON file. A missing, damaged or conflicting store is refused. Without this option only the rule library is used, as before.")
     ibm.add_argument("--dwg-converter", default="")
     ibm.add_argument("--no-overlays", action="store_true", help="Skip the PNG overlays (faster)")
     ibm.add_argument("--overwrite", action="store_true", help="Accepted for compatibility; every run gets its own jobs/<id> folder")
@@ -54,6 +63,7 @@ def main():
                                    "next to the input, as the app suggests); earlier checks are kept")
     pre.add_argument("--mapping")
     pre.add_argument("--rules")
+    pre.add_argument("--decisions", metavar="STORE", help="Also apply saved review decisions: 'user' = the per-user decision store the app uses for this rule library's template, or the path of a decision-store JSON file. A missing, damaged or conflicting store is refused. Without this option only the rule library is used, as before.")
     pre.add_argument("--dwg-converter", default="")
     pre.add_argument("--mode", choices=("auto", "batched", "single"), default="auto",
                      help="auto = batched (bounded memory) above 150 MB, single pass below; the same rule as ibm-export")
@@ -108,7 +118,7 @@ def main():
     verify.add_argument("--submission-group", choices=converter.GOVERNMENT_FILENAMES,
                         help="Compare one government package member using its export rules")
     verify.add_argument("--report", help="Save all findings to a new .json file")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command.startswith("ibm-"):
             return ibm_command(args, parser)
@@ -181,6 +191,29 @@ def ibm_params(args, **extra):
     return dataclasses.replace(DEFAULT, **kw)
 
 
+def ibm_rules(args, out, prm, overlays=True):
+    """(rules for the engine, rules report, request record or None). Without --decisions the rule library is passed
+    on exactly as before. With it, the rules are built by the same code as the app (ibm_review.effective_rules: the
+    library, then the store's decisions in the order saved) and the request is recorded in job.json / PREFLIGHT.json."""
+    from ibm_engine.pipeline import RULES_DIR
+    library = str(Path(args.rules) if args.rules else RULES_DIR / "default_template.json")
+    if not getattr(args, "decisions", None):
+        return args.rules, {"library": library, "decision_store": None,
+                            "note": "saved review decisions are not used (no --decisions)"}, None
+    import ibm_review
+    store = None if args.decisions == "user" else str(Path(args.decisions).resolve())
+    rules, src = ibm_review.effective_rules(library, store=store, require_store=True)
+    req = ibm_review.RunRequest(source=str(args.input), out_root=str(out), rules_base=library,
+                                mapping=getattr(args, "mapping", None), params=prm.as_dict(), overlays=overlays,
+                                dwg_converter=args.dwg_converter, decisions_store=store)
+    msha = ibm_review.file_sha256(args.mapping) if getattr(args, "mapping", None) else None
+    report = {"library": library, "library_sha256": src.base_sha256, "library_decisions": src.base_decisions,
+              "decision_store": src.store_path, "store_revision": src.store_revision,
+              "store_decisions_applied": src.user_decisions_applied, "decisions_total": src.decisions,
+              "not_applicable": len(src.not_applicable), "rules_sha256": src.effective_sha256}
+    return rules, report, req.record(src, msha)
+
+
 def ibm_command(args, parser):
     import sys
     import tempfile
@@ -194,12 +227,11 @@ def ibm_command(args, parser):
     if args.command == "ibm-export":
         out = Path(args.output)                    # results go to <out>/jobs/<job id>/; nothing existing is replaced
         try:
+            prm = ibm_params(args, batched_mode=args.mode)
+            rules, rules_report, request = ibm_rules(args, out, prm, overlays=not args.no_overlays)
             with as_dxf(args.input, args.dwg_converter) as dxf:
-                import dataclasses
-                from ibm_engine.params import DEFAULT
-                prm = ibm_params(args, batched_mode=args.mode)
-                R = pipeline.run(dxf, out, mapping=pipeline.load_mapping(args.mapping), rules=args.rules, overlays=not args.no_overlays,
-                                 params=prm)
+                R = pipeline.run(dxf, out, mapping=pipeline.load_mapping(args.mapping), rules=rules, overlays=not args.no_overlays,
+                                 params=prm, request=request)
         except Exception as exc:
             job = Path(getattr(exc, "job_dir", "") or out)
             notes = [p for p in ("RUN_FAILED.md", "GEOREFERENCE_HELP.md", "mapping_to_fill.json") if (job / p).exists()]
@@ -213,7 +245,7 @@ def ibm_command(args, parser):
                           "current": str((out / pipeline.CURRENT).resolve()) if published else None,
                           "not_published_because": R.get("tool_failures") or None,
                           "plates": len(R["kmz"]), "combined": bool(R.get("combined")), "mode": R.get("mode", "single-pass"),
-                          "seconds": R["seconds"]}, indent=2))
+                          "seconds": R["seconds"], "rules": rules_report}, indent=2))
         if not published:
             return 4                                # incomplete: an output could not be generated; CURRENT.json unchanged
         return {"GREEN": 0, "YELLOW": 0, "RED": 3}[R["verdict"]]
@@ -233,9 +265,11 @@ def ibm_command(args, parser):
         src = Path(args.input)
         out = Path(args.out) if args.out else src.with_name(src.stem + "_IBM_KMZ")
         try:
+            prm = ibm_params(args, batched_mode=args.mode)
+            rules, rules_report, request = ibm_rules(args, out, prm)
             with as_dxf(args.input, args.dwg_converter) as dxf:
-                res = pipeline.preflight(dxf, out, mapping=pipeline.load_mapping(args.mapping), rules=args.rules,
-                                         params=ibm_params(args, batched_mode=args.mode), source=args.input)
+                res = pipeline.preflight(dxf, out, mapping=pipeline.load_mapping(args.mapping), rules=rules,
+                                         params=prm, source=args.input, request=request)
         except Exception as exc:
             where = getattr(exc, "preflight_dir", None)
             raise RuntimeError(f"{exc}" + (f"\nRecord: {Path(where, 'PREFLIGHT.json').resolve()}" if where else "")) from exc
@@ -244,6 +278,12 @@ def ibm_command(args, parser):
         print(f'Mode: {res["mode"]}' + (f' ({len(res["batches"])} batches)' if res.get("batches") else "")
               + f'; {res["seconds"]} s; process peak memory '
               + (f'{res["peak_rss_mb"]:.0f} MB' if res.get("peak_rss_mb") is not None else "not measured"))
+        if rules_report.get("decision_store"):
+            print(f'Rules: {rules_report["library"]} ({rules_report["library_decisions"]} decision(s) in the library) + '
+                  f'{rules_report["store_decisions_applied"]} from the decision store {rules_report["decision_store"]} '
+                  f'(revision {rules_report["store_revision"]})')
+        else:
+            print(f'Rules: {rules_report["library"]}; saved review decisions are not used (no --decisions)')
         print("Plates (kind, map margin around the lease, map region):")
         for r in res["plates"]:
             print("  " + pipeline.plate_scope_line(r))

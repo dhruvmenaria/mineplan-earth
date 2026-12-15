@@ -24,7 +24,7 @@ from . import ENGINE_VERSION
 from .checks import area_check, conservation, output_hashes, pillar_check, profile_checks, projection_check, roundtrip, written_output
 from .classify import Classifier
 from .combined import _to_ref, build_combined
-from .features import Builder, placemark_index
+from .features import Builder, placemark_index, walk
 from .kml import KMLWriter, overlay_png, validate_kmz
 from .params import DEFAULT, Params
 from .report import build_report, collect_issues, verdict, write_decisions_json, write_dwg_corrections, write_traceability
@@ -116,7 +116,7 @@ class JobFailed(EngineError):
     pass
 
 
-def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overlays=True, cancel=None, job_id=None):
+def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overlays=True, cancel=None, job_id=None, request=None):
     """One run = one job directory <out>/jobs/<job_id>/ (never reused, never deleted by the tool).
 
     The job writes into jobs/<id>/staging. Only after every plate, check and report has finished is staging
@@ -124,7 +124,9 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
     at it. A failed, cancelled or unpublishable run gets status failed / cancelled / publication_failed in its
     job.json, keeps its partial files under partial_output_DO_NOT_USE/ and never changes CURRENT.json, so the
     last successful result stays the current one. <out>/LATEST_ATTEMPT.json always names the newest attempt.
-    Files in <out> that the tool did not create are never touched."""
+    Files in <out> that the tool did not create are never touched.
+    request: what the caller started the job with (the drawing it chose, rule library, mapping, options), kept in
+    job.json so the job can be rebuilt with the same input and settings; it does not change the outputs."""
     t0 = time.time()
     root = Path(out_dir)
     (root / JOBS).mkdir(parents=True, exist_ok=True)
@@ -140,6 +142,8 @@ def run(dxf, out_dir, mapping=None, rules=None, params=DEFAULT, log=print, overl
     meta = {"job_id": job_id, "status": "running", "engine": ENGINE_VERSION, "source": os.path.abspath(str(dxf)),
             "source_sha256": src_sha, "config_sha256": cfg, "started": _now(), "finished": None, "output": None,
             "verdict": None, "message": None}
+    if request is not None:
+        meta["request"] = request
     _atomic_json(job / "job.json", meta)
     _atomic_json(root / LATEST, {"job_id": job_id, "path": f"{JOBS}/{job_id}", "status": "running", "started": meta["started"]})
     step = {"name": "reading the drawing"}
@@ -321,7 +325,8 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
                             f'{p["title"]} (plate {p["plate_no"]})', review_marks(C, pk))
             # the tree holds the plate's whole geometry: keep only its placemark index once the KMZ is written and checked
             R["kmz"][pk] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "placemarks": placemark_index(tree),
-                            "source_invalid": list(W.source_invalid)}
+                            "pillars": [pm["name"] for _, pm in walk(tree) if pm.get("kind") == "pillar"],
+                            "source_invalid": list(W.source_invalid), "holes_merged": list(W.holes_merged)}
         except Exception as exc:                      # isolate one plate; reported 🔴 (tool), never silent
             if d.exists():
                 shutil.rmtree(d)
@@ -363,7 +368,7 @@ def _run_into_body(dxf, out, mapping, rules, params, log, overlays, step, cancel
             overlay_png(D, C.items[last], last, geoms, d / f"{mine}_PROPOSED_ALL_YEAR_COMBINED_overlay.png",
                         f'PROPOSED ALL YEAR COMBINED (grey = DXF of plate {D.plates[last]["plate_no"]})')
         R["combined"] = {"path": str(path), "stats": dict(W.stats), "checks": chk, "issues": issues, "info": cinfo,
-                         "source_invalid": list(W.source_invalid)}
+                         "source_invalid": list(W.source_invalid), "holes_merged": list(W.holes_merged)}
     log("Step 13 — shapefiles")
     step["name"] = "writing the shapefiles"
     shp_dir = out / "SHAPEFILES"
@@ -442,7 +447,8 @@ def finalize(D, C, B, R, out, params, overlays=True, whole=True):
     them once from every batch's R["drawing_facts"]."""
     R["extra_areas"] = _extra_areas(D, C, B, R)
     index = {pk: k["placemarks"] for pk, k in R["kmz"].items()}
-    R["checks8"] = {"conservation": conservation(D, C, index, failed=set(R.get("plate_failures", {}))),
+    pillars = {pk: k["pillars"] for pk, k in R["kmz"].items() if "pillars" in k}
+    R["checks8"] = {"conservation": conservation(D, C, index, failed=set(R.get("plate_failures", {})), pillars=pillars),
                     "roundtrip": {pk: roundtrip(D, C, k["path"], pk, params) for pk, k in R["kmz"].items()},
                     "projection": projection_check(D), "area": area_check(D), "pillars": pillar_check(D)}
     R["written"] = {pk: written_output(D, k["path"], pk) for pk, k in R["kmz"].items()}
@@ -533,12 +539,11 @@ def runtime_info(D):
     return info
 
 
-def write_new_signatures(D, C, path, previews=True):
-    """Unknown signatures, each with the drawing's SHA-256 (decisions default to this drawing only), the plates and
-    handles it occurs on, and a preview picture of every affected entity (guide 8.2 / 8.7)."""
-    rows = []
-    pdir = Path(path).parent / "review_previews"
-    for i, (k, n) in enumerate(sorted(C.new_signatures.items(), key=lambda x: (-x[1], str(x[0])))):
+def signature_rows(D, C):
+    """[(signature key, row)] of the unknown signatures of a classified drawing, most frequent first: the drawing's
+    SHA-256 (decisions default to this drawing only), the plates and handles each occurs on. No pictures."""
+    out = []
+    for k, n in sorted(C.new_signatures.items(), key=lambda x: (-x[1], str(x[0]))):
         where = collections.defaultdict(list)
         for pk, h in C.new_sig_handles.get(k, []):
             where[D.plates[pk]["plate_no"] or pk].append(h)
@@ -547,6 +552,38 @@ def write_new_signatures(D, C, path, previews=True):
                "plate_kinds": None,
                "note": "fill 'feature' with a rule-library key (scope 'drawing' = this drawing only, 'template' = all drawings of this "
                        "drafting style), then: python cli.py ibm-rule-add new_signatures.json --by NAME"}
+        out.append((k, row))
+    return out
+
+
+def merge_signature_rows(lists):
+    """Rows of several batches as one list: the same signature's counts added and its plates and handles joined; the
+    drawing's SHA-256 is kept only when every batch agrees (a decision is never bound to a guessed drawing)."""
+    merged = {}
+    for rows in lists:
+        for r in rows:
+            k = tuple(r.get(f) for f in ("type", "layer", "aci", "true_color", "lt_class", "pattern", "block"))
+            if k not in merged:
+                merged[k] = dict(r, plates={p: list(h) for p, h in (r.get("plates") or {}).items()})
+                continue
+            m = merged[k]
+            m["count"] += r["count"]
+            for p, hs in (r.get("plates") or {}).items():
+                have = m["plates"].setdefault(p, [])
+                have.extend(h for h in hs if h not in have)
+            if m.get("source_sha256") != r.get("source_sha256"):
+                m["source_sha256"] = None
+    return sorted(merged.values(), key=lambda r: (-r["count"], str(tuple(r.get(f) for f in
+                                                                            ("type", "layer", "aci", "true_color", "lt_class",
+                                                                             "pattern", "block")))))
+
+
+def write_new_signatures(D, C, path, previews=True):
+    """Unknown signatures, each with the drawing's SHA-256 (decisions default to this drawing only), the plates and
+    handles it occurs on, and a preview picture of every affected entity (guide 8.2 / 8.7)."""
+    rows = []
+    pdir = Path(path).parent / "review_previews"
+    for i, (k, row) in enumerate(signature_rows(D, C)):
         if previews and i < 40:
             pdir.mkdir(exist_ok=True)
             row["preview"] = f"review_previews/sig_{i + 1:02d}.png"
@@ -566,17 +603,12 @@ def _signature_preview(D, C, hits, png, row):
             plates.append(pk)
     plates = plates[:4]
     fig, axes = plt.subplots(1, len(plates), figsize=(5.5 * len(plates), 5.5), squeeze=False)
+    from .review_evidence import plot_item
     for ax, pk in zip(axes[0], plates):
         hs = {h for p2, h in hits if p2 == pk}
         for it in C.items[pk]:
             hit = it["h"] in hs
-            for k, g in it["geoms"]:
-                for r in (g["rings"] if k == "hatch" else [g]):
-                    if len(r) >= 2:
-                        xs, ys = zip(*r)
-                        ax.plot(xs, ys, color="red" if hit else "0.8", lw=2.4 if hit else 0.6, zorder=3 if hit else 1)
-                    elif len(r) == 1 and hit:
-                        ax.plot(*r[0], "o", color="red", zorder=3)
+            plot_item(ax, it, "red" if hit else "0.8", 2.4 if hit else 0.6, 3 if hit else 1, points=hit)
         lx, ly = zip(*D.plates[pk]["lease_ring"])
         ax.plot(list(lx) + [lx[0]], list(ly) + [ly[0]], color="k", lw=1)
         ax.set_aspect("equal")
@@ -633,7 +665,8 @@ def preflight_scope_markdown():
             + "".join(f"> * {item}\n" for item in PREFLIGHT_CHECKS["deferred_to_export"]))
 
 
-def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None):
+def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print, cancel=None, source=None, request=None,
+              evidence=True):
     """Pre-flight check (steps 1-9 and the drafting checks; no KMZ) into its own new folder
     <out_root>/preflight/<id>/: <drawing>_DWG_CORRECTIONS.md and PREFLIGHT.json (status, mode, stage reached).
     Output checks need a conversion; the result, the record and the list say which (PREFLIGHT_CHECKS).
@@ -642,10 +675,19 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     The mode follows the same rule as conversion (params.batched_mode: auto = batched above batched_above_mb):
     a large drawing is checked through the batched path in bounded memory, with the export's calibration, plates
     and batch context (F5). A cancelled or failed check records where it stopped in PREFLIGHT.json, then re-raises.
-    source: the drawing the user chose, when dxf is a temporary DXF converted from it (names and the record)."""
+    source: the drawing the user chose, when dxf is a temporary DXF converted from it (names and the record).
+    request: what the caller started the check with, kept in PREFLIGHT.json so a later check of the same drawing
+    and settings can be recognised; it does not change the check.
+    evidence: also write review evidence for each unknown signature (review_evidence.py: facts, examples, bounded
+    pictures) from the classified drawing already in memory, so the rows can be reviewed before the first export.
+    It reads nothing more from the drawing and changes no geometry, classification or other check result."""
     t0 = time.time()
     rules = rules if isinstance(rules, dict) else load_rules(rules)
     mapping = mapping if isinstance(mapping, (dict, type(None))) else load_mapping(mapping)
+    prov = None
+    if evidence:                                      # identities taken before anything runs, as run() takes them
+        from . import review_evidence
+        prov = review_evidence.provenance(None, rules, mapping, params, request)
     chosen = Path(source or dxf)
     size_mb = os.path.getsize(dxf) / 2 ** 20
     batched = params.batched_mode == "batched" or (params.batched_mode == "auto" and size_mb > params.batched_above_mb)
@@ -656,14 +698,19 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
     meta = {"preflight_id": pid, "status": "running", "engine": ENGINE_VERSION, "source": os.path.abspath(str(chosen)),
             "input_mb": round(size_mb, 2), "mode": "batched" if batched else "single-pass", "started": _now(), "finished": None,
             "checks": PREFLIGHT_CHECKS}
+    if request is not None:
+        meta["request"] = request
     _atomic_json(job / "PREFLIGHT.json", meta)
     step = {"name": "reading the drawing"}
     try:
         if batched:
             from .large import preflight_batched
             log(f"Pre-flight in batched mode: {size_mb:.0f} MB drawing, batches of about {params.batch_mb:g} MB")
-            res = preflight_batched(dxf, job / "batch_work", mapping, rules, params, log, step, cancel)
+            res = preflight_batched(dxf, job / "batch_work", mapping, rules, params, log, step, cancel,
+                                    evidence_dir=job if evidence else None)
             issues, scope = res["issues"], res["plates"]
+            sig_rows = res.get("signatures") or []
+            evidence_rows, evidence_sha = res.get("evidence"), res.get("source_sha256")
             from .report import whole_drawing_corrections
             path.write_text(f"# DWG corrections — {chosen.name} (batched pre-flight — whole drawing, then one section per batch)\n"
                             + preflight_scope_markdown()
@@ -681,6 +728,12 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
                 issues = collect_issues(D, C, None, Builder(D, C, params))
                 write_dwg_corrections(D, C, issues, path, preamble=preflight_scope_markdown())
                 scope = plate_scope(D)
+                sig_rows = [row for _k, row in signature_rows(D, C)]
+                evidence_rows, evidence_sha = None, D.sha256
+                if evidence:
+                    step["name"] = "review evidence (examples and pictures of unknown signatures)"
+                    from . import review_evidence
+                    evidence_rows = review_evidence.build(D, C, list(C.new_signatures), job, cancel=cancel, log=log)
             finally:
                 C.close()
             peak = peak_mb()
@@ -699,8 +752,18 @@ def preflight(dxf, out_root, mapping=None, rules=None, params=DEFAULT, log=print
             pass
         raise
     red = sum(1 for i in issues if i["flag"] == "🔴")
+    # the same classification as an export: its unknown signatures can be reviewed before the first export
+    with open(job / "new_signatures.json", "w", encoding="utf-8") as fh:
+        json.dump(sig_rows, fh, ensure_ascii=False, indent=1)
+    if evidence and evidence_rows is not None:
+        from . import review_evidence
+        doc = review_evidence.write(job, evidence_rows, evidence_sha, provenance=dict(prov, source_sha256=evidence_sha))
+        meta["review_evidence"] = {"file": review_evidence.FILE, "rows": len(doc["rows"]),
+                                   "pictures": sum(1 for ev in doc["rows"].values()
+                                                   for x in ev["examples"] + ev["overviews"] if x.get("picture"))}
     meta.update(status="completed", finished=_now(), seconds=round(time.time() - t0, 1), corrections=path.name,
-                items=len(issues), red=red, plates=scope)
+                items=len(issues), red=red, plates=scope,
+                signatures={"rows": len(sig_rows), "items": sum(r["count"] for r in sig_rows)})
     _atomic_json(job / "PREFLIGHT.json", meta)
     return {"issues": issues, "path": str(path), "dir": str(job), "plates": scope, "mode": meta["mode"],
             "seconds": meta["seconds"], "peak_rss_mb": meta.get("peak_rss_mb"), "batches": meta.get("batches"),

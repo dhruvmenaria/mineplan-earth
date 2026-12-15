@@ -91,23 +91,14 @@ def test_combined_grouping_and_overlays(plan, tmp_path):
 
 # ------------------------------------------------------------------ the app's IBM window
 @pytest.fixture(scope="module")
-def _app_instance():
-    """One App for the module: Tk can fail to start a second interpreter in the same process ("invalid command name
-    tcl_findLibrary"), which must not turn into a skipped app check. Only a missing display skips."""
-    tk = pytest.importorskip("tkinter")
-    import app as appmod
-    try:
-        a = appmod.App()
-    except tk.TclError as exc:
-        if "display" in str(exc).lower():                          # no display (headless CI)
-            pytest.skip(f"no display for Tk: {exc}")
-        raise
-    a.withdraw()
-    yield a
-    try:
-        a.destroy()
-    except Exception:
-        pass
+def _app_instance(shared_app):
+    """The App shared by the whole test process (conftest.shared_app), reset for this module: Tk can fail to start a
+    second interpreter in the same process ("invalid command name tcl_findLibrary"), which must not turn into a skipped
+    app check. Only a missing display skips."""
+    from tk_start import reset_app
+    reset_app(shared_app)
+    yield shared_app
+    reset_app(shared_app)
 
 
 @pytest.fixture
@@ -367,6 +358,7 @@ def _sizes(top):
 
 def test_main_window_actions_and_status_are_visible_at_default_and_minimum_size(app):
     restore = _shown(app)
+    app.shell.show("advanced")                  # the main converter's actions are on the Advanced page of the shell
     try:
         default_size, minimum = _sizes(app)
         actions = [w for w, _ in app.action_row.items] + [app.cancel_button]
@@ -376,6 +368,7 @@ def test_main_window_actions_and_status_are_visible_at_default_and_minimum_size(
         assert len(app.action_row.rows()) >= 2                  # at the minimum width the actions wrap, none is hidden
         app.geometry(f"{default_size[0]}x{default_size[1]}")
     finally:
+        app.shell.show("drawing")
         restore()
 
 

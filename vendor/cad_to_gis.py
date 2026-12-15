@@ -727,20 +727,29 @@ def _load_dxf_document(
     source_name: str,
     log: LogCallback,
     perform_audit: bool = True,
+    cancel: CancellationToken | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     require_runtime()
     recovered = False
     auditor = None
+    # MinePlan Earth: read through dxf_read so that a cancel is noticed during the read, not after it; a cancel is
+    # re-raised as itself, never reported as a damaged file or followed by a recovery read.
+    import dxf_read
+    check = cancel.check if cancel is not None else None
     try:
-        doc = ezdxf.readfile(str(path))
+        doc = dxf_read.readfile(str(path), cancel=check, progress=log)
     except Exception as first_exc:
+        if dxf_read.is_cancel(first_exc):
+            raise
         if not audit_and_recover:
             raise ConversionError(f"Failed to read DXF '{source_name}': {first_exc}") from first_exc
         log(f"Normal DXF read failed; starting recovery: {first_exc}")
         try:
-            doc, auditor = ezdxf_recover.readfile(str(path))
+            doc, auditor = dxf_read.recover_readfile(str(path), cancel=check, progress=log)
             recovered = True
         except Exception as recovery_exc:
+            if dxf_read.is_cancel(recovery_exc):
+                raise
             raise ConversionError(
                 f"Failed to read or recover DXF '{source_name}': {recovery_exc}"
             ) from recovery_exc
@@ -807,6 +816,7 @@ def scan_cad_files(
                 report=None,
                 source_name=source.name,
                 log=say,
+                cancel=token,
             )
             info["backend"] = backend
             info["file_size_bytes"] = source.stat().st_size
@@ -936,6 +946,7 @@ class DXFExtractor:
                     source_name=source.name,
                     log=self.log,
                     perform_audit=not self.preview_mode,
+                    cancel=self.cancel,
                 )
                 self._layer_entry_cache.clear()
                 info.update(

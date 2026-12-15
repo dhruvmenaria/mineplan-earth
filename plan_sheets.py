@@ -346,14 +346,14 @@ def _candidate_frames(modelspace):
     return result
 
 
-def detect(path, *, margin=25.0):
+def detect(path, *, margin=25.0, cancel=None):
     """Detect repeated plan panels and their exact translation to survey controls."""
-    import ezdxf
+    import dxf_read
 
     source = Path(path).expanduser().resolve()
     if source.suffix.lower() != ".dxf":
         return {"available": False, "reason": "Plan-sheet detection currently requires DXF input.", "plans": []}
-    doc = ezdxf.readfile(source)
+    doc = dxf_read.readfile(source, cancel=cancel)      # a cancel is noticed during the read, not after it
     model = doc.modelspace()
 
     texts = []

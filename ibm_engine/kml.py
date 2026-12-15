@@ -50,6 +50,7 @@ class KMLWriter:
         self.styles = collections.OrderedDict()
         self.stats = collections.Counter()
         self.source_invalid = []                    # polygons already invalid in drawing coordinates (handles, name, why)
+        self.holes_merged = []                      # holes left out because the vertex merge leaves no ring (handles, name, n, m²)
         self.nd = params.output_decimals
 
     def sid(self, st):
@@ -121,8 +122,13 @@ class KMLWriter:
                 # the first one) are one vertex; left in, they become a nanometre self-intersection after projection
                 tol = self.D.params.vertex_dedup_m * self.D.unit_to_m_inv
                 outer = _dedup_consecutive(outer, tol)
-                holes = [_dedup_consecutive(list(h), tol) for h in holes]
-                holes = [h for h in holes if len(h) >= 4]
+                merged = [_dedup_consecutive(list(h), tol) for h in holes]
+                gone = [Polygon(h).area if len(h) >= 4 else 0.0 for h, m in zip(holes, merged) if len(m) < 4]
+                if gone:
+                    # a hole whose positions all lie within the merge tolerance leaves no ring to write. It is left out
+                    # as before, but recorded with its handle and size, so its read-back finding is never unexplained
+                    self.holes_merged.append((pm.get("handles", []), pm["name"], len(gone), max(gone) * self.D.unit_to_m ** 2))
+                holes = [h for h in merged if len(h) >= 4]
             if Polygon(outer).exterior.is_ccw is False:
                 outer = outer[::-1]
             s, ll = self.coords(pm, outer)

@@ -1,0 +1,105 @@
+# MinePlan Earth: everyday guide
+
+This guide covers the guided steps in the main window. The main (legacy) converter and the separate IBM window are under **Advanced** and work as before.
+
+## 1. Drawing
+
+Press **Choose drawing…** and pick the DXF. MinePlan Earth only reads the drawing and never changes it.
+
+* A **DWG** needs an installed converter. If the Type line says the converter is not set up, open *DWG converter* on this page and press **Locate DWG converter…**. Use the ODA File Converter or LibreDWG `dwg2dxf`, or save the drawing as DXF in AutoCAD instead.
+* Results go to the output folder, which is `<drawing name>_IBM_KMZ` beside the drawing unless you change it. Each run gets its own `jobs/<id>` folder there. Earlier runs are never deleted.
+
+## 2. Checks
+
+A drawing under 150 MB is checked automatically. For a larger drawing, press **Check drawing**; the check runs in bounded memory and can take a quarter of an hour for a drawing of about 1.75 GB. **Cancel** stops it.
+
+The check lists the plates it found (kind, map margin, map region) and the items a drafter should look at: 🔴 must fix, 🟡 to review. *Open corrections list* opens the list for the drafter. Zero 🔴 items here is **not** clearance for export. Some checks run only during an export; *What only an export checks* lists them.
+
+The result of a check is reused while the drawing, the rule library, your saved decisions, the mapping and the processing options stay the same. If any of these change, the check is marked as made with other settings.
+
+## 3. Review
+
+The Review step lists the kinds of object that neither the plate index nor the rule library could classify. Before the first export it uses the check's list: the check classifies the drawing the same way an export does. After an export it uses the shown job's list, with the evidence of the newest check of the same drawing made with the same rules, saved decisions, mapping and settings. If no check fits, the pictures are withheld, the review says what differs, and **Run check again** makes a check that fits. Each row is one style: a type, layer, colour and line type, with its number of objects and its plates.
+
+Select a row. You do not need AutoCAD:
+
+* **Pictures** (◀ ▶ to move between them; **Enlarge**, or a click on the picture, opens a zoom view with a more detailed copy: Fit, − and + (or the mouse wheel), 100 %, drag to move, Esc to close). A very large object is drawn simplified (not every vertex) and the picture says so:
+  * a plate overview with every object of this style marked in red;
+  * up to three examples, each a close view with the example in red, other objects of the same style in orange, the rest of the drawing in grey, the lease boundary in black and the texts written nearby.
+* **Evidence** beside the pictures:
+  * whether the row is one object or many, and on which plates;
+  * its variants: objects of the style that differ in plate kind, shape or the index meanings that fit them;
+  * a ⚠ warning when the objects differ in shape or meaning;
+  * the plate index entries with the same colour or line type, for comparison only;
+  * for each example: its plate, shape, size, why it stayed unresolved and the texts near it;
+  * the handles of all the row's objects.
+
+The table's **evidence** column shows *⚠ mixed* when a row may hold objects with different meanings.
+
+A row is one style, and a category you assign applies to **every** object of that style in its scope. The same style does not always mean the same thing, so look at the examples before deciding:
+
+* **Selecting rows decides nothing.** Choose a category, then press **Assign to selected**. Assigning one category to several rows asks you to confirm what those rows cover.
+* **Applies on** limits a decision to one plate kind. For example, a style can be a fence on the year plates and a wall on the surface plan: assign one category with *year plates only*, save, then assign the other with *surface plates only*.
+* Leave a row **unresolved** when its examples disagree or you are not sure. Its objects are kept in the export and listed as unresolved; nothing is guessed. If one style is used for different things, ask the drafter to separate them by layer or colour.
+* Scope **drawing** applies a decision to this drawing only. Scope **template** applies it to every drawing converted with the same rule library.
+* Write your name in **Decided by** and press **Save decisions and export** (before the first export) or **Save decisions and rebuild export** (after one). The summary lists what was saved, what was unchanged, what was skipped and what was rejected, with the reason for each. If nothing was saved, it says why.
+
+A row may have no pictures: the check was made by an earlier version, it is beyond the first 40 rows, or a picture could not be drawn. The evidence then says why. Run the check again, or use the handles: an export with overlay pictures on draws each plate with them in red, and DWG_CORRECTIONS.md lists them for the drafter.
+
+Decisions are saved in your own decision store (`%APPDATA%\MinePlan Earth\ibm_rules\`), never in the rule-library file. They apply to the next export or rebuild.
+
+## 4. Export
+
+Choose **Mining plan package** and press **Export mining plan package**. The package is made by the IBM mining-plan engine, which is **experimental** and sensitive to drafting conventions; its name is not IBM approval or certification. It is the default here only provisionally, until its outputs have been validated on representative drawings. The package contains:
+
+* one KMZ per plate
+* the combined all-year KMZ
+* year and lease shapefiles
+* `QA_REPORT.md` and `DWG_CORRECTIONS.md`
+* `traceability.csv` and a run manifest
+
+Large drawings are processed in bounded memory automatically. *Advanced processing options* holds the mode, tiled reading, strict batches, overlay pictures, the mapping file and the rule library. With **strict batches** on, the app lists what will be left out before the run starts (the combined KMZ and the year Working shapefiles), and the report records it afterwards.
+
+The bottom bar shows the running stage, the elapsed time and how long ago the engine last reported. **Cancel** stops the run. A cancelled or failed run never replaces the result you already have.
+
+*Google Earth package from the main converter* opens the main converter under Advanced. That converter has its own review windows and its own coverage figure.
+
+## 5. Results
+
+The Results step shows the shown job. Each of these is a separate answer:
+
+* the drawing, engine and rules used
+* the job and the output folder
+* output completeness and year shapefiles
+* unresolved items
+* drawing and geometry issues
+* internal checks
+* coordinate evidence
+* independent accuracy (not measured)
+* professional review (required)
+* submission suitability (not assessed)
+
+After a rebuild, Results shows unresolved items before → after, but only when the drawing, engine, settings and mapping are the same.
+
+After review decisions, rules, the mapping, options or the drawing change, Results shows **Results need rebuilding** with the reason. The files shown are still those of the old job. Press **Rebuild export** to apply the changes.
+
+The actions are **Open output folder**, **Open Google Earth file** (the combined KMZ when there is one), **Review remaining items** and **View full report**. All of them use the job shown.
+
+## The same result from the command line
+
+An export from the app uses the rule library plus your saved decisions. To get the same result from the command line, ask for the same decisions:
+
+```
+.venv\Scripts\python.exe cli.py ibm-export drawing.dxf out_folder --decisions user
+```
+
+`--decisions user` reads the decision store the app uses for that rule library. `--decisions path\to\file.decisions.json` reads a specific store, for example a copy kept with a project. The command prints the rule library, the decision store, its revision and how many decisions were applied, and records them in the job's `job.json`. With the same drawing, settings and decisions, it gives the same deliverables as the app.
+
+Without `--decisions` the command line uses the rule library alone, as it always did. If the store you name is missing, damaged or holds two decisions that contradict each other, nothing is converted and the message says why. The store is never treated as empty. `ibm-preflight` takes the same option.
+
+## What the figures do not mean
+
+* An assigned category is not proof that the category is right.
+* Agreement with the coordinates printed on the drawing is not survey accuracy.
+* Independent accuracy needs independent survey checkpoints or signed reference labels. Until those exist, it is shown as not measured.
+* A professional (QP) review is always required. Suitability for submission is not assessed by the app.

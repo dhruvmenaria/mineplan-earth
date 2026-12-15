@@ -326,3 +326,182 @@ Review: `inspection/claude_validation_fixes_20261203/INDEPENDENT_REVIEW.md` (tip
 The 15-minute 1.75 GB pre-flight was not rerun for `3094c29`: it changes only what is written around the same items.
 
 Full suite after these fixes (`3094c29`, run alone): **417 passed, 2 skipped** (the same two: ML242 drawing and golden corpus) in 563 s (`full_suite_after_review_fixes.log`). Still open as listed above: cancellable whole-file reads, geographic accuracy (unmeasured), QP review.
+
+## Update — cancellable reads and accuracy against independent references (3 December 2026, on main `646b5e3`)
+
+Work in the `mineplan-earth` folder, committed on branch `feat/cancellable-reads-reference-accuracy` (from main `646b5e3`), not merged or pushed. Evidence: `inspection/cancellable_reads_20261203/` (scripts and logs) and `inspection/reference_accuracy_20261203/`. Survey drawings were only read.
+
+### Cancellable reads (`dxf_read.py`)
+
+A cancel used to wait for a whole `ezdxf.readfile` call. ezdxf reads in two stages of about equal length: reading the text into tags, then building entities. `dxf_read.readfile` and `recover_readfile` read the same document, but check the cancel before every 1 MiB of the file and after every 2,000 entities built. They also report progress at most every 5 s. About 3 % slower (Contour.dxf: 4.62 s against 4.47 s). A cancel is marked (`dxf_read.is_cancel`), so callers re-raise it instead of trying ezdxf's recovery read. Wired into:
+
+* the engine's single pass (`source.Drawing.read`, also its 1 MiB hash loop and recovery fallback);
+* the batched tiles (`large.extract_tiles`, plus a check every 200 entities while a tile is disposed and a progress line every 15 s);
+* the legacy converter (`cad_to_gis._load_dxf_document`, used for scanning and export);
+* plan detection, legend learning, the grouped export and the app's plan analysis.
+
+`tests/test_cancellable_reads.py` (9 tests) covers these cases:
+
+* a cancel requested the moment a read starts stops the engine pre-flight (single and batched) and the converter before ezdxf finishes the read;
+* a cancel starts no recovery read;
+* the reader reads what ezdxf reads;
+* it stops in either stage;
+* ezdxf's own reader is unaffected;
+* a damaged file still goes to recovery.
+
+The four caller tests failed before the wiring.
+
+Delay between the cancel request and the stop. Before = the rest of the `ezdxf.readfile` call (median of 3 reads); after = measured (`medium_read_cancel.py`):
+
+| Drawing | Read | Cancel at 25 % / 50 % / 75 % — before | after |
+|---|---|---|---|
+| Contour.dxf, 26.8 MB | 5.07 s | 3.80 / 2.53 / 1.27 s | 0.142 / 0.027 / 0.013 s |
+| Ram Karan fadak_cleaned.dxf, 16.7 MB | 3.11 s | 2.33 / 1.55 / 0.78 s | 0.063 / 0.053 / 0.015 s |
+| mitra mine.dxf, 11.0 MB | 1.72 s | 1.29 / 0.86 / 0.43 s | 0.067 / 0.002 / 0.030 s |
+
+The 1.75 GB drawing, batched pre-flight with defaults, run alone. "Before" is the code at `646b5e3` in a temporary worktree. "Noticed" is the first cancel check after the request. "Ended" is when the pre-flight returned, including closing the plate store and removing `batch_work`:
+
+| Cancel at | Stage | Before: noticed / ended | After: noticed / ended |
+|---|---|---|---|
+| 95 s | batch 1 pass A, reading its 117 MB batch file | +14.3 s / 111.3 s | **+0.04 s** / 96.8 s |
+| 300 s | batch 1 checks, reading 16 MB tiles (about 6 s each) | — / 302.4 s (this time the request landed near a tile boundary; the earlier baseline stopped at 308 s) | **+0.10 s** / 301.8 s (1.7 s of it clean-up after the cancel was noticed) |
+
+Every run ended with status `cancelled`, `batch_work` removed and the source unchanged. At 95 s the notice and end times come from separate runs with the same settings (`notice_*.log`, `before_/after_cancel_at_*.log`); at 300 s both new-code figures come from one run. About 1.7–2 s of every end time is clean-up, which a cancel cannot shorten.
+
+### Accuracy against independent references (`reference_accuracy.py`, `cli.py accuracy …`)
+
+It reads a **delivered** export: an engine job's `output` folder (`traceability.csv`, KMZs, `run_manifest.json`) or a legacy KML/KMZ. It never reads or changes the drawing, and never makes up a reference.
+
+* **Classification.** `class-sample` draws a blind sample, stratified by the tool's category and in random order. The labels CSV shows the drawing, plate, handle, entity type and layer, never the tool's category or confidence. The tool's answers stay in a private manifest. `class-score` then reports:
+  * accuracy weighted back to the export, with a conservative 95 % interval;
+  * per-category precision (Wilson 95 % interval) and estimated recall;
+  * abstentions, a confusion table and accuracy by the tool's own confidence.
+
+  Unsigned rows are not scored and `UNSURE` is never truth. Changed identity columns are refused. `--predictions` re-scores a later output of the same drawing (same input SHA-256) on the same labels.
+* **Coordinates.** `coord-template` writes an empty checkpoint CSV with instructions. `coord-score` finds each checkpoint by its source handle (never the nearest feature), as a point, a given vertex, or a nearest vertex that is refused when ambiguous. It reports:
+  * per-point east, north and horizontal error;
+  * RMSE, bias, median and maximum for all points, away from controls and at controls;
+  * the NSSDA 95 % figure from 20 points.
+
+  A checkpoint within 5 cm of a coordinate printed on the drawing is listed as not independent and left out of every statistic. A tolerance applies only with a named approver.
+* `tests/test_reference_accuracy.py`: synthetic exports and references, every expected figure worked out by hand.
+
+**Run on what exists: nothing could be measured.**
+
+* No signed classification labels exist: the 30-object legacy Mitra sample (`full_validation_20261203/legacy/reference_sample.labels.csv`) is still blank. Blind engine samples are now ready to label in `inspection/reference_accuracy_20261203/`: Mitra 274 objects, `updated.dxf` 277, BHAREWA 305 (150 requested; at least 3 for each of the 67–70 categories). Each has a labels CSV and instructions for the reviewer, and a private manifest. Scored now, each reports `awaiting_independent_reference_labels`. **Superseded** (see the next section): these samples also hold objects the export left out; do not label them.
+* No independent coordinate checkpoints exist. The engine's control fit and leave-one-out checks use the coordinates printed on the drawing (Mitra: RMS 0.083 m, worst check point 0.185 m). They show the drawing agrees with itself, not that it is right on the ground. `coord-score` on the three exports reports `no_independent_checkpoints`; it found the printed coordinates (Mitra 9, updated 4, BHAREWA 21; BHAREWA's 1.75 GB export read in 12 s). Guard check: Mitra's nine printed values, given as if they were checkpoints, were all refused as not independent. Their distances to the delivered lease vertices (0.031–0.154 m) equal the QA report's control residuals (0.031–0.153 m), so the reader finds the right vertices.
+* `Desktop/17-11/FINAL KMZ/*.kmz` are **not** an independent reference. Their descriptions are an earlier version of this engine's ("Resolved by cascade step", "Legend match confidence", source handles). Their SURFACE PLAN lease is POLYLINE handle 711DD, plate 3, 4.0020 ha: the lease of `updated.dxf` in the current export. They can show a regression against an earlier output, not accuracy.
+
+Needed to measure accuracy:
+
+1. a qualified reviewer fills and signs a blind labels CSV from the source drawing and its legend, without the KMZ;
+2. field-surveyed checkpoints (DGPS / RTK / total station) at identifiable drawing objects, preferably away from the lease pillars, with method and verifier. Coordinates copied from the drawing, the KMZ, imagery or a lease deed that prints the same values do not count;
+3. a tolerance approved by the reviewer, if a pass/fail statement is wanted.
+
+Full suite with these changes (run alone): **440 passed, 2 skipped** (the same two: ML242 drawing and golden corpus) in 571 s (`inspection/reference_accuracy_20261203/full_suite.log`). Still open: geographic and classification accuracy (unmeasured until the references above exist), QP review.
+
+## Update — review of the cancellable reads and reference accuracy (3 December 2026)
+
+An independent review of branch tip `32ed4ff` (`inspection/reference_accuracy_20261203/INDEPENDENT_REVIEW.md`) found five measurement faults (A1–A5) and asked for the cancellation claims to be scoped. Each fix has its own commit on the same branch, with tests that fail on the commit before it: `a36da5b` (A1), `19c6174` (A2), `72c9716` (A3), `3e9862f` (A4), `40306dd` (A5) and `f2a517f` (reads). Not merged or pushed. Evidence: `inspection/reference_accuracy_fixes_20261203/`. The reviewer's probe script was rerun before and after the fixes (`before_fixes_probes.log`, `after_fixes_probes.log`).
+
+| Finding | Before (review probe) | After |
+|---|---|---|
+| A1: the classification frame included rows the export left out | Mitra frame 4,789 rows, 1,283 of them SHEET | frame = objects found in the delivered KMZs (Mitra 3,474); left-out objects are a separate population (`--population not-exported`) |
+| A2: weighted precision with an unweighted interval | 99.0 % with interval 1.6–37.7 % | interval for the stratified design, withheld (with the reason) when one sample stands for many objects; 400-trial coverage test |
+| A3: repeated observations counted as independent checkpoints | 20 rows of one point: `measured_on_20_independent_points`, NSSDA 2.448 m | `measured_on_1_independent_sites`, NSSDA not computed; all 20 rows kept with their site |
+| A4: non-finite coordinates accepted | easting `nan`: scored, RMSE NaN, non-standard JSON | row refused ("not finite"), `no_independent_checkpoints`; reports are standard JSON |
+| A5: partial labels reported as whole-export accuracy | 90 of 100 labelled: 100 % | "not measured"; bounds 90–100 %, and 100 % on answered objects, marked as conditional |
+
+* **A1.** A row counts as delivered only if its handle is in a delivered placemark. A pillar letter counts as delivered if its pillar placemark exists. The partition is in the sample manifest. Left out on purpose: Mitra 1,314 rows (SHEET 1,283, EXCLUDED 28, OUTSIDE 3); `updated.dxf` 1,742 of 4,085 (SHEET 1,704, NO_EXTENT 19, EXCLUDED 11, OUTSIDE 8); BHAREWA 40,141 of 53,319 (OUTSIDE 31,026, SHEET 9,090, EXCLUDED 15, NO_EXTENT 10). The superseded samples held 46 of 274, 72 of 277 and 119 of 305 objects that were never delivered. **Engine finding, not changed here:** Mitra's traceability records the pillar letter "X" (TEXT 108FE, plate "PROPOSED FIFTH YEAR WORKING PLAN & SECTION") as carried by a pillar placemark, but that plate's pillar placemarks are A–I. The row is reported as `recorded_exported_not_found` and left out of the sample. (Fixed afterwards: see "Pillar letters recorded as carried" below.)
+* **A2.** Per-category precision and recall, accuracy by confidence, precision among assigned objects and abstention use a linearised (Taylor) stratified variance with finite-population correction, then a Wilson interval at the effective sample size.
+* **A3.** Observations of the same delivered vertex (under one handle or several), or surveyed within 0.5 m of each other, are one site. A site counts once in every statistic, with the mean of its errors. The NSSDA minimum (20) and the tolerance count sites.
+* **A4.** Rejected: eastings and northings that are not finite numbers, latitudes and longitudes that are not finite or out of range, and a negative or non-finite `precision_m`. A tolerance must be positive and finite. An output geometry with a non-finite coordinate is refused whole for its handle, so that no vertex is renumbered. A report with a non-finite value is refused before any file is written.
+* **A5.** Accuracy for the whole export is given only when every sampled object of every category has a signed, decided label. UNSURE, blank and unsigned rows are listed and counted per category. An object the tool left UNRESOLVED is never right, whatever its label. A sample must now take at least one object of every category.
+* **Reads.** Not a time limit. One entity is always built whole, so a very large one delays the next check. A cancel during ezdxf's final set-up (about 8 % of a read) is raised when the set-up ends. The delays measured above hold for those drawings only. The per-entity hook needs ezdxf's loader internals. It is installed only if they match (`dxf_read.ENTITY_CHECKS`, true for the pinned 1.4 series); otherwise a warning is given and only the chunk checks remain. New tests cover a cancel during the final set-up, a 50,000-vertex polyline built whole before the cancel is noticed, and a read held and cancelled in one thread while reads in another thread run unchanged. `ibm_engine/LARGE_FILES.md` says the same.
+* Tests at `32ed4ff` and now: `test_reference_accuracy.py` 14 → 30, `test_cancellable_reads.py` 9 → 13.
+
+New blind samples, delivered objects only, same settings (150 requested, at least 3 per category, seed 17), in `inspection/reference_accuracy_fixes_20261203/samples_v2/`:
+
+| Drawing | Delivered objects | Categories | Sample |
+|---|---|---|---|
+| mitra mine.dxf | 3,474 | 67 | 263 |
+| updated.dxf | 2,343 | 66 | 250 |
+| BHAREWA, BIHARAKALA, TIKARKALA FINAL.dxf | 13,178 | 63 | 279 |
+
+Give the reviewer `*_exported_labels_v2.labels.csv` and `.INSTRUCTIONS.txt` and keep the `.json` private. Scored now, each reports `awaiting_independent_reference_labels` with no accuracy figure. The original samples stay in `inspection/reference_accuracy_20261203/` as historical, marked superseded.
+
+**Still unmeasured.** No signed reference labels and no field checkpoints exist, so the export's classification and geographic accuracy remain unmeasured. Blank or insufficient references give no whole-export figure (tests: unlabelled sample, partial labels, UNSURE rows, no independent checkpoints, repeated sites).
+
+Full suite at `f2a517f` (run alone): **460 passed, 2 skipped** in 603 s (`inspection/reference_accuracy_fixes_20261203/full_suite_after_fixes.log`; 440 at `32ed4ff`, plus the 20 new tests). Still open: geographic and classification accuracy (unmeasured until the references exist), the engine's pillar "X" traceability record (A1 above; fixed in the next update), QP review.
+
+## Update — pillar letters recorded as carried by a pillar placemark (3 December 2026)
+
+The follow-up review (`inspection/reference_accuracy_followup_review_20261203/REVIEW_RESULT.md`) confirmed the A1 finding. Mitra's text "X" (`108FE`, plate 5E) was recorded as "pillar letter — carried by the pillar placemark", but that plate's pillar placemarks are A–I. Before, every single letter within 15 m of a lease corner was recorded that way. Fixed in `549baa8` (letters) and `352388d` (points on lease corners). Evidence: `inspection/pillar_letter_fix_20261203/` (README, source-context script and renderings, reruns, before/after comparison). Not merged or pushed.
+
+**What "X" is.** It is not a pillar letter. It stands beside lease corner 8, which is lettered H, and it differs from the pillar letters A–I: layer 0 in ACI 7 at height 3 and z 0, in the plain Standard font, where they are ACI 1 at height 5 and z 566.1, in Times New Roman. It lies 0.23 m from a vertex of the proposed fencing (`1413E`). No other "X" or "X'" is in the drawing, and no section line ends there. Its meaning cannot be read from the drawing, so it is kept for review: `UNRESOLVED (label)`, LOW, delivered in the UNRESOLVED-PRESERVED folder under layer "0", with decision case 12. No pillar was invented, and the single-letter section-end pattern was not applied without a partner.
+
+**Rampal**, the second real drawing, had the same fault:
+
+* Corner letters E and F (20 texts) were recorded as carried. No pillar placemark is named E or F there: the pillars are named after their printed coordinates, and letters and coordinates do not pair up (the existing 🔴). They are now `— (no pillar placemark)`. The reason names the placemark at that corner ("L" at F), and each has decision case 3.
+* "E" (`1A6919`, plate 4) beside corner A is the end of section E–E′. It is drawn in the style of that plate's section labels, and its partner "E′" (`1A6920`) is on the same plate. It is now a SECTION LINE label, as its partner is.
+
+The rule, in `classify_labels`, for a single letter within 15 m of a lease corner:
+
+| The letter is | Recorded as |
+|---|---|
+| that corner's letter, and a pillar placemark of that name is written | carried (`carried_by`) |
+| that corner's letter, but no placemark of that name is written | `PILLARTXT`, folder `— (no pillar placemark)` |
+| not that corner's letter, with its primed partner (same layer and height) on the plate | read by the ordinary label rules, with the reason |
+| not that corner's letter, with no partner | `UNRESOLVED (label)`, LOW, kept for review |
+
+**Count reconciliation.** Each plate's KMZ record now lists the pillar placemarks written in it, and the batched summary keeps the list. The completeness check (`checks.conservation`) compares the two. A letter recorded as carried by a pillar that the plate does not write is a lost text, and the plate fails. Each plate reports `pillar_letters` (carried, no placemark, claimed but not written).
+
+Real reruns compared with the engine at `42c6baa`, same source bytes:
+
+| | Mitra | Rampal |
+|---|---|---|
+| Rows that change | 1 of 4,789 | 21 of 4,737 |
+| Placemarks | +1 (X delivered for review) | +1 (E as a section label) |
+| `recorded_exported_not_found` | 1 → 0 | 21 → 0 |
+| Completeness check | passed on every plate; 0 claimed but not written | passed on every plate; 0 claimed but not written, 20 with no placemark |
+
+Every other row is unchanged. Compared with the 3 December export itself, Mitra also differs on ENVIROMENT PLAN (246 more objects converted), which comes from the misspelt-title fix `f95ffef`, not from this one. The blind samples in `samples_v2` were drawn from the 3 December exports, so a new export needs its own sample.
+
+**Points on lease corners** (`PILLARPT`, not drawn) made the same claim: every POINT within 0.5 m of a corner was "carried by the pillar placemark". It is now carried only when a written pillar placemark stands at that corner. Placemarks are written at the printed coordinates, and each belongs to its nearest corner on the plate, within the pillar-letter distance. The reason names that placemark. Without one, the point gets folder `— (no pillar placemark)` and decision case 3. The completeness check counts a point carried by an unwritten pillar as lost and reports `pillar_points` per plate. No real export has such points (Mitra and Rampal reruns unchanged: 0 rows differ).
+
+Tests: `tests/test_ibm_pillar_letters.py`, 6 new tests. Each fails on the code before its fix and passes now:
+
+* a stray letter;
+* a letter with its primed partner, and the same letter without one;
+* a corner whose pillar placemark is absent, with its count reconciliation;
+* the completeness check refusing a letter whose pillar is not written;
+* a point on a corner with and without a placemark there;
+* the completeness check refusing such a point.
+
+Engine and accuracy suites after the letter fix: 166 passed, 2 skipped. Full suite with both fixes (run alone): **466 passed, 2 skipped** in 599 s (`inspection/pillar_letter_fix_20261203/full_suite.log`; 460 before, plus the 6 new tests).
+
+Classification and geographic accuracy remain unmeasured.
+
+## Independent Windows review — 7 December 2026
+
+Candidate: `integration/holes-labels-20261207` in `work/mineplan-earth-holes-labels`.
+The incoming hole/label fixes were applied on top of our vertex-budget and initial-fit
+fixes. Additional corrections address valid one-to-one geometry matching, old cached
+evidence and explicit Tk image ownership. Production application code `f33004e`
+passed **578 tests, 2 skipped** on Windows with Tk unraisable warnings treated as errors.
+Four real drawings retain all 83 export packages and four traceability files unchanged.
+The 1.75 GB default export completed all 11 plates in 39m45s at 2.29 GiB peak
+resident memory; the fresh preflight's 244 rendered labels match its metadata, and
+cancellation returned after cleanup in 3.37s while preserving completed results.
+
+**Release hold:** a later independent negative probe still falsely passes when a
+whole source polygon component, including its hole, is missing from the KMZ. The
+intact control passes too. The source bundle includes
+`tools/probe_roundtrip_components.py` (currently exits 1); this is separate from
+the passing suite. This is a validator gap, not observed component loss in the real
+exports. Mitra also has two newly exposed hatch-topology findings requiring investigation.
+
+Read [the complete Windows report](HOLES_LABELS_WINDOWS_VALIDATION_20261207.md)
+for evidence, timings, scope limits and next work. Main remains `646b5e3` and nothing
+was merged or pushed. Classification/geographic accuracy, real DWG conversion,
+native 125%/150% scaling and Qualified Person acceptance remain unverified.

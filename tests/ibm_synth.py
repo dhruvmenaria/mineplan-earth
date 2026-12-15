@@ -246,3 +246,18 @@ def make_large_plan(path, contours_per_plate=1000, vertices=20, plates=LARGE_PLA
         out.write(text[i_end + 1:])
     os.remove(base)
     return path
+
+
+def add_unknown_signatures(path, plates=3):
+    """Add objects no index or rule explains to each plate's map (two open polylines on layer MYSTERY, colour 33, and a
+    circle on layer ODDITY, colour 150), so a conversion lists them in new_signatures.json for review. Returns path."""
+    doc = ezdxf.readfile(path)
+    msp = doc.modelspace()
+    for i in range(plates):
+        ox = i * 900.0
+        for j in range(2):
+            msp.add_lwpolyline([(ox + 140 + j * 8, 30), (ox + 150 + j * 8, 32), (ox + 152 + j * 8, 50)],
+                               dxfattribs={"layer": "MYSTERY", "color": 33})
+        msp.add_circle((ox + 60, 120), 3, dxfattribs={"layer": "ODDITY", "color": 150})
+    doc.saveas(path)
+    return path

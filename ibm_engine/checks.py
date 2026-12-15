@@ -29,13 +29,15 @@ from .util import BoundedCache, entity_geoms, hatch_polygon, polygons_of, ring_a
 
 
 # ------------------------------------------------------------------ conservation
-NOT_DRAWN = {"PILLARPT": "carried by the pillar placemark", "EXCLUDED": "excluded with a written reason",
+NOT_DRAWN = {"PILLARPT": "carried by the pillar placemark at its corner, or recorded as having none", "EXCLUDED": "excluded with a written reason",
              "UNSUPPORTED": "listed as unsupported (tool limitation)", "EXTRACTION_ERROR": "listed as a read error (tool problem)"}
 
 
-def conservation(D, C, index, failed=frozenset()):
+def conservation(D, C, index, failed=frozenset(), pillars=None):
     """Guide 8.3: entities read = map (resolved / excluded / unsupported / unresolved) + sheet + excluded + outside,
-    every handle exactly once; every map entity reaches its plate KMZ or is listed with a reason."""
+    every handle exactly once; every map entity reaches its plate KMZ or is listed with a reason.
+    pillars: plate -> names of the pillar placemarks written in its KMZ. A pillar letter recorded as carried by a
+    pillar placemark that is not written there counts as a lost text, and a point on a lease corner as a lost entity."""
     model = [e.dxf.handle for e in D.entities]
     ledger_ok = len(model) == len(set(model)) == len(D.ledger) and set(model) == set(D.ledger)
     out = {"_ledger": {"entities": len(model), "ledger": len(D.ledger), "ok": ledger_ok,
@@ -53,11 +55,22 @@ def conservation(D, C, index, failed=frozenset()):
         extra = [h for h in list(items) + list(labs) if D.ledger.get(h, {}).get("disposition") != "map"]
         dup = [h for h, n in collections.Counter([it["h"] for it in C.items[pk]] + [l["h"] for l in C.labels[pk]]).items() if n > 1]
         unclassified = [h for h, it in items.items() if not it["feat"]]
-        lost = [h for h, it in items.items() if it["feat"] not in NOT_DRAWN and h not in in_kmz]
-        lost_txt = [h for h, l in labs.items() if l["feat"] not in ("PILLARTXT", "EXCLUDED") and h not in in_kmz]
+        written = None if pillars is None or pk not in pillars else set(pillars[pk])
+        pts = [h for h, it in items.items() if it["feat"] == "PILLARPT" and it.get("carried_by")]
+        pts_not_written = [h for h in pts if written is not None and items[h]["carried_by"] not in written]
+        lost = [h for h, it in items.items() if it["feat"] not in NOT_DRAWN and h not in in_kmz] + pts_not_written
+        carried = [h for h, l in labs.items() if l["feat"] == "PILLARTXT" and l.get("carried_by")]
+        not_written = [h for h in carried if written is not None and labs[h]["carried_by"] not in written]
+        lost_txt = [h for h, l in labs.items() if l["feat"] not in ("PILLARTXT", "EXCLUDED") and h not in in_kmz] + not_written
         multi = {h: sorted(v) for h, v in in_kmz.items() if len(v) > 1 and h in items}
         out[pk] = {"entities": len(items), "items": len(items), "texts": len(labs), "missing": missing + extra, "duplicated": dup,
                    "unclassified": unclassified, "lost": lost, "lost_text": lost_txt, "multi_folder": multi,
+                   "pillar_letters": {"carried": len(carried) - len(not_written),
+                                      "no_placemark": [h for h, l in labs.items() if l["feat"] == "PILLARTXT" and l.get("no_placemark")],
+                                      "claimed_not_written": not_written},
+                   "pillar_points": {"carried": len(pts) - len(pts_not_written),
+                                     "no_placemark": [h for h, it in items.items() if it["feat"] == "PILLARPT" and it.get("no_placemark")],
+                                     "claimed_not_written": pts_not_written},
                    "not_drawn": dict(collections.Counter(it["feat"] for it in items.values() if it["feat"] in NOT_DRAWN)),
                    "ok": ledger_ok and not (missing or extra or dup or unclassified or lost or lost_txt)}
     return out
@@ -87,6 +100,26 @@ def hausdorff(a, b):
     return max(_directed(a, b), _directed(b, a))
 
 
+def hole_differences(written, source, tol):
+    """The holes of a written polygon against the holes of its source polygon, paired one for one.
+
+    The outer-ring Hausdorff distance alone cannot see a hole that is missing, added or moved, and the area check
+    sees a missing or added hole only when it is large against the polygon (validation of 4-7 December 2026). Each
+    hole is paired one for one within the tolerance when such a pairing exists. Nearest-centroid pairing is used
+    only to describe the unmatched differences, never to decide whether valid geometry passes.
+    -> (missing, added, moved, worst): source holes without a written partner, written holes without a source
+    partner, pairs farther apart than tol, and the largest distance of a pair (0.0 when there are none)."""
+    a = [LineString(r.coords) for r in written.interiors]
+    b = [LineString(r.coords) for r in source.interiors]
+    if not a and not b:
+        return 0, 0, 0, 0.0
+    if not a or not b:
+        return len(b), len(a), 0, 0.0
+    from .matching import pair_shapes
+    pairs, added, missing = pair_shapes(a, b, tol, hausdorff)
+    return missing, added, sum(d > tol for _, _, d in pairs), max((d for _, _, d in pairs), default=0.0)
+
+
 def _fine_extractor(D, params):
     """A second, independent read of the true geometry: curves to 2 mm (and finer for small curved rings),
     no densifying; blocks/faces through the app's DXFExtractor with the same fine tolerance."""
@@ -102,13 +135,37 @@ def parts_envelope(parts):
     return shapely.envelope(shapely.GeometryCollection(list(parts)))
 
 
+# Features the plate tree does not draw (features.SKIP_FOLDER without LEASE and UNRESOLVED, which are written in
+# their own folders) and those conservation lists as not drawn: a source part of these is not expected in the KMZ.
+NOT_WRITTEN = frozenset(NOT_DRAWN) | {"PILLARTXT", "GRID", "GEOCOORD", None}
+# classify: a hatch boundary piece enclosing less than this is not written as a polygon, and the item records how many
+# (it["degenerate_parts"], decision 26). Only such a disclosed piece may be absent from the KMZ.
+MINOR_PART_M2 = 0.01
+CANCEL_EVERY = 256
+
+
+def point_represented(it):
+    """An INSERT written as one point (a recognised symbol, or a block without converted parts): features.item_pms.
+    Its parts are not expected as polygons."""
+    return it.get("t") == "INSERT" and bool(it.get("symbol") or not it.get("children"))
+
+
 def roundtrip(D, C, kmz_path, pk, params):
-    """KMZ -> lon/lat -> UTM -> drawing coordinates, compared with the true DXF geometry."""
+    """KMZ -> lon/lat -> UTM -> drawing coordinates, compared with the true DXF geometry.
+
+    Each written placemark is compared with its source entity (Hausdorff, area, holes). Every polygon part of a source
+    entity is also accounted for: the written polygons of a handle are paired one for one with the entity's source
+    parts within the tolerance, wherever they sit in the KMZ, so a part that is missing, or a written polygon that
+    repeats a part already written, fails the check (validation of 7 December 2026: a two-part hatch written with one
+    part passed). A source entity with polygon parts but no polygon placemark at all fails as well. Parts not expected
+    in the KMZ are named, not guessed: point representations of blocks, features the plate does not draw, and hatch
+    pieces under 0.01 m² that the item discloses as not written."""
     u = D.unit_to_m_inv
     tol = params.roundtrip_hausdorff_m * u
     geoms = KmzGeoms(kmz_path)              # the saved KMZ, streamed (never the whole text or tree)
     items = {it["h"]: it for it in C.items[pk]}
     fine = _fine_extractor(D, params)
+    check = getattr(D, "check_cancel", None) or (lambda: None)
     # reference geometry per source entity, rebuilt on a miss (deterministic): bounded instead of the whole plate
     cache = BoundedCache(512)
     keys = BoundedCache(1024)
@@ -119,17 +176,58 @@ def roundtrip(D, C, kmz_path, pk, params):
         g = gi["geoms"]
         lines = [LineString(x) for k, x in g if k in ("line", "ring") and len(x) >= 2]
         polys = [Polygon(x) for k, x in g if k == "ring" and len(x) >= 4]
+        hatch = []
         for k, x in g:
             if k == "hatch":
                 hp = hatch_polygon(x["rings"])
                 if hp is not None:
-                    polys += polygons_of(hp)
+                    hatch += polygons_of(hp)
+        polys += hatch
         polys += [Polygon(c["pts"], c.get("holes") or []) for c in gi["children"] if c["kind"] == "poly" and len(c["pts"]) >= 4]
         pts = [Point(x[0]) for k, x in g if k == "point"]
-        return lines, polys, pts
+        # the entity's polygon parts, each once, as features.item_pms writes them: a block's ring and polygon parts
+        # (its "ring" geoms repeat those parts without holes), otherwise the closed rings and the hatch regions
+        if gi["children"]:
+            parts = [Polygon(c["pts"], c.get("holes") or []) for c in gi["children"]
+                     if c["kind"] in ("poly", "ring") and len(c["pts"]) >= 4]
+        else:
+            parts = [Polygon(x) for k, x in g if k == "ring" and len(x) >= 4] + hatch
+        return lines, polys, pts, parts
     worst, n, fails = 0.0, 0, []
+    hole_worst, holes_checked = 0.0, 0
     area_worst = 0.0
     bounded = 0.0          # worst relative area change that is within the perimeter × displacement bound
+    # component accounting: handle -> [number of source parts, parts are real polygons (not lines taken as rings),
+    # candidate lists of the written polygons]. Small integers only, never geometry.
+    accounted = {}
+    visited = set()
+    area_e = (params.curve_sagitta_m + 2 * 111320.0 * 10 ** -params.output_decimals) * u
+
+    def part_bounds(h, pool):
+        return keys.get(("b", h), lambda: shapely.bounds(np.array(pool, dtype=object)).reshape(-1, 4))
+
+    def candidates(h, kp, pool):
+        """Indices of compatible source parts, including their holes and area. A Hausdorff
+        distance within tol implies every bounding-box side within tol, so the boxes select the parts to measure."""
+        b = part_bounds(h, pool)
+        k = np.asarray(kp.bounds)
+        near = np.nonzero(np.all(np.abs(b - k) <= tol, axis=1))[0]
+        result = []
+        for i, j in enumerate(near):
+            if i % CANCEL_EVERY == 0:
+                check()
+            q = pool[j]
+            if hausdorff(kp, q) > tol:
+                continue
+            if kp.interiors or q.interiors:
+                missing, added, moved, _ = hole_differences(kp, q, tol)
+                if missing or added or moved:
+                    continue
+            if (q.area > 0 and abs(kp.area - q.area) / q.area * 100 > params.roundtrip_area_pct
+                    and abs(kp.area - q.area) > q.length * area_e):
+                continue
+            result.append(int(j))
+        return tuple(result)
     for name, tag, rings, _, desc, st in geoms:
         if st.startswith(("#label", "#tree", "#pillar", "#dpoly", "#hline")):
             continue
@@ -137,9 +235,15 @@ def roundtrip(D, C, kmz_path, pk, params):
         if not m or m.group(1) not in items:
             continue
         it = items[m.group(1)]
-        ref_lines, ref_polys, ref_pts = cache.get(it["h"], lambda: reference(it))
+        ref_lines, ref_polys, ref_pts, ref_parts = cache.get(it["h"], lambda: reference(it))
         back = [[D.from_utm(pk, D.to_utm.transform(lon, lat)) for lon, lat in parse_coords(r)] for r in rings]
         n += 1
+        if n % CANCEL_EVERY == 0:
+            check()
+        if it["h"] not in visited:
+            visited.add(it["h"])
+            if ref_parts and not point_represented(it):
+                accounted[it["h"]] = [len(ref_parts), True, []]
         if tag == "Point" and it["t"] == "INSERT" and it.get("symbol"):
             # a recognised symbol is one point: it must sit inside the block's true extent
             parts = ref_lines + ref_polys + ref_pts
@@ -176,6 +280,13 @@ def roundtrip(D, C, kmz_path, pk, params):
                 return cand0, np.array([q.centroid for q in cand0], dtype=object), [q.area for q in cand0]
             ck = keys.get(("p", it["h"]), poly_keys)
             cand = ck[0]
+            compatible = ()
+            pool = ref_parts or cand
+            if cand and not point_represented(it):
+                # a polygon written from lines (an open lease ring closed within its gap) still pairs one for one
+                acc = accounted.setdefault(it["h"], [len(pool), bool(ref_parts), []])
+                compatible = candidates(it["h"], kp, pool)
+                acc[2].append(compatible)
             if not cand:
                 d = 1e12
             else:
@@ -184,14 +295,26 @@ def roundtrip(D, C, kmz_path, pk, params):
                 ka = kp.area
                 kv = [dc[i] + abs(ck[2][i] - ka) ** 0.5 for i in range(len(cand))]
                 ranked = [cand[i] for i in sorted(range(len(cand)), key=kv.__getitem__)]
-                best = min(ranked[:2], key=lambda q: hausdorff(kp, q))
+                # An outer-ring tie must not select the wrong holes. Complete
+                # compatible candidates are also the edges used by part accounting.
+                best = pool[compatible[0]] if compatible else min(ranked[:2], key=lambda q: hausdorff(kp, q))
                 d = hausdorff(kp, best)
+                if kp.interiors or best.interiors:         # holes: one for one, missing / added / moved
+                    missing, added, moved, hw = hole_differences(kp, best, tol)
+                    hole_worst = max(hole_worst, hw * D.unit_to_m)
+                    holes_checked += 1
+                    if missing:
+                        fails.append((it["h"], name, f"{missing} hole(s) of the source not written"))
+                    if added:
+                        fails.append((it["h"], name, f"{added} hole(s) written that the source does not have"))
+                    if moved:
+                        fails.append((it["h"], name, f"{moved} hole(s) moved or changed (up to {hw * D.unit_to_m:.3f} m)"))
                 if best.area > 0:
                     ad = abs(kp.area - best.area) / best.area * 100
                     # documented bound: a boundary displaced by at most e (curve flattening sagitta + two output
                     # coordinate steps) changes the area by at most perimeter × e — the relative limit alone would
                     # fail every small curved symbol or millimetre-sized ring on coordinate rounding.
-                    e = (params.curve_sagitta_m + 2 * 111320.0 * 10 ** -params.output_decimals) * u
+                    e = area_e
                     ok_abs = abs(kp.area - best.area) <= best.length * e
                     if ad > params.roundtrip_area_pct and not ok_abs:
                         area_worst = max(area_worst, ad)
@@ -204,7 +327,74 @@ def roundtrip(D, C, kmz_path, pk, params):
         worst = max(worst, dm if dm < 1e9 else 0)
         if d > tol:
             fails.append((it["h"], name, f"Hausdorff {dm:.3f} m" if dm < 1e9 else "no source geometry to compare"))
-    return {"placemarks": n, "worst_m": worst, "worst_area_pct": area_worst, "bounded_area_pct": bounded, "fails": fails, "ok": not fails}
+    parts = component_accounting(D, items, accounted, visited, lambda it: cache.get(it["h"], lambda: reference(it))[3], check)
+    fails += parts.pop("fails")
+    return {"placemarks": n, "worst_m": worst, "worst_area_pct": area_worst, "bounded_area_pct": bounded, "fails": fails, "ok": not fails,
+            "polygons_with_holes": holes_checked, "worst_hole_m": hole_worst, **parts}
+
+
+def _m2(a):
+    """An area for a message: three decimals, or three significant figures for pieces under 1 cm²."""
+    return f"{a:.3f} m²" if a >= 0.0001 else f"{a:.3g} m²"
+
+
+def _disclosed_minor(it, area_m2):
+    return area_m2 < MINOR_PART_M2 and bool(it.get("degenerate_parts"))
+
+
+def component_accounting(D, items, accounted, visited, parts_of, check):
+    """Every source polygon part of a plate's entities against the written polygons, one for one (see roundtrip).
+
+    accounted: handle -> [source parts, real polygon parts, candidate index lists of the written polygons].
+    A written polygon without any candidate already fails on its Hausdorff distance; it is taken to stand for one of
+    the unpaired source parts, so a moved part is reported once. -> {fails, components_*}"""
+    from .matching import max_pairing
+    a2 = D.unit_to_m ** 2
+    fails = []
+    checked = missing_total = repeated_total = excluded_total = 0
+    for h, (n_src, real, written) in accounted.items():
+        checked += 1
+        pairs = max_pairing(written, check=check)
+        used = set(pairs.values())
+        unpaired = [j for j in range(n_src) if j not in used]
+        stray = sum(1 for i, c in enumerate(written) if not c)                 # reported by their Hausdorff distance
+        repeated = sum(1 for i, c in enumerate(written) if c and i not in pairs)
+        if repeated:
+            repeated_total += repeated
+            fails.append((h, "", f"{repeated} written polygon(s) repeat a source part already written once"))
+        if not real or not unpaired:
+            continue
+        it = items[h]
+        pool = parts_of(it)
+        areas = [pool[j].area * a2 for j in unpaired]
+        excused = [a for a in areas if _disclosed_minor(it, a)]
+        excluded_total += len(excused)
+        left = sorted((a for a in areas if not _disclosed_minor(it, a)), reverse=True)
+        lost = len(left) - stray
+        if lost > 0:
+            missing_total += lost
+            fails.append((h, "", f"{lost} of {n_src} source polygon part(s) not written (largest {_m2(left[0])})"))
+    unchecked = 0
+    for i, (h, it) in enumerate(items.items()):
+        if i % CANCEL_EVERY == 0:
+            check()
+        if h in visited or it.get("feat") in NOT_WRITTEN or point_represented(it) or (it.get("sub") and it["sub"][0] == "tree"):
+            continue
+        if it.get("e") is None and "fine" not in it:          # no independent reading of this entity to compare with
+            unchecked += 1
+            continue
+        pool = parts_of(it)
+        if not pool:
+            continue
+        areas = sorted((q.area * a2 for q in pool), reverse=True)
+        left = [a for a in areas if not _disclosed_minor(it, a)]
+        excluded_total += len(areas) - len(left)
+        checked += 1
+        if left:
+            missing_total += len(left)
+            fails.append((h, "", f"{len(left)} source polygon part(s), none written as a polygon (largest {_m2(left[0])})"))
+    return {"fails": fails, "components_checked": checked, "components_missing": missing_total,
+            "components_repeated": repeated_total, "components_excluded": excluded_total, "components_unchecked": unchecked}
 
 
 # ------------------------------------------------------------------ projection (independent Krüger series)
