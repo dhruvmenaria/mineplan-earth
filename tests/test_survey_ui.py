@@ -443,6 +443,8 @@ def test_include_and_exclude_clicks_refine_the_pending_proposal(shell, tmp_path)
     page = shell.pages["survey_map"]
     page.tool.set("assist")
     page._tool()
+    page.tolerance.set("22")                                          # not whatever an earlier test left
+    page.click_mode.set("new")
     page.assist((250, 150, 650, 450), [(320, 220)])
     _pump(app)
     first = page.proposal
