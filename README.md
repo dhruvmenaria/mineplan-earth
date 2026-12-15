@@ -2,6 +2,8 @@
 
 **Dhruv Menaria**
 
+**Moving to another PC:** follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md). [Current integration status](docs/PROJECT_STATUS_20261215.md) records the reviewed changes and the unfinished large-file check. The [drone-survey roadmap](docs/ORTHOMOSAIC_ROADMAP.md) is a plan, not an implemented image-to-KML feature. Original data and private saved decisions must be transferred separately.
+
 ## Everyday use: the guided steps
 
 The main window opens on five steps in the left column. Short guide: `docs/USER_GUIDE.md`.
@@ -52,7 +54,7 @@ from the printed coordinates (or reported as not established), plates are aligne
 cancellable matching, and coordinate labels are parsed with the same parser as the existing converter.
 Unknown symbols are never guessed. Drawings above 150 MB are processed in **batched mode** (streamed index whose
 memory does not depend on entity size, plates in batches, same output bytes as a single pass on every drawing
-compared; one plate is still converted whole): `ibm_engine/LARGE_FILES.md`.
+compared; tiled within-batch extraction is available): `ibm_engine/LARGE_FILES.md`.
 Details: `ibm_engine/README.md`.
 
 Version 0.23.0 adds bounded grouped AI review and a real accuracy-measurement workflow.

@@ -14,3 +14,12 @@ build/
 *.kml
 *.kmz
 *.report.json
+# Private survey inputs, image workspaces and model weights are transferred separately.
+/local_data/
+/survey_images/
+/migration_private/
+*.tif
+*.tiff
+*.las
+*.laz
+*.safetensors

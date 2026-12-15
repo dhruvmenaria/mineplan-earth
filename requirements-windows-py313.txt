@@ -1,0 +1,3 @@
+# Reproducible runtime profile for the validated Windows/Python 3.13 setup.
+-r requirements.txt
+-c constraints-windows-py313.txt

@@ -1,3 +1,5 @@
+> **Current status — PC migration, 15 December 2026:** read [PROJECT_STATUS_20261215.md](PROJECT_STATUS_20261215.md) and [../NEW_PC_SETUP.md](../NEW_PC_SETUP.md). The chronology below is retained as historical evidence; later reviewed fixes supersede earlier holds. The latest 1.75 GB rerun is still incomplete.
+
 # Integration status on 1 December 2026
 
 > **Superseded opening.** The first paragraphs below describe 1 December 2026. Since then the integration branch was merged into main (`bae9801`) and pushed on 3 December 2026. The validation-report fixes are on branch `fix/validation-20261203` (last section). Read the updates from the bottom up for the current state.
