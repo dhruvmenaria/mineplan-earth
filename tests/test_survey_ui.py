@@ -430,3 +430,38 @@ def test_vertex_editing_with_the_mouse(shell, tmp_path):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_include_and_exclude_clicks_refine_the_pending_proposal(shell, tmp_path):
+    app = shell.app
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_survey_assist import LIGHT_RED, ORANGE, paint
+    img = paint(tmp_path / "ref.tif", [((300, 200, 500, 400), SS.RED), ((500, 200, 600, 400), ORANGE),
+                                       ((380, 260, 420, 300), LIGHT_RED)])
+    shell.open_survey_image(str(img), project_path=str(tmp_path / "rf" / "ref.mpsurvey"))
+    shell.show("survey_map")
+    page = shell.pages["survey_map"]
+    page.tool.set("assist")
+    page._tool()
+    page.assist((250, 150, 650, 450), [(320, 220)])
+    _pump(app)
+    first = page.proposal
+    assert first and first["prompt"]["seeds"] == [[320.0, 220.0]]
+    page.assist_click(560, 300, state=0x0001)                         # Shift+click: include the orange square
+    _pump(app)
+    grown = page.proposal
+    from shapely.geometry import Polygon
+    assert grown["uid"] != first["uid"] and Polygon(grown["outer"]).bounds[2] == pytest.approx(600)
+    assert shell.survey.project.proposal(first["uid"])["status"] == "discarded"   # replaced, not rejected
+    page.click_mode.set("exclude")                                    # the bar's choice instead of Ctrl
+    page.assist_click(400, 280)
+    _pump(app)
+    cut = page.proposal
+    assert len(cut["prompt"]["seeds"]) == 2 and cut["prompt"]["exclude"] == [[400.0, 280.0]] and len(cut["holes"]) == 1
+    assert "2 include / 1 exclude" in page.prop_text.cget("text") and page.view.find_withtag("seed")
+    page.decide("accept")
+    f = shell.survey.project.features()[-1]
+    assert len(f.holes) == 1 and page.click_mode.get() == "new"       # the choice resets after a decision
+    page.assist_click(330, 330)                                       # no proposal pending: a plain click starts one
+    _pump(app)
+    assert page.proposal and page.proposal["prompt"]["seeds"] == [[330.0, 330.0]]

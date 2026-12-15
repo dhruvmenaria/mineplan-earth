@@ -97,16 +97,42 @@ def _smooth(img):
     return out
 
 
-def key_of(info, params, box, seeds):
-    """Identity of a proposal request: same method, version, parameters, image and prompt → same key."""
+def key_of(info, params, box, seeds, exclude=()):
+    """Identity of a proposal request: same method, version, parameters, image and prompt (box, include and exclude
+    points) → same key."""
     rec = {"m": METHOD, "v": METHOD_VERSION, "p": params, "src": info.fingerprint,
            "box": [round(v) for v in box], "seeds": [[round(x), round(y)] for x, y in seeds]}
+    if exclude:
+        rec["exclude"] = [[round(x), round(y)] for x, y in exclude]
     return hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
 
 
-def propose(info, pyramid, box, seeds=None, params=None):
-    """A proposal record for `box` (source pixels x0, y0, x1, y1) grown from `seeds` (source pixels; default the box
-    centre). Raises AssistError when nothing usable is found."""
+def _colours(raw, img, valid, patch, pts, what):
+    """(distance to the nearest of the points' colours in the smoothed image, the same in the raw image, the colours)
+    for `pts` (source pixels). Each point's colour is the median of the 5 × 5 raw pixels around it."""
+    h, w = valid.shape
+    dist = np.full((h, w), np.inf, np.float32)
+    raw_dist = np.full((h, w), np.inf, np.float32)
+    cols = []
+    for x, y in pts:
+        px, py = patch.from_source_pixel(x, y)
+        ix, iy = min(w - 1, max(0, int(px))), min(h - 1, max(0, int(py)))
+        win = (slice(max(0, iy - 2), iy + 3), slice(max(0, ix - 2), ix + 3))
+        ok = valid[win]
+        if not ok.any():
+            raise AssistError(f"The {what} point is on a transparent (no-data) part of the image.")
+        col = np.array([np.median(raw[i][win][ok]) for i in range(3)], np.float32)
+        cols.append(col)
+        dist = np.minimum(dist, np.sqrt(((img - col[:, None, None]) ** 2).sum(axis=0)))
+        raw_dist = np.minimum(raw_dist, np.sqrt(((raw - col[:, None, None]) ** 2).sum(axis=0)))
+    return dist, raw_dist, cols
+
+
+def propose(info, pyramid, box, seeds=None, params=None, exclude=None):
+    """A proposal record for `box` (source pixels x0, y0, x1, y1) grown from `seeds` — the include points (source
+    pixels; default the box centre) — and kept away from the colours at `exclude` points: a pixel belongs only when
+    its colour is within the tolerance of an include colour AND closer to that than to every exclude colour. Raises
+    AssistError when nothing usable is found."""
     import rasterio.features as RF
     from affine import Affine
     from shapely.geometry import Point, shape
@@ -115,33 +141,31 @@ def propose(info, pyramid, box, seeds=None, params=None):
     prm.update({k: v for k, v in (params or {}).items() if k in DEFAULTS})
     c0, r0, c1, r1 = _box(info, box)
     seeds = [((c0 + c1) / 2.0, (r0 + r1) / 2.0)] if not seeds else [(float(x), float(y)) for x, y in seeds]
-    for x, y in seeds:
+    exclude = [(float(x), float(y)) for x, y in (exclude or [])]
+    for x, y in seeds + exclude:
         if not (c0 <= x < c1 and r0 <= y < r1):
-            raise AssistError("The seed point must lie inside the box.")
+            raise AssistError("Include and exclude points must lie inside the box.")
     rgb, alpha, patch, source = read_patch(info, pyramid, (c0, r0, c1, r1), int(prm["max_side"]))
     sx, sy = patch.scale
     raw = rgb.astype(np.float32)
     img = _smooth(rgb) if prm["smooth"] else raw
     valid = alpha >= 128
     h, w = valid.shape
-    ref, dist = [], np.full((h, w), np.inf, np.float32)
-    raw_dist = np.full((h, w), np.inf, np.float32)
-    seed_px = []
-    for x, y in seeds:
-        px, py = patch.from_source_pixel(x, y)
-        ix, iy = min(w - 1, max(0, int(px))), min(h - 1, max(0, int(py)))
-        seed_px.append((ix, iy))
-        win = (slice(max(0, iy - 2), iy + 3), slice(max(0, ix - 2), ix + 3))
-        ok = valid[win]
-        if not ok.any():
-            raise AssistError("The seed point is on a transparent (no-data) part of the image.")
-        col = np.array([np.median(raw[i][win][ok]) for i in range(3)], np.float32)
-        ref.append(col.tolist())
-        dist = np.minimum(dist, np.sqrt(((img - col[:, None, None]) ** 2).sum(axis=0)))
-        raw_dist = np.minimum(raw_dist, np.sqrt(((raw - col[:, None, None]) ** 2).sum(axis=0))) if ref[1:] else \
-            np.sqrt(((raw - col[:, None, None]) ** 2).sum(axis=0))
+    dist, raw_dist, cols = _colours(raw, img, valid, patch, seeds, "include")
+    ref = [c.tolist() for c in cols]
     tol = float(prm["tolerance"])
-    similar = (dist <= tol) & valid
+    ndist = nraw = np.full((h, w), np.inf, np.float32)
+    ncols, unseparable = [], []
+    for x, y in exclude:                              # an exclude colour too close to an include colour cannot help
+        _d, _r, (col,) = _colours(raw, img, valid, patch, [(x, y)], "exclude")
+        close = min(float(np.sqrt(((col - c) ** 2).sum())) for c in cols)
+        if close <= tol / 2:
+            unseparable.append(((x, y), close))
+        else:
+            ncols.append(col)
+            ndist, nraw = np.minimum(ndist, _d), np.minimum(nraw, _r)
+    # exclusion is judged on the smoothed AND the pixel's own colour, so smoothing cannot pull an excluded pixel back in
+    similar = (dist <= tol) & (dist < ndist) & (raw_dist < nraw) & valid
     if prm["smooth"]:
         # smoothing blurs a sharp edge by one pixel: give back the edge pixels whose own colour matches
         near = similar.copy()                   # one pixel in all 8 directions (corners included)
@@ -150,7 +174,7 @@ def propose(info, pyramid, box, seeds=None, params=None):
                 if dy or dx:
                     near[max(0, dy):h + min(0, dy), max(0, dx):w + min(0, dx)] |= \
                         similar[max(0, -dy):h + min(0, -dy), max(0, -dx):w + min(0, -dx)]
-        similar |= near & (raw_dist <= tol) & valid
+        similar |= near & (raw_dist <= tol) & (raw_dist < nraw) & valid
     mask = similar.astype(np.uint8)
     if int(prm["min_region_px"]) > 1:
         mask = RF.sieve(mask, size=int(prm["min_region_px"]), connectivity=4)
@@ -170,9 +194,11 @@ def propose(info, pyramid, box, seeds=None, params=None):
     simp = geom.simplify(0.5 * max(sx, sy), preserve_topology=True)
     if simp.is_valid and not simp.is_empty:
         geom = simp
-    if geom.geom_type != "Polygon":                   # one part only: the one holding the (first) seed
+    left_out = 0
+    if geom.geom_type != "Polygon":                   # one part only: the one holding the (first) include point
         parts = [g for g in getattr(geom, "geoms", [geom]) if g.geom_type == "Polygon"]
         geom = next((g for g in parts if g.covers(seed_pts[0])), max(parts, key=lambda g: g.area))
+        left_out = sum(1 for pt in seed_pts if not geom.covers(pt))
     geom = P.orient(geom, 1.0)
     outer = [[x, y] for x, y in list(geom.exterior.coords)[:-1]]
     holes = [[[x, y] for x, y in list(r.coords)[:-1]] for r in geom.interiors]
@@ -187,15 +213,25 @@ def propose(info, pyramid, box, seeds=None, params=None):
     metrics = {"area_px": round(geom.area, 2), "holes": len(holes), "vertices": len(outer) + sum(len(r) for r in holes),
                "touches_box_edge_pct": round(edge_pct, 1), "box_fill_pct": round(100.0 * geom.area / (bw * bh), 1),
                "median_colour_distance": round(float(np.median(region_d)), 2) if region_d.size else None,
-               "working_scale": [round(sx, 4), round(sy, 4)], "pixels_from": source, "seed_colours": ref}
+               "working_scale": [round(sx, 4), round(sy, 4)], "pixels_from": source, "seed_colours": ref,
+               "exclude_colours": [c.tolist() for c in ncols]}
     notes = []
+    for (x, y), close in unseparable:
+        notes.append(f"The exclude point at ({x:.0f}, {y:.0f}) was not used: its colour is within {close:.0f} of an include "
+                     "colour, so colour alone cannot separate it. Draw a tighter box or edit the shape.")
+    for x, y in exclude:
+        if geom.covers(Point(x, y)) and all((x, y) != u for u, _c in unseparable):
+            notes.append(f"The exclude point at ({x:.0f}, {y:.0f}) is still inside the outline.")
+    if left_out:
+        notes.append(f"{left_out} include point(s) are in a separate part that is not joined to the first one: a "
+                     "proposal has one part. Make a separate proposal for it.")
     if edge_pct > 10:
         notes.append(f"{edge_pct:.0f} % of the outline runs along the box edge: the region probably continues beyond "
                      "the box (draw a larger box) or the tolerance is too high.")
     if max(sx, sy) > 1:
         notes.append(f"Made at 1:{max(sx, sy):g}: the outline is only as precise as {max(sx, sy):g} image pixels.")
     metrics["notes"] = notes
-    prompt = {"box": [c0, r0, c1, r1], "seeds": [[x, y] for x, y in seeds]}
+    prompt = {"box": [c0, r0, c1, r1], "seeds": [[x, y] for x, y in seeds], "exclude": [[x, y] for x, y in exclude]}
     return {"method": METHOD, "method_version": METHOD_VERSION, "params": prm, "prompt": prompt,
             "patch": patch.to_dict(), "source_fingerprint": info.fingerprint, "outer": outer, "holes": holes,
-            "metrics": metrics, "key": key_of(info, prm, (c0, r0, c1, r1), seeds)}
+            "metrics": metrics, "key": key_of(info, prm, (c0, r0, c1, r1), seeds, exclude)}

@@ -284,6 +284,17 @@ class MapView(tk.Canvas):
             pts = [v for x, y in ring for v in self.px_to_screen(x, y)]
             self.create_polygon(*pts, outline=PROPOSAL_COLOUR, fill="" if i else PROPOSAL_COLOUR,
                                 stipple="" if i else "gray12", width=3 if i == 0 else 2, dash=(8, 4), tags=("proposal",))
+        prompt = pr.get("prompt") or {}
+        for (x, y), col, sym in ([(p, "#2e7d32", "+") for p in prompt.get("seeds", [])]
+                                 + [(p, "#c62828", "x") for p in prompt.get("exclude", [])]):
+            sx, sy = self.px_to_screen(x, y)
+            self.create_oval(sx - 8, sy - 8, sx + 8, sy + 8, fill="white", outline=col, width=2, tags=("proposal", "seed"))
+            if sym == "+":
+                self.create_line(sx - 5, sy, sx + 5, sy, fill=col, width=3, tags=("proposal", "seed"))
+                self.create_line(sx, sy - 5, sx, sy + 5, fill=col, width=3, tags=("proposal", "seed"))
+            else:
+                self.create_line(sx - 4, sy - 4, sx + 4, sy + 4, fill=col, width=3, tags=("proposal", "seed"))
+                self.create_line(sx - 4, sy + 4, sx + 4, sy - 4, fill=col, width=3, tags=("proposal", "seed"))
 
     def _draw_feature(self, f, ghost=None):
         col = COLOURS[f.status]
@@ -400,10 +411,9 @@ class MapView(tk.Canvas):
                 a, b = self.screen_to_px(x0, y0)
                 c, d = self.screen_to_px(e.x, e.y)
                 self.page.assist((a, b, c, d), None)
-            else:                                    # a click: grow from this point inside a box around it
+            else:                                    # a click: new proposal, or include / exclude point
                 x, y = self.screen_to_px(e.x, e.y)
-                half = max(48.0, 160.0 / self.scale)
-                self.page.assist((x - half, y - half, x + half, y + half), [(x, y)])
+                self.page.assist_click(x, y, e.state, half=max(48.0, 160.0 / self.scale))
             return
         if abs(e.x - x0) > 3 or abs(e.y - y0) > 3:
             self.request()
@@ -796,6 +806,13 @@ class SurveyMapPage(Page):
         self.prop_accept = ttk.Button(self.prop_bar, text="Accept as draft", style="Soft.TButton",
                                       command=lambda: self.decide("accept"))
         self.prop_accept.pack(side="right", padx=2)
+        self.click_mode = tk.StringVar(value="new")
+        modes = tk.Frame(self.prop_bar, bg="#e8f0fb")
+        modes.pack(side="right", padx=(0, 10))
+        tk.Label(modes, text="Next click:", bg="#e8f0fb", fg="#0d3c78").pack(side="left")
+        for val, text in (("new", "New"), ("include", "+ Include"), ("exclude", "− Exclude")):
+            tk.Radiobutton(modes, text=text, value=val, variable=self.click_mode, bg="#e8f0fb",
+                           activebackground="#e8f0fb").pack(side="left")
         # editing a feature's vertices (shown only while editing)
         self.edit_bar = tk.Frame(self, bg="#f3e8f8", padx=8, pady=4)
         self.edit_text = tk.Label(self.edit_bar, anchor="w", justify="left", wraplength=640, bg="#f3e8f8", fg="#4a148c")
@@ -989,7 +1006,30 @@ class SurveyMapPage(Page):
         self._buttons()
 
     # assisted proposals (M2)
-    def assist(self, box, seeds):
+    def assist_click(self, x, y, state=0, half=64.0):
+        """A click with Assist: Shift → include point, Ctrl → exclude point (or the 'Next click' choice) on the pending
+        proposal; otherwise a new proposal grown from the click inside a box around it."""
+        mode = "include" if state & 0x0001 else "exclude" if state & 0x0004 else self.click_mode.get()
+        if mode in ("include", "exclude") and self.proposal:
+            self.refine(mode, (x, y))
+        else:
+            self.assist((x - half, y - half, x + half, y + half), [(x, y)])
+
+    def refine(self, mode, pt):
+        """Re-run the pending proposal with one more include or exclude point (the box grows to hold it)."""
+        pr = self.proposal
+        if not pr:
+            return
+        prompt = pr["prompt"]
+        seeds = [tuple(p) for p in prompt["seeds"]]
+        excl = [tuple(p) for p in prompt.get("exclude", [])]
+        (seeds if mode == "include" else excl).append((float(pt[0]), float(pt[1])))
+        x0, y0, x1, y1 = prompt["box"]
+        m = max(16.0, 0.1 * max(x1 - x0, y1 - y0))
+        box = (min(x0, pt[0] - m), min(y0, pt[1] - m), max(x1, pt[0] + m), max(y1, pt[1] + m))
+        self.assist(box, seeds, excl)
+
+    def assist(self, box, seeds, exclude=None):
         """Make a proposal for `box` (source pixels) through the App's worker and Cancel; show it when done."""
         ss = self.ss
         if self.app.busy or not (ss.active and ss.pixels_available):
@@ -1005,7 +1045,7 @@ class SurveyMapPage(Page):
         def work(token, log, progress):
             from survey import assist
             progress(0.1, "Assist: reading the box…")
-            rec = assist.propose(info, pyr, box, seeds, params)
+            rec = assist.propose(info, pyr, box, seeds, params, exclude=exclude)
             token.check()
             return rec
 
@@ -1040,7 +1080,9 @@ class SurveyMapPage(Page):
             size = f"{g.measure(Polygon(pr['outer'], pr['holes'] or None))['area_m2']:,.1f} m²"
         self.prop_text.configure(text=(
             f"Proposal ({pr['method']} v{pr['method_version']}, similarity {pr['params']['tolerance']:g}): {size}, "
-            f"{m['holes']} hole(s), from {m['pixels_from']}. A shape from colour similarity — not what the material is."
+            f"{m['holes']} hole(s), {len(pr['prompt']['seeds'])} include / {len(pr['prompt'].get('exclude', []))} "
+            f"exclude point(s), from {m['pixels_from']}. A shape from colour similarity — not what the material is. "
+            "Shift+click adds an include point, Ctrl+click an exclude point."
             + ("\n" + " ".join(m["notes"]) if m.get("notes") else "")))
         if not self.prop_bar.winfo_ismapped():
             self.prop_bar.pack(fill="x", after=self.zoom_lbl, pady=(2, 2))
@@ -1055,6 +1097,7 @@ class SurveyMapPage(Page):
             messagebox.showerror("Proposal", str(exc), parent=self)
             return
         self.show_proposal(None)
+        self.click_mode.set("new")
         if decision == "accept":
             self.selected = fid
             self.set_status("Proposal added as a DRAFT polygon. Name it, choose its category and Accept it to export it.")

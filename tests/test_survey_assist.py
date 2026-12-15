@@ -185,3 +185,57 @@ def test_editing_words_keeps_acceptance_editing_geometry_returns_to_draft(tmp_pa
     with pytest.raises(SurveyError):
         proj.edit(line, holes=[hole])
     proj.close()
+
+
+def paint(path, rects, width=800, height=600):
+    """RGBA GeoTIFF: grey, then each (x0, y0, x1, y1), colour painted in order; all opaque."""
+    from rasterio.transform import from_origin
+    rgb = np.empty((3, height, width), np.uint8)
+    rgb[:] = np.array(SS.GREY, np.uint8)[:, None, None]
+    for (x0, y0, x1, y1), col in rects:
+        rgb[:, y0:y1, x0:x1] = np.array(col, np.uint8)[:, None, None]
+    a = np.full((1, height, width), 255, np.uint8)
+    with rasterio.Env(GDAL_PAM_ENABLED="NO"):
+        with rasterio.open(path, "w", driver="GTiff", width=width, height=height, count=4, dtype="uint8",
+                           crs="EPSG:32643", transform=from_origin(500000, 2700000, 0.05, 0.05), photometric="RGB",
+                           alpha="YES") as ds:
+            ds.write(np.concatenate([rgb, a]))
+    return Path(path)
+
+
+ORANGE, LIGHT_RED = (210, 120, 40), (215, 40, 40)          # 81 and 15 colour units from RED
+
+
+def test_include_points_extend_the_region_into_another_colour(tmp_path):
+    info = raster.inspect(paint(tmp_path / "i.tif", [((300, 200, 500, 400), SS.RED), ((500, 200, 600, 400), ORANGE)]))
+    box = (250, 150, 650, 450)
+    red = assist.propose(info, None, box, seeds=[(320, 220)])
+    assert _bounds(red).bounds == pytest.approx((300, 200, 500, 400))       # orange is too different
+    both = assist.propose(info, None, box, seeds=[(320, 220), (560, 300)])
+    g = _bounds(both)
+    assert g.geom_type == "Polygon" and g.bounds == pytest.approx((300, 200, 600, 400)) and g.area == pytest.approx(60000)
+    assert both["prompt"]["seeds"] == [[320.0, 220.0], [560.0, 300.0]] and both["key"] != red["key"]
+
+
+def test_exclude_points_cut_out_a_similar_colour_and_report_what_they_cannot(tmp_path):
+    info = raster.inspect(paint(tmp_path / "e.tif", [((300, 200, 500, 400), SS.RED), ((380, 260, 420, 300), LIGHT_RED)]))
+    box = (250, 150, 650, 450)
+    whole = assist.propose(info, None, box, seeds=[(320, 220)])
+    assert whole["holes"] == [] and _bounds(whole).area == pytest.approx(40000)   # within tolerance: included
+    cut = assist.propose(info, None, box, seeds=[(320, 220)], exclude=[(400, 280)])
+    g = _bounds(cut)
+    assert len(cut["holes"]) == 1 and g.area == pytest.approx(40000 - 1600)       # the lighter patch is now a hole
+    assert cut["prompt"]["exclude"] == [[400.0, 280.0]] and cut["key"] != whole["key"]
+    assert cut["metrics"]["exclude_colours"] and cut["metrics"]["notes"] == []
+    same = assist.propose(info, None, box, seeds=[(320, 220)], exclude=[(460, 360)])   # the object's own colour
+    assert _bounds(same).area == pytest.approx(40000)                         # not wiped out …
+    assert any("was not used" in n for n in same["metrics"]["notes"])         # … and the reason is stated
+    with pytest.raises(assist.AssistError):
+        assist.propose(info, None, box, seeds=[(320, 220)], exclude=[(700, 500)])    # outside the box
+
+
+def test_an_include_point_on_a_separate_patch_is_reported(tmp_path):
+    info = raster.inspect(paint(tmp_path / "s.tif", [((300, 200, 400, 300), SS.RED), ((450, 200, 550, 300), SS.RED)]))
+    rec = assist.propose(info, None, (250, 150, 600, 350), seeds=[(320, 220), (500, 250)])
+    assert _bounds(rec).bounds == pytest.approx((300, 200, 400, 300))         # one part: the first point's
+    assert any("separate part" in n for n in rec["metrics"]["notes"])
