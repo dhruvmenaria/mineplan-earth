@@ -21,6 +21,11 @@ EDIT_COLOUR = "#7b1fa2"
 COLOURS = {"draft": "#f28c28", "accepted": "#1f9d55", "rejected": "#8a8a8a"}
 
 
+def P_needs(info):
+    from survey import pyramid
+    return pyramid.needs_overviews(info)
+
+
 def _size(n):
     return f"{n / 2 ** 30:.2f} GB" if n >= 2 ** 30 else f"{n / 2 ** 20:.1f} MB" if n >= 2 ** 20 else f"{n / 1024:.0f} KB"
 
@@ -238,7 +243,7 @@ class MapView(tk.Canvas):
         s = span(self.z)
         for k, (item, _ph) in self.items.items():
             self.coords(item, (k[1] * s - self.ox) * self.scale, (k[2] * s - self.oy) * self.scale)
-        self.needs_overviews = plan_for(info, ss.pyramid, self.z)[0] == "needs-overviews"
+        self.needs_overviews = plan_for(ss.read_info, ss.pyramid, self.z)[0] == "needs-overviews"
         missing = [k for k in keys if k not in self.items]
         if missing:
             ss.worker.want(missing)
@@ -649,6 +654,17 @@ class SurveyPage(Page):
         # display overviews
         self.ovr = ttk.Label(self.body, text="", wraplength=840)
         self.ovr.pack(anchor="w", pady=(10, 0))
+        # fast copy
+        self.fast_lbl = ttk.Label(self.body, text="", wraplength=840)
+        self.fast_lbl.pack(anchor="w", pady=(8, 0))
+        fr = ttk.Frame(self.body)
+        fr.pack(anchor="w", pady=(4, 0))
+        self.fast_btn = ttk.Button(fr, text="Make fast copy (lossless)…", command=lambda: self.shell.make_fast_copy())
+        self.fast_btn.pack(side="left")
+        self.fast_use_btn = ttk.Button(fr, text="Use a fast copy made earlier…", command=self.use_existing_fast_copy)
+        self.fast_use_btn.pack(side="left", padx=6)
+        self.fast_stop_btn = ttk.Button(fr, text="Read from the original again", command=self.stop_fast_copy)
+        self.fast_stop_btn.pack(side="left")
         self.adv = Collapsible(self.body, "Memory and display settings")
         self.adv.pack(fill="x", pady=(8, 0))
         a = self.adv.body
@@ -721,6 +737,26 @@ class SurveyPage(Page):
         self.ss.use_declared_positioning()
         self.shell.refresh()
 
+    def use_existing_fast_copy(self):
+        if self.app.busy or not self.ss.active:
+            return
+        path = filedialog.askopenfilename(parent=self, title="Choose the fast copy of this image",
+                                          filetypes=[("Fast copy", "*_fast.tif"), ("GeoTIFF", "*.tif *.tiff")])
+        if not path:
+            return
+        try:
+            self.ss.use_fast_copy(path)
+        except Exception as exc:
+            messagebox.showerror("Fast copy", str(exc), parent=self)
+            return
+        self.shell.survey_opened()
+
+    def stop_fast_copy(self):
+        if self.app.busy or not self.ss.active:
+            return
+        self.ss.stop_fast_copy()
+        self.shell.survey_opened()
+
     def apply_settings(self):
         try:
             g, t = int(self.gdal_mb.get()), int(self.tile_mb.get())
@@ -771,13 +807,44 @@ class SurveyPage(Page):
             self.gdal_mb.set(str(s["gdal_cache_mb"]))
             self.tile_mb.set(str(s["tile_cache_mb"]))
         self.ovr.configure(text=self._overview_text())
+        self.fast_lbl.configure(text=self._fast_text())
+        on = ss.fast is not None
+        self.fast_btn.configure(state="disabled" if (on or not ss.pixels_available) else "normal")
+        self.fast_use_btn.configure(state="disabled" if (on or not ss.pixels_available) else "normal")
+        self.fast_stop_btn.configure(state="normal" if on else "disabled")
+
+    def _fast_text(self):
+        from survey import fastcopy
+        ss = self.ss
+        if ss.fast is not None:
+            m = ss.fast.manifest
+            bad = m.get("unreadable_rows") or []
+            return ("✓ Fast copy in use for reading pixels: " + ss.fast.describe()
+                    + (f" Rows {bad} could not be read from the original; they stay hatched." if bad else "")
+                    + " Positioning and features stay tied to the original.")
+        pre = (ss.fast_state[1] + "\n") if ss.fast_state[0] == "problem" else ""
+        if not ss.pixels_available:
+            return pre
+        info = ss.info
+        e = fastcopy.estimate(info)
+        why = ("it is stored in single-row strips (every view decodes whole rows)" if info.striped else
+               "it stores no overviews" if P_needs(info) else "")
+        lossy = (" Its pixels are JPEG-compressed, so a lossless copy is much larger than it; the display overviews "
+                 "are usually enough." if e["lossy_source"] else "")
+        if why:
+            return (pre + f"Fast copy: this image is slow to read because {why}. A fast copy holds the SAME pixels "
+                    f"(lossless ZSTD, tiled, overviews inside): about {_size(e['disk_bytes_estimate'])}, written to a "
+                    "folder you choose and checked pixel by pixel against the original before it is used. The "
+                    "original is only read." + lossy)
+        return pre + "Fast copy: not needed — this image is already tiled with overviews."
 
     def _overview_text(self):
         from survey import pyramid as P
         ss = self.ss
-        info = ss.info
+        info = ss.read_info
         if info.stored_overviews and not P.needs_overviews(info):
-            return f"Display: overviews stored in the file ({', '.join(map(str, info.stored_overviews))}) are used directly."
+            where = "the fast copy" if info.pixel_source == "fast copy" else "the file"
+            return f"Display: overviews stored in {where} ({', '.join(map(str, info.stored_overviews))}) are used directly."
         if ss.pyramid is not None:
             m = ss.pyramid.manifest
             bad = m.get("unreadable_rows") or []
@@ -918,8 +985,11 @@ class SurveyMapPage(Page):
         if not (ss.active and ss.info):
             self.zoom_lbl.configure(text="")
             return
-        how, arg = plan_for(ss.info, ss.pyramid, self.view.z)
-        src = {"native": "original, native pixels", "stored": "overview stored in the file", "direct": "original, reduced ×2",
+        ri = ss.read_info
+        how, arg = plan_for(ri, ss.pyramid, self.view.z)
+        who = "fast copy" if ri.pixel_source == "fast copy" else "original"
+        src = {"native": f"{who}, native pixels", "stored": f"overview stored in the {'fast copy' if who != 'original' else 'file'}",
+               "direct": f"{who}, reduced ×2",
                "needs-overviews": "needs display overviews"}.get(how) or f"display overview ×{arg['factor']}"
         sc = self.view.scale
         g = ss.georef()
@@ -1078,7 +1148,7 @@ class SurveyMapPage(Page):
         except ValueError:
             self.set_status("Assist similarity must be a number (2–60).")
             return
-        info, pyr, proj_path = ss.info, ss.pyramid, ss.project.path
+        info, pyr, proj_path = ss.read_info, ss.pyramid, ss.project.path
         params = {"tolerance": max(1.0, min(200.0, tol))}
         if self.shadow.get():                       # brightness counts half: lit and shaded parts of one material
             from survey.assist import SHADOW_TOLERANT

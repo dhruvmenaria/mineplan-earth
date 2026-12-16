@@ -5,13 +5,17 @@ Opening an image inspects it read-only and opens its survey project (creating it
 <image folder>/<stem>_survey/<stem>.mpsurvey, or a place the user chooses). An existing project at that place is used
 only if it records the same image (identity check). Each opened image gets a new session id: tile results from a
 previous image are ignored, and the previous worker is stopped and its handles closed on its own thread.
+
+A checked fast copy (survey.fastcopy) linked in the project's settings replaces only where pixels are read from:
+read_info is the original's identity with the copy's path, layout and stored overviews. A copy that no longer matches
+is not used, and the reason is kept in fast_state.
 """
 from __future__ import annotations
 
 import itertools
 from pathlib import Path
 
-from survey import geo, pyramid, raster
+from survey import fastcopy, geo, pyramid, raster
 from survey.raster import SurveyError
 from survey.store import Project, default_project_path
 
@@ -27,6 +31,8 @@ class SurveySession:
         self.session_id = 0
         self.source_state = ("none", "")
         self.last_export = None
+        self.fast = None
+        self.fast_state = ("none", "")
         self._listeners = []
 
     # ------------------------------------------------------------------ events
@@ -76,6 +82,7 @@ class SurveySession:
         if self.source_state[0] in ("ok", "georef-changed"):
             self.info = raster.inspect(info.path) if self.source_state[0] == "georef-changed" else info
         self.pyramid = pyramid.Pyramid.find(self.cache_root, self.info) if self.pixels_available else None
+        self._load_fast()
         self.last_export = None
         self.changed("project")
 
@@ -87,8 +94,9 @@ class SurveySession:
         self.stop_worker()
         if self.project is not None:
             self.project.close()
-        self.project = self.info = self.pyramid = None
+        self.project = self.info = self.pyramid = self.fast = None
         self.source_state = ("none", "")
+        self.fast_state = ("none", "")
 
     # ------------------------------------------------------------------ derived state
     @property
@@ -131,7 +139,50 @@ class SurveySession:
 
     @property
     def needs_overviews(self):
-        return bool(self.info and pyramid.needs_overviews(self.info) and self.pyramid is None)
+        return bool(self.info and pyramid.needs_overviews(self.read_info) and self.pyramid is None)
+
+    # ------------------------------------------------------------------ fast copy
+    @property
+    def read_info(self):
+        """The SourceInfo pixel reads use: the fast copy's reading view when one is in use, else the original."""
+        if self.fast is not None and self.info is not None:
+            try:
+                return self.fast.read_info(self.info)
+            except Exception as exc:
+                self.fast, self.fast_state = None, ("problem", f"The fast copy is not used: {exc}")
+        return self.info
+
+    @property
+    def wants_fast_copy(self):
+        """True when reading the original is slow (striped, or no overviews reaching one tile) and no copy is used."""
+        i = self.info
+        return bool(i and self.pixels_available and self.fast is None and (i.striped or pyramid.needs_overviews(i)))
+
+    def _load_fast(self):
+        self.fast, self.fast_state = None, ("none", "")
+        path = self.project.settings.get("fast_copy") if self.project else None
+        if not path or not self.pixels_available:
+            return
+        try:
+            self.fast = fastcopy.FastCopy.load(path, self.info)
+            self.fast.read_info(self.info)
+            self.fast_state = ("ok", self.fast.describe())
+        except Exception as exc:
+            self.fast, self.fast_state = None, ("problem", f"The linked fast copy is not used: {exc}")
+
+    def use_fast_copy(self, fc):
+        """Link a checked fast copy (from fastcopy.make or one made earlier) to this project and read from it."""
+        fc = fastcopy.FastCopy.load(fc.path if hasattr(fc, "path") else fc, self.info)
+        self.project.update_settings(fast_copy=str(fc.path))
+        self._load_fast()
+        self.changed("fast-copy")
+        return self.fast
+
+    def stop_fast_copy(self):
+        """Read from the original again (the copy file is left where it is)."""
+        self.project.update_settings(fast_copy=None)
+        self.fast, self.fast_state = None, ("none", "")
+        self.changed("fast-copy")
 
     def settings(self):
         s = {"gdal_cache_mb": raster.default_cache_mb(), "tile_cache_mb": 192, "threads": 2}   # gentle on an unstable PC
@@ -174,7 +225,7 @@ class SurveySession:
             return None
         s = self.settings()
         self.session_id = next(_IDS)
-        self.worker = TileWorker(self.info, self.pyramid, self.session_id, gdal_cache_mb=s["gdal_cache_mb"],
+        self.worker = TileWorker(self.read_info, self.pyramid, self.session_id, gdal_cache_mb=s["gdal_cache_mb"],
                                  tile_cache_mb=s["tile_cache_mb"], threads=s["threads"])
         return self.worker
 

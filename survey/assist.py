@@ -100,7 +100,7 @@ def read_patch(info, pyramid, box, max_side=DEFAULTS["max_side"]):
                 with open_read(info.path, **thread_opts(info, 1)) as ds:
                     st = Stretch.for_dataset(ds, info)
                     rgb, a, bad, _retried = read_rows_tolerant(ds, info, c0, r0, w, h, stretch=st)
-                source = "original, native pixels"
+                source = f"{_pixel_source(info)}, native pixels"
             else:
                 stored = f <= stored_reach(info)
                 if not stored and (w * h > MAX_DIRECT_PX or (info.striped and h * info.row_bytes > MAX_DIRECT_DECODE)):
@@ -110,7 +110,11 @@ def read_patch(info, pyramid, box, max_side=DEFAULTS["max_side"]):
                     st = Stretch.for_dataset(ds, info)
                     rgb, a = read_rgba(ds, info, Window(c0, r0, w, h), out_shape=(out_h, out_w),
                                        resampling=Resampling.average, stretch=st)
-                source = "overview stored in the file" if stored else f"original reduced ×{f}"
+                bad = info.known_bad_rows(r0, h) if hasattr(info, "known_bad_rows") else []
+                for b in bad:                    # recorded unreadable (zeros in a fast copy): not image
+                    a[min(out_h - 1, (b - r0) // f)] = 0
+                source = (f"overview stored in the {_pixel_source(info)}" if stored
+                          else f"{_pixel_source(info)} reduced ×{f}")
     except AssistError:
         raise
     except Exception as exc:                     # rasterio / GDAL errors: say it in words
@@ -121,6 +125,10 @@ def read_patch(info, pyramid, box, max_side=DEFAULTS["max_side"]):
     val = (rgb, a, patch, source, bad)
     _PATCH_CACHE["key"], _PATCH_CACHE["val"] = key, val
     return val
+
+
+def _pixel_source(info):
+    return "fast copy" if getattr(info, "pixel_source", "original") == "fast copy" else "original"
 
 
 # ---------------------------------------------------------------------------------------------- pixel helpers

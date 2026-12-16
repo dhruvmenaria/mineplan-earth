@@ -116,15 +116,23 @@ def read_rows_tolerant(ds, info, col, row, width, height, fallback_ds=None, stre
     attempt failed and a retry succeeded (a transient failure)."""
     from rasterio.windows import Window
     w = Window(col, row, width, height)
+    known = info.known_bad_rows(row, height) if hasattr(info, "known_bad_rows") else []
+
+    def mark(rgb, a):
+        for r in known:                            # recorded unreadable in the original (zeros in a fast copy)
+            rgb[:, r - row] = 0
+            a[r - row] = 0
+        return rgb, a
+
     try:
         rgb, a = read_rgba(ds, info, w, stretch=stretch)
-        return rgb, a, [], False
+        return (*mark(rgb, a), known, False)
     except Exception:
         pass
     alt = fallback_ds or ds
     try:
         rgb, a = read_rgba(alt, info, w, stretch=stretch)
-        return rgb, a, [], True
+        return (*mark(rgb, a), known, True)
     except Exception:
         pass
     rgb = np.zeros((3, height, width), np.uint8)
@@ -137,6 +145,8 @@ def read_rows_tolerant(ds, info, col, row, width, height, fallback_ds=None, stre
             alpha[r] = al[0]
         except Exception:
             bad.append(row + r)
+    mark(rgb, alpha)
+    bad = sorted(set(bad) | set(known))
     return rgb, alpha, bad, False
 
 

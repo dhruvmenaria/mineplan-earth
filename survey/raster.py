@@ -106,6 +106,9 @@ class SourceInfo:
     software: str | None
     tags: dict = field(default_factory=dict)
     palette: list | None = None       # colour map of a palette image: 256 × [r, g, b, a]
+    # Set only on the reading view of a fast copy (survey.fastcopy), never on a project's stored source:
+    unreadable_rows: list = field(default_factory=list)   # [first, last] rows of the original that cannot be decoded
+    pixel_source: str = "original"                        # original | fast copy
 
     # ------------------------------------------------------------------ derived
     @property
@@ -130,6 +133,14 @@ class SourceInfo:
         if c == self.width:
             return f"striped, {r} row{'s' if r != 1 else ''} per strip"
         return f"blocks {c}×{r}"
+
+    def known_bad_rows(self, row, height):
+        """Rows in [row, row + height) recorded as unreadable in the original (a fast copy stores zeros there)."""
+        out = []
+        for g0, g1 in self.unreadable_rows or []:
+            a, b = max(row, g0), min(row + height - 1, g1)
+            out.extend(range(a, b + 1))
+        return out
 
     @property
     def striped(self):

@@ -521,3 +521,47 @@ def test_smooth_zoom_in_quarter_steps(shell, tmp_path):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_fast_copy_from_the_survey_page(shell, tmp_path, monkeypatch):
+    """A striped image offers a fast copy; making it runs through the shared worker, is checked pixel by pixel, is
+    then read by the map (overviews stored in the copy, no display overviews needed) and can be switched off."""
+    from tkinter import messagebox
+    from survey import fastcopy
+    app = shell.app
+    src = tmp_path / "images"
+    src.mkdir()
+    img = SS.geotiff(src / "slow.tif", width=3000, height=2000, transparent_cols=200)
+    before = SS.folder_state(src)
+    monkeypatch.setattr(messagebox, "askyesnocancel", lambda *a, **k: True)       # "Yes = this folder"
+    monkeypatch.setattr(fastcopy, "suggest_folder", lambda info, proj: tmp_path / "fast")
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "proj" / "slow.mpsurvey"))
+        ss = shell.survey
+        page = shell.pages["survey"]
+        assert ss.wants_fast_copy and "single-row strips" in page.fast_lbl.cget("text")
+        assert str(page.fast_btn.cget("state")) == "normal" and str(page.fast_stop_btn.cget("state")) == "disabled"
+        page.fast_btn.invoke()
+        _pump(app)
+        assert ss.fast is not None and ss.fast_state[0] == "ok" and "every pixel matched" in app.status.get()
+        assert ss.fast.path.parent == tmp_path / "fast" and not ss.needs_overviews
+        assert "Fast copy in use" in page.fast_lbl.cget("text") and str(page.fast_btn.cget("state")) == "disabled"
+        assert "stored in the fast copy" in page.ovr.cget("text")
+        assert SS.folder_state(src) == before                                     # the original's folder untouched
+        shell.show("survey_map")
+        mp = shell.pages["survey_map"]
+        view = mp.view
+        _pump(app, timeout=30, until=_all_tiles(view))
+        assert "overview stored in the fast copy" in mp.zoom_lbl.cget("text") and _all_tiles(view)()
+        view.set_view(0, 1500, 1000)
+        _pump(app, timeout=30, until=_all_tiles(view))
+        assert "fast copy, native pixels" in mp.zoom_lbl.cget("text")
+        shell.show("survey")
+        page.fast_stop_btn.invoke()
+        _pump(app)
+        assert ss.fast is None and ss.read_info is ss.info
+        assert ss.project.settings.get("fast_copy") is None and Path(tmp_path / "fast" / "slow_fast.tif").is_file()
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)

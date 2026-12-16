@@ -970,6 +970,62 @@ class GuidedShell(ttk.Frame):
         self.app._run(work, done, on_stop=lambda status, msg: self.app.status.set(
             f"Display overviews {status}: {(msg or '').splitlines()[0][:200] if msg else ''} — nothing was kept."))
 
+    def make_fast_copy(self):
+        """Write a lossless, tiled copy with internal overviews of the current survey image, check it pixel by pixel
+        and read from it (through the shared worker/Cancel). The original is only read."""
+        ss = self.survey
+        if self.app.busy or not ss.active or not ss.pixels_available or ss.fast is not None:
+            return
+        import shutil
+        from survey import fastcopy
+        info, st = ss.info, ss.settings()
+        est = fastcopy.estimate(info)
+        folder = fastcopy.suggest_folder(info, ss.project.folder)
+        ans = messagebox.askyesnocancel("Make fast copy", (
+            f"A fast copy of {info.name} holds the same pixels (lossless ZSTD, tiled, overviews inside) so the map "
+            f"and Assist read it quickly.\n\nIt reads the whole original once ({_size(est['read_bytes'])}, "
+            f"{est['decoded_bytes'] / 1e9:.1f} GB decoded), writes about {_size(est['disk_bytes_estimate'])}, then reads "
+            "the copy back and compares every pixel. A large image takes a long time; Cancel stops it and removes the "
+            f"unfinished file. The original is not changed.\n\nWrite it to:\n{folder}\n\nYes = this folder, "
+            "No = choose another folder."), parent=self)
+        if ans is None:
+            return
+        if ans is False:
+            chosen = filedialog.askdirectory(parent=self, title="Folder for the fast copy", mustexist=False)
+            if not chosen:
+                return
+            folder = Path(chosen)
+        try:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(folder).free
+        except OSError as exc:
+            messagebox.showerror("Make fast copy", f"The folder cannot be used: {exc}", parent=self)
+            return
+        if free < est["need_free_bytes"]:
+            messagebox.showerror("Make fast copy", (
+                f"{folder} has {_size(free)} free; the copy needs about {_size(est['need_free_bytes'])} with margin. "
+                "Choose a folder on a drive with more space."), parent=self)
+            return
+        proj_path = ss.project.path
+
+        def work(token, log, progress):
+            return fastcopy.make(info, folder, cancel=token.check if token is not None else None, progress=progress,
+                                 log=log, gdal_cache_mb=st["gdal_cache_mb"], threads=st["threads"])
+
+        def done(fc):
+            m = fc.manifest
+            if ss.active and ss.project.path == proj_path:
+                try:
+                    ss.use_fast_copy(fc)
+                except Exception as exc:
+                    messagebox.showerror("Fast copy", str(exc), parent=self)
+                self.survey_opened()
+            self.app.status.set(f"Fast copy ready in {m['seconds']} s: every pixel matched the original"
+                                + (f"; UNREADABLE rows of the original {m['unreadable_rows']}" if m.get("unreadable_rows") else ""))
+
+        self.app._run(work, done, on_stop=lambda status, msg: self.app.status.set(
+            f"Fast copy {status}: {(msg or '').splitlines()[0][:200] if msg else ''} — the unfinished file was removed."))
+
     def shutdown(self):
         """Stop the survey tile worker and close the project (on application close)."""
         try:

@@ -195,9 +195,16 @@ class TileSource:
                                        stretch=self.stretch)
                     source = "stored overview" if how == "stored" else f"native reduced ×{arg}"
                 tile = composite(rgb, a, y0=int(r0 * sc), x0=int(c0 * sc))
+                known = self.info.known_bad_rows(int(r0), int(r1 - r0)) if how != "level" else []
+                if known:                                  # recorded unreadable in the original (a fast copy)
+                    _hatch_rows(tile, known, r0, sc, out_h)
                 full = np.empty((TILE, TILE, 3), np.uint8)
                 full[:] = (220, 226, 229)                  # outside the image: the canvas colour
                 full[:out_h, :out_w] = tile[:TILE, :TILE]
+                if known:
+                    return TileResult(key, full, "partial", "Unreadable image data in source row(s) "
+                                      f"{_row_text(known)} of the original (hatched); the rest of the tile is shown.",
+                                      source=source, ms=(time.perf_counter() - t0) * 1000)
                 return TileResult(key, full, "ok", source=source, ms=(time.perf_counter() - t0) * 1000,
                                   retried=attempts > 0)
             except Exception as exc:                       # RasterioIOError: corrupt or unreadable data
@@ -232,26 +239,35 @@ def _tolerant_tile(src, key, c0, r0, c1, r1, sc, out_w, out_h, how, arg, t0):
         k = int(sc)
         rgb, a = rgb.repeat(k, axis=1).repeat(k, axis=2), a.repeat(k, axis=0).repeat(k, axis=1)
     tile = composite(rgb[:, :out_h, :out_w], a[:out_h, :out_w], y0=int(r0 * sc), x0=int(c0 * sc))
-    for r in bad:                                  # the bad rows (in screen pixels) get the hatch, the rest stays
-        y0, y1 = int((r - r0) * sc), max(int((r - r0) * sc) + 1, int((r + 1 - r0) * sc))
-        y0, y1 = max(0, min(out_h, y0)), max(0, min(out_h, y1))
-        if y1 > y0:
-            tile[y0:y1] = hatch(y1 - y0, tile.shape[1])
+    _hatch_rows(tile, bad, r0, sc, out_h)          # the bad rows (in screen pixels) get the hatch, the rest stays
     full = np.empty((TILE, TILE, 3), np.uint8)
     full[:] = (220, 226, 229)
     full[:tile.shape[0], :tile.shape[1]] = tile[:TILE, :TILE]
     if not bad:
         return TileResult(key, full, "ok", source="native (row by row)", ms=(time.perf_counter() - t0) * 1000,
                           retried=True)
+    return TileResult(key, full, "partial", f"Unreadable image data in source row(s) {_row_text(bad)} (hatched); the "
+                      "rest of the tile is shown.", source=how, ms=(time.perf_counter() - t0) * 1000)
+
+
+def _hatch_rows(tile, rows, r0, sc, out_h):
+    """Paint the hatch over source rows `rows` of a tile whose first source row is r0 (at least one screen pixel)."""
+    from survey.pixels import hatch
+    for r in rows:
+        y0, y1 = int((r - r0) * sc), max(int((r - r0) * sc) + 1, int((r + 1 - r0) * sc))
+        y0, y1 = max(0, min(out_h, y0)), max(0, min(out_h, y1))
+        if y1 > y0:
+            tile[y0:y1] = hatch(y1 - y0, tile.shape[1])
+
+
+def _row_text(rows):
     groups = []
-    for r in bad:
+    for r in sorted(rows):
         if groups and r == groups[-1][1] + 1:
             groups[-1][1] = r
         else:
             groups.append([r, r])
-    rows = ", ".join(f"{g0:,}" if g0 == g1 else f"{g0:,}–{g1:,}" for g0, g1 in groups)
-    return TileResult(key, full, "partial", f"Unreadable image data in source row(s) {rows} (hatched); the rest of the "
-                      "tile is shown.", source=how, ms=(time.perf_counter() - t0) * 1000)
+    return ", ".join(f"{g0:,}" if g0 == g1 else f"{g0:,}–{g1:,}" for g0, g1 in groups)
 
 
 class _LevelInfoType:
