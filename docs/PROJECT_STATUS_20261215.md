@@ -37,6 +37,11 @@ for 13–14 December. Check the hardware (memory first) before trusting long run
 therefore completed in two processes (746 tests: 694 passed, 52 skipped, 0 failed), not one uninterrupted run. The
 two Mitra sample DXFs used by 49 optional tests are not on this PC, so those tests skipped here.
 
+**Automatic tests:** `.github/workflows/tests.yml` runs the full suite on a clean Windows machine (Python 3.13, the
+pinned profile plus the survey package, a 1920 × 1080 display) for every push to `main` and every pull request. Its
+first passing run (16 December, run 49722849284): **709 passed, 52 skipped, 0 failed in one uninterrupted run**. The
+first attempt failed two layout tests only because that machine's screen was 1024 × 768.
+
 The 1.75 GB export validation interrupted on the old PC is **still not counted as passed**; it was not rerun, and should
 not be until the new PC is stable.
 
