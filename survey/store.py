@@ -398,6 +398,20 @@ class Project:
             self.con.execute("DELETE FROM features WHERE uid=?", (uid,))
             self._log(uid, "delete", {"before": f.to_dict()})
 
+    # ------------------------------------------------------------------ control points (survey.gcp)
+    def control_points(self):
+        """The control-point work of this project (kept between sessions, before and after it is applied):
+        {'points': [ControlPoint dicts], 'crs': text, 'model': 'similarity' | 'affine'}."""
+        d = self.get("control_points", None) or {}
+        return {"points": list(d.get("points") or []), "crs": d.get("crs", ""), "model": d.get("model", "similarity")}
+
+    def save_control_points(self, points, crs, model):
+        d = {"points": [p if isinstance(p, dict) else p.to_dict() for p in points], "crs": (crs or "").strip(),
+             "model": model}
+        with self._tx():
+            self._set("control_points", d)
+            self._log(None, "control-points", {"count": len(d["points"]), "crs": d["crs"], "model": model})
+
     # ------------------------------------------------------------------ reference outlines and scorecards (M2)
     # Kept in `meta` (no schema change): the uids of hand-drawn polygons marked as references, and past scorecard
     # runs (newest last, at most MAX_SCORECARDS).

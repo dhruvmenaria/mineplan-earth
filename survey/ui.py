@@ -16,7 +16,9 @@ from tkinter import filedialog, messagebox, ttk
 from guided_ui import Collapsible, Page, _fields, open_path
 from survey import available
 
-TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"))
+TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"),
+         ("gcp", "Control point"))
+GCP_COLOUR = "#6a1b9a"
 PROPOSAL_COLOUR = "#1565c0"
 COMPARE_COLOUR = "#00b8d4"          # an outline Assist made in a scorecard run (cyan, dotted)
 EDIT_COLOUR = "#7b1fa2"
@@ -106,6 +108,7 @@ class MapView(tk.Canvas):
         self.selected = None
         self.proposal = None                     # never show another image's proposal
         self.compare = None
+        self.gcps = []
         self.edit = None
         worker = ss.worker if ss else None
         self.session_id = worker.session_id if worker else None
@@ -220,6 +223,7 @@ class MapView(tk.Canvas):
         self.move("draft", dx, dy)
         self.move("proposal", dx, dy)
         self.move("compare", dx, dy)
+        self.move("gcp", dx, dy)
         self.move("edit", dx, dy)
         self.move("assistbox", dx, dy)
         self.request(overlay=False)
@@ -299,12 +303,14 @@ class MapView(tk.Canvas):
         self.delete("draft")
         self.delete("proposal")
         self.delete("compare")
+        self.delete("gcp")
         for f in self.features:
             if self.editing and f.uid == self.edit["uid"]:
                 continue                         # shown by the edit overlay instead
             self._draw_feature(f)
         self._draw_proposal()
         self._draw_compare()
+        self._draw_gcps()
         self._draw_draft()
         self._draw_edit()
 
@@ -312,6 +318,28 @@ class MapView(tk.Canvas):
         self.proposal = proposal
         self.delete("proposal")
         self._draw_proposal()
+
+    def set_gcps(self, marks):
+        """Control-point marks: [{'x', 'y', 'label', 'enabled', 'to': (x, y) or None, 'bad': bool}]; 'to' is where the
+        fit puts the stated coordinates (the residual, drawn to scale). Shown while the Control point tool is on."""
+        self.gcps = marks or []
+        self.delete("gcp")
+        self._draw_gcps()
+
+    def _draw_gcps(self):
+        if self.tool != "gcp":
+            return
+        for m in self.gcps:
+            sx, sy = self.px_to_screen(m["x"], m["y"])
+            col = "#c62828" if m.get("bad") else GCP_COLOUR if m.get("enabled", True) else "#8a8a8a"
+            if m.get("to"):
+                tx, ty = self.px_to_screen(*m["to"])
+                self.create_line(sx, sy, tx, ty, fill=col, width=2, arrow="last", tags=("gcp",))
+            self.create_line(sx - 9, sy, sx + 9, sy, fill=col, width=2, tags=("gcp",))
+            self.create_line(sx, sy - 9, sx, sy + 9, fill=col, width=2, tags=("gcp",))
+            self.create_oval(sx - 5, sy - 5, sx + 5, sy + 5, outline=col, width=2, tags=("gcp",))
+            self.create_text(sx + 8, sy - 8, text=m.get("label") or "", anchor="sw", fill=col,
+                             font=("Segoe UI", 9, "bold"), tags=("gcp",))
 
     def set_compare(self, compare):
         """Show (or clear, None) an outline Assist made in a scorecard run: {'uid', 'outer', 'holes', 'seed'}."""
@@ -474,6 +502,9 @@ class MapView(tk.Canvas):
         if abs(e.x - x0) > 3 or abs(e.y - y0) > 3:
             self.request()
             return
+        if self.tool == "gcp":
+            self.page.gcp_click(*self.screen_to_px(e.x, e.y))
+            return
         if self.tool == "pan":
             self._select_at(e.x, e.y)
         else:
@@ -582,6 +613,8 @@ class MapView(tk.Canvas):
         self.cancel_draft()
         self.tool = tool
         self.configure(cursor="fleur" if tool == "pan" else "tcross" if tool == "assist" else "crosshair")
+        self.delete("gcp")
+        self._draw_gcps()
 
     def add_vertex(self, x, y):
         info = self.ss.info if self.ss else None
@@ -614,6 +647,56 @@ class MapView(tk.Canvas):
         pts, self.draft = list(self.draft), []
         self.delete("draft")
         self.page.add_feature(self.tool, pts)
+
+
+def ask_control_point(parent, pixel, crs_text, initial=None):
+    """Ask for a control point's label and coordinates in `crs_text` (a modal dialog). Returns {'label', 'X', 'Y'} or
+    None. Longitude/latitude may be typed in decimal degrees or degrees-minutes-seconds."""
+    from survey.gcp import parse_coordinate
+    from survey.geo import parse_crs
+    try:
+        crs = parse_crs(crs_text)
+    except Exception as exc:
+        messagebox.showerror("Control point", str(exc), parent=parent)
+        return None
+    geog = crs.is_geographic
+    labels = (("Longitude (east +)", "Latitude (north +)") if geog else ("Easting / X", "Northing / Y"))
+    init = initial or {}
+    top = tk.Toplevel(parent)
+    top.title("Control point")
+    top.transient(parent.winfo_toplevel())
+    frm = ttk.Frame(top, padding=10)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=f"Image position: pixel {pixel[0]:.1f}, {pixel[1]:.1f}\nCoordinates in {crs.name}"
+                        + (" — decimal degrees or 26°55'30.5\"N" if geog else ""), justify="left").grid(
+        row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+    v_label, v_x, v_y = (tk.StringVar(value=str(init.get(k, ""))) for k in ("label", "X", "Y"))
+    for i, (t, v) in enumerate((("Name", v_label), (labels[0], v_x), (labels[1], v_y))):
+        ttk.Label(frm, text=t).grid(row=i + 1, column=0, sticky="w", padx=(0, 6), pady=2)
+        e = ttk.Entry(frm, textvariable=v, width=28)
+        e.grid(row=i + 1, column=1, sticky="ew", pady=2)
+        if i == 1:
+            e.focus_set()
+    out = {}
+
+    def ok(_e=None):
+        try:
+            X = parse_coordinate(v_x.get(), geog, "x")
+            Y = parse_coordinate(v_y.get(), geog, "y")
+        except Exception as exc:
+            messagebox.showerror("Control point", str(exc), parent=top)
+            return
+        out.update(label=v_label.get().strip(), X=X, Y=Y)
+        top.destroy()
+    bb = ttk.Frame(frm)
+    bb.grid(row=4, column=0, columnspan=2, sticky="e", pady=(8, 0))
+    ttk.Button(bb, text="OK", command=ok, style="Soft.TButton").pack(side="left", padx=4)
+    ttk.Button(bb, text="Cancel", command=top.destroy).pack(side="left")
+    top.bind("<Return>", ok)
+    top.bind("<Escape>", lambda e: top.destroy())
+    top.grab_set()
+    top.wait_window()
+    return out or None
 
 
 def _photo(master, rgb, size=256, nearest=False):
@@ -676,6 +759,45 @@ class SurveyPage(Page):
         self.crs_only.pack(side="left", padx=6)
         self.accept_declared = ttk.Button(b, text="Use the georeferencing the file declares now",
                                           command=self.use_declared)
+        # control points: click known places on the map, state their coordinates (in the CRS above), fit
+        g = ttk.LabelFrame(b, text="Control points", padding=6)
+        g.pack(fill="x", pady=(8, 0))
+        self.gcp_frame = g
+        ttk.Label(g, wraplength=760, style="Muted.TLabel", text=(
+            "Click places whose coordinates you know (pillars, corners, survey marks) with the Control point tool on "
+            "the map and type their coordinates in the CRS above (easting/northing, or EPSG:4326 longitude/latitude). "
+            "Similarity (2+ points: scale, rotation, shift — right for an orthophoto) or affine (3+ points, also "
+            "stretch and shear). Use several points spread over the image: the residuals and leave-one-out "
+            "distances then show a wrong point. The result is user-supplied and not verified.")).pack(anchor="w")
+        gr = ttk.Frame(g)
+        gr.pack(anchor="w", pady=(4, 0))
+        self.gcp_model = tk.StringVar(value="similarity")
+        for v, t in (("similarity", "Similarity"), ("affine", "Affine")):
+            ttk.Radiobutton(gr, text=t, value=v, variable=self.gcp_model, command=self.gcp_settings).pack(side="left")
+        ttk.Button(gr, text="Pick points on the map", command=self.gcp_pick).pack(side="left", padx=(10, 4))
+        self.gcp_file_btn = ttk.Button(gr, text="Load the file's control points", command=self.gcp_load_file)
+        self.gcp_file_btn.pack(side="left", padx=4)
+        cols = ("label", "pixel", "coords", "use", "res", "loo")
+        self.gcp_tree = ttk.Treeview(g, columns=cols, show="headings", height=5, selectmode="browse")
+        for c, t, w in zip(cols, ("Point", "Image pixel", "Stated coordinates", "Used", "Residual", "Leave-one-out"),
+                           (80, 130, 220, 50, 90, 100)):
+            self.gcp_tree.heading(c, text=t)
+            self.gcp_tree.column(c, width=w, stretch=c == "coords")
+        self.gcp_tree.pack(fill="x", pady=(4, 0))
+        self.gcp_tree.bind("<Double-1>", lambda e: self.gcp_edit())
+        gb = ttk.Frame(g)
+        gb.pack(anchor="w", pady=(4, 0))
+        for t, cmd in (("Edit…", self.gcp_edit), ("Use / don't use", self.gcp_toggle), ("Remove", self.gcp_remove)):
+            ttk.Button(gb, text=t, command=cmd).pack(side="left", padx=(0, 4))
+        self.gcp_fit_lbl = ttk.Label(g, wraplength=760, justify="left")
+        self.gcp_fit_lbl.pack(anchor="w", pady=(4, 0))
+        ga = ttk.Frame(g)
+        ga.pack(anchor="w", pady=(4, 0))
+        self.gcp_apply_btn = ttk.Button(ga, text="Apply as positioning", command=self.gcp_apply, style="Soft.TButton")
+        self.gcp_apply_btn.pack(side="left")
+        self.gcp_world_btn = ttk.Button(ga, text="Save world file…", command=self.gcp_world)
+        self.gcp_world_btn.pack(side="left", padx=6)
+        self._gcp_shown = None
         # display overviews
         self.ovr = ttk.Label(self.body, text="", wraplength=840)
         self.ovr.pack(anchor="w", pady=(10, 0))
@@ -762,6 +884,190 @@ class SurveyPage(Page):
         self.ss.use_declared_positioning()
         self.shell.refresh()
 
+    # ------------------------------------------------------------------ control points
+    def _gcp_save(self, pts):
+        """Save the points with the CRS in the entry and the chosen model. Changing the CRS of existing points
+        reinterprets all their coordinates: asked, never silent."""
+        _old_pts, old_crs, _m = self.ss.gcp_state()
+        new_crs = self.crs.get().strip()
+        if pts and old_crs and new_crs != old_crs:
+            if not messagebox.askyesno("Control points", (
+                    f"The {len(pts)} control point(s) were entered in {old_crs}. Read ALL their coordinates as {new_crs} "
+                    "instead? (No keeps them in the old CRS.)"), parent=self):
+                self.crs.set(old_crs)
+                new_crs = old_crs
+        self.ss.save_gcps(pts, new_crs, self.gcp_model.get())
+        self.shell.refresh()
+
+    def gcp_settings(self):
+        if self.ss.active:
+            pts, _crs, _m = self.ss.gcp_state()
+            self._gcp_save(pts)
+
+    def _gcp_selected(self):
+        sel = self.gcp_tree.selection()
+        if not (sel and self.ss.active):
+            return None, None
+        pts = self.ss.gcp_state()[0]
+        return pts, next((p for p in pts if p.id == sel[0]), None)
+
+    def gcp_pick(self):
+        if not self.ss.active:
+            return
+        try:
+            from survey.geo import parse_crs
+            parse_crs(self.crs.get())
+        except Exception as exc:
+            messagebox.showerror("Control points", f"State the CRS of the coordinates first. {exc}", parent=self)
+            return
+        self.gcp_settings()
+        mp = self.shell.pages["survey_map"]
+        self.shell.show("survey_map")
+        mp.tool.set("gcp")
+        mp._tool()
+
+    def gcp_load_file(self):
+        if not self.ss.active:
+            return
+        from survey import gcp
+        try:
+            new, wkt = gcp.file_gcps(self.ss.info)
+        except Exception as exc:
+            messagebox.showerror("Control points", f"The file's control points could not be read: {exc}", parent=self)
+            return
+        if not new:
+            messagebox.showinfo("Control points", "This file carries no control points.", parent=self)
+            return
+        if wkt and not self.crs.get().strip():
+            from pyproj import CRS
+            c = CRS.from_wkt(wkt)
+            self.crs.set(f"EPSG:{c.to_epsg()}" if c.to_epsg() else wkt)
+        pts = self.ss.gcp_state()[0]
+        have = {(round(p.x, 3), round(p.y, 3)) for p in pts}
+        added = [p for p in new if (round(p.x, 3), round(p.y, 3)) not in have]
+        self._gcp_save(pts + added)
+        messagebox.showinfo("Control points", f"{len(added)} control point(s) loaded from the file"
+                            + (f" ({len(new) - len(added)} already listed)" if len(new) != len(added) else "")
+                            + ". Check them before applying: they are what the file states, not verified.", parent=self)
+
+    def gcp_edit(self):
+        pts, p = self._gcp_selected()
+        if p is None:
+            return
+        ans = ask_control_point(self, (p.x, p.y), self.crs.get(), {"label": p.label, "X": p.X, "Y": p.Y})
+        if ans:
+            p.label, p.X, p.Y = ans["label"], ans["X"], ans["Y"]
+            self._gcp_save(pts)
+
+    def gcp_toggle(self):
+        pts, p = self._gcp_selected()
+        if p is not None:
+            p.enabled = not p.enabled
+            self._gcp_save(pts)
+
+    def gcp_remove(self):
+        pts, p = self._gcp_selected()
+        if p is not None and messagebox.askyesno("Control points", f"Remove control point {p.label or p.id}?",
+                                                 parent=self):
+            self._gcp_save([q for q in pts if q.id != p.id])
+
+    def gcp_apply(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        self.gcp_settings()
+        try:
+            f = ss.fit_gcps()
+        except Exception as exc:
+            messagebox.showerror("Control points", str(exc), parent=self)
+            return
+        cur = ss.positioning
+        if cur.kind == "declared" and not messagebox.askyesno("Control points", (
+                "This image declares its own georeferencing. Applying the control-point fit REPLACES it for this "
+                "project (the file is not changed). Continue?"), parent=self):
+            return
+        if f.warnings and not messagebox.askyesno("Control points", "The fit has warnings:\n\n• "
+                                                  + "\n• ".join(f.warnings) + "\n\nApply it anyway?", parent=self):
+            return
+        try:
+            pos, f = ss.apply_gcps()
+        except Exception as exc:
+            messagebox.showerror("Control points", str(exc), parent=self)
+            return
+        messagebox.showinfo("Control points", f"Positioning applied: {pos.origin}.\n\n{f.summary()}\n\nCheck the "
+                            "position against known features before relying on it.", parent=self)
+        self.shell.refresh()
+
+    def gcp_world(self):
+        ss = self.ss
+        if not ss.active:
+            return
+        from survey import gcp
+        try:
+            f = ss.fit_gcps()
+        except Exception as exc:
+            messagebox.showerror("Control points", str(exc), parent=self)
+            return
+        info = ss.info
+        stem = info.name.rsplit(".", 1)[0]
+        path = filedialog.asksaveasfilename(parent=self, title="Save the world file", initialdir=str(ss.project.folder),
+                                            initialfile=stem + gcp.world_file_extension(info.name),
+                                            filetypes=[("World file", "*" + gcp.world_file_extension(info.name)),
+                                                       ("All files", "*.*")])
+        if not path:
+            return
+        if Path(path).resolve().parent == Path(info.path).resolve().parent and not messagebox.askyesno(
+                "Save world file", "This writes beside the original image (GIS programs then read it as the image's "
+                "georeferencing, and this app will report the georeferencing as changed). Continue?", parent=self):
+            return
+        try:
+            w, prj = gcp.write_world_file(f.affine, f.fit_crs_wkt, path)
+        except Exception as exc:
+            messagebox.showerror("Save world file", str(exc), parent=self)
+            return
+        messagebox.showinfo("Save world file", f"Written: {w}\nand {prj.name} (the CRS, {f.fit_crs_label}).\n\nQGIS or "
+                            "GDAL use it when it sits beside the image with the same name.", parent=self)
+
+    def _gcp_refresh(self):
+        ss = self.ss
+        pts, crs, model = ss.gcp_state()
+        if crs and not self.crs.get().strip():
+            self.crs.set(crs)
+        if model != self.gcp_model.get() and self._gcp_shown is None:
+            self.gcp_model.set(model)
+        sig = (json.dumps([p.to_dict() for p in pts]), crs, model, ss.positioning_key())
+        if sig == self._gcp_shown:
+            return
+        self._gcp_shown = sig
+        self.gcp_tree.delete(*self.gcp_tree.get_children())
+        f, err = None, ""
+        if pts:
+            try:
+                f = ss.fit_gcps()
+            except Exception as exc:
+                err = str(exc)
+        u = f.units if f else ""
+        for p in pts:
+            r = f.residuals.get(p.id) if f else None
+            lo = f.loo.get(p.id) if f else None
+            self.gcp_tree.insert("", "end", iid=p.id, values=(
+                p.label or p.id, f"{p.x:.1f}, {p.y:.1f}", f"{p.X:.8g}, {p.Y:.8g}", "yes" if p.enabled else "no",
+                (f"{r[2]:.3g} {u}" + ("" if p.enabled else " (check)")) if r else "—",
+                f"{lo:.3g} {u}" if lo is not None else "—"))
+        on_gcps = ss.positioning.kind == "user-gcps"
+        if not pts:
+            text = "No control points yet."
+        elif f is None:
+            text = f"⚠ No fit: {err}"
+        else:
+            text = ("✓ " if not f.warnings else "⚠ ") + f.summary() + "".join("\n• " + w for w in f.warnings)
+        if on_gcps:
+            text += "\nIn use: " + ss.positioning.origin
+        self.gcp_fit_lbl.configure(text=text)
+        self.gcp_apply_btn.configure(state="normal" if f is not None else "disabled")
+        self.gcp_world_btn.configure(state="normal" if f is not None else "disabled")
+        self.gcp_file_btn.configure(state="normal" if ss.info.gcps else "disabled")
+
     def use_existing_fast_copy(self):
         if self.app.busy or not self.ss.active:
             return
@@ -802,6 +1108,10 @@ class SurveyPage(Page):
             self.relocate_btn.pack_forget()
             return
         info, st = ss.info, ss.source_state
+        if getattr(self, "_proj_shown", None) != ss.project.path:     # another project: nothing carried over
+            self._proj_shown = ss.project.path
+            self.crs.set("")
+            self._gcp_shown = None
         if st[0] == "ok":
             self.state.configure(text=f"✓ Read-only. Project: {ss.project.path}")
             self.relocate_btn.pack_forget()
@@ -827,6 +1137,7 @@ class SurveyPage(Page):
                 self.accept_declared.pack_forget()
             if not g and not self.pos_box.opened:
                 self.pos_box.flip()
+        self._gcp_refresh()
         s = ss.settings()
         if not self.gdal_mb.get():
             self.gdal_mb.set(str(s["gdal_cache_mb"]))
@@ -1072,8 +1383,61 @@ class SurveyMapPage(Page):
                           "similar colours — check it, then Accept as draft, Reject or Discard. Right-drag pans.",
                 "pan": "Drag to pan, wheel to zoom, click a feature to select it. Right-drag pans in every tool.",
                 "point": "Click to place a point.", "line": "Click vertices; double-click or Enter finishes.",
-                "polygon": "Click vertices; double-click or Enter closes the polygon."}
+                "polygon": "Click vertices; double-click or Enter closes the polygon.",
+                "gcp": "Control point: zoom in, click a place whose coordinates you know (a pillar, a corner, a survey "
+                       "mark) and type them. Arrows show where the fit puts each point. Manage them under Survey image → "
+                       "Supply positioning."}
         self.set_status(tips[self.tool.get()])
+
+    def gcp_click(self, x, y):
+        """Add a control point at image position (x, y): its coordinates are asked for in the stated CRS."""
+        ss = self.ss
+        if not ss.active:
+            return
+        pts, crs, model = ss.gcp_state()
+        if not pts or not crs:                    # the CRS of existing points stays theirs (changed only on that page)
+            crs = self.shell.pages["survey"].crs.get().strip() or crs
+        if not crs:
+            self.set_status("First state the CRS the coordinates are in (Survey image → Supply positioning → CRS), "
+                            "then click the points.")
+            return
+        info = ss.info
+        if not (0 <= x <= info.width and 0 <= y <= info.height):
+            self.set_status("That is outside the image.")
+            return
+        ans = ask_control_point(self, (x, y), crs, {"label": f"P{len(pts) + 1}"})
+        if not ans:
+            return
+        from survey.gcp import ControlPoint
+        pts.append(ControlPoint(x, y, ans["X"], ans["Y"], label=ans["label"]))
+        ss.save_gcps(pts, crs, model)
+        self.set_status(f"Control point {ans['label']} added at pixel {x:.1f}, {y:.1f}. "
+                        + ("Add more, spread over the image." if len(pts) < 4 else
+                           "Check the residuals under Survey image → Supply positioning, then apply."))
+        self.shell.refresh()
+
+    def gcp_marks(self):
+        """Marks for the map: each point, and (when a fit can be made) where the fit puts its stated coordinates."""
+        ss = self.ss
+        if not ss.active:
+            return []
+        pts, _crs, _model = ss.gcp_state()
+        to, bad = {}, set()
+        try:
+            f = ss.fit_gcps()
+            a, b, _c, d, e, _f = f.affine
+            det = a * e - b * d
+            for p in pts:
+                dX, dY, _dist = f.residuals[p.id]
+                to[p.id] = (p.x + (e * dX - b * dY) / det, p.y + (-d * dX + a * dY) / det)
+            for w in f.warnings:
+                for p in pts:
+                    if w.startswith(f"Point {p.label or p.id} disagrees"):
+                        bad.add(p.id)
+        except Exception:
+            pass
+        return [{"x": p.x, "y": p.y, "label": p.label, "enabled": p.enabled, "to": to.get(p.id), "bad": p.id in bad}
+                for p in pts]
 
     def _zoom(self, dz):                            # the toolbar's − / +: half a doubling
         w, h = self.view.view_size()
@@ -1437,6 +1801,10 @@ class SurveyMapPage(Page):
             if self.selected and self.tree.exists(self.selected):
                 self.tree.selection_set(self.selected)
             self.view.set_features(feats, self.selected)
+        gsig = (json.dumps(ss.project.control_points(), sort_keys=True) if ss.active else None, ss.positioning_key())
+        if gsig != getattr(self, "_gcp_sig", None):
+            self._gcp_sig = gsig
+            self.view.set_gcps(self.gcp_marks())
         self._buttons()
         self._banner()
         if not ss.active:

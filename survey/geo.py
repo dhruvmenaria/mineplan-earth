@@ -6,7 +6,8 @@ CRS, rotation terms included. KML needs WGS84 longitude, latitude: pyproj transf
 so the order is longitude/easting first whatever the CRS's own axis order, matching GDAL's traditional GIS order.
 
 A Positioning says where the georeferencing came from: declared by the file (GeoTIFF tags or a sidecar GDAL read), or
-supplied by the user (a world file plus an explicitly chosen CRS, or the file's transform plus a chosen CRS). Nothing
+supplied by the user (a world file plus an explicitly chosen CRS, the file's transform plus a chosen CRS, or a fit to
+control points the user clicked and stated coordinates for — survey.gcp). Nothing
 is ever taken from another image or the previous drawing. An unpositioned image has no Georef: geographic export and
 metric measurement raise PositioningRequired instead of producing coordinates that only look geographic.
 
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from survey.raster import SurveyError
 
-USABLE = ("declared", "user-world-file", "user-crs")
+USABLE = ("declared", "user-world-file", "user-crs", "user-gcps")
 
 
 class PositioningRequired(SurveyError):
@@ -57,8 +58,8 @@ class Positioning:
             "transform-without-crs": "The image has a transform but no coordinate reference system. Choose the CRS the "
                                      "transform is in before geographic export or measurement.",
             "crs-without-transform": "The image names a CRS but has no transform; it cannot be placed.",
-            "gcps-only": "The image has only ground control points; fitting them is not part of this milestone. It is "
-                         "treated as unpositioned.",
+            "gcps-only": "The image has only ground control points and no transform. Load them under Control points "
+                         "(Survey image step), check them and apply a fit; until then it is treated as unpositioned.",
             "rpcs-only": "The image has only RPC sensor coefficients; they are not used in this milestone. It is treated as "
                          "unpositioned.",
         }.get(self.kind, f"Positioning '{self.kind}' cannot be used.")

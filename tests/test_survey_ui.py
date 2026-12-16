@@ -633,3 +633,64 @@ def test_grabcut_from_the_map_toolbar(shell, tmp_path):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_control_points_in_the_app(shell, tmp_path, monkeypatch):
+    """Georeference an unpositioned image in the app: state the CRS, click points with the Control point tool and type
+    their coordinates, see the residuals and the wrong point named, switch it off, apply the fit (export becomes
+    possible, marked user-supplied), see the marks on the map, save a world file away from the image."""
+    from tkinter import filedialog
+    import survey.ui as UI
+    app = shell.app
+    src = tmp_path / "images"
+    src.mkdir()
+    img = SS.jpeg(src / "lease.jpg", width=900, height=600)
+    t = (0.5, 0.0, 600000.0, 0.0, -0.5, 2800000.0)
+    wrong = {"P5": (4.0, -3.0)}
+
+    def answer(parent, pixel, crs, initial=None):
+        x, y = pixel
+        lab = initial["label"]
+        dx, dy = wrong.get(lab, (0.0, 0.0))
+        return {"label": lab, "X": t[0] * x + t[2] + dx, "Y": t[4] * y + t[5] + dy}
+    monkeypatch.setattr(UI, "ask_control_point", answer)
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "lp" / "lease.mpsurvey"))
+        ss = shell.survey
+        page = shell.pages["survey"]
+        assert ss.georef() is None and page.pos_box.opened
+        mp = shell.pages["survey_map"]
+        page.gcp_pick()                                           # no CRS yet: refused, stays here
+        assert shell.current == "survey" and shell.boxes["error"]
+        page.crs.set("EPSG:32643")
+        page.gcp_pick()
+        assert shell.current == "survey_map" and mp.tool.get() == "gcp" and mp.view.tool == "gcp"
+        for x, y in ((50, 50), (850, 60), (840, 560), (60, 550), (450, 300)):
+            mp.gcp_click(x, y)
+        _pump(app)
+        pts = ss.gcp_state()[0]
+        assert [p.label for p in pts] == ["P1", "P2", "P3", "P4", "P5"] and ss.gcp_state()[1] == "EPSG:32643"
+        assert len(mp.view.find_withtag("gcp")) >= 5 * 4                # cross, ring, label and residual arrow each
+        shell.show("survey")
+        assert len(page.gcp_tree.get_children()) == 5 and "Point P5 disagrees" in page.gcp_fit_lbl.cget("text")
+        page.gcp_tree.selection_set(pts[4].id)
+        page.gcp_toggle()                                         # P5 becomes a check point
+        assert not ss.gcp_state()[0][4].enabled and "disagrees" not in page.gcp_fit_lbl.cget("text")
+        assert "(check)" in page.gcp_tree.item(pts[4].id, "values")[4]
+        page.gcp_apply()
+        assert ss.positioning.kind == "user-gcps" and ss.georef() is not None
+        assert ss.georef().pixel_to_crs(0, 0) == pytest.approx((600000.0, 2800000.0), abs=1e-6)
+        assert "In use: user-supplied control points: 4 point(s)" in page.gcp_fit_lbl.cget("text")
+        shell.show("survey_export")
+        assert "USER-SUPPLIED" in shell.pages["survey_export"].info.cget("text")
+        out = tmp_path / "wf" / "lease.jgw"
+        out.parent.mkdir()
+        monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: str(out))
+        shell.show("survey")
+        page.gcp_world()
+        assert out.is_file() and out.with_suffix(".prj").is_file()
+        assert sorted(q.name for q in src.iterdir()) == ["lease.jpg"]        # nothing written beside the image
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)

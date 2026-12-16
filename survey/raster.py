@@ -185,7 +185,8 @@ class SourceInfo:
             "declared": "Declared by the file: CRS and affine transform" + (f" (from {', '.join(Path(f).name for f in self.sidecars)})" if self.sidecars else ""),
             "transform-without-crs": "The file has a transform but NO coordinate reference system: not positioned until a CRS is supplied",
             "crs-without-transform": "The file names a CRS but has NO transform: not positioned",
-            "gcps-only": f"Only {self.gcps} ground control point(s), no transform: not used in M1 (not positioned)",
+            "gcps-only": f"Only {self.gcps} ground control point(s), no transform: not positioned until they are fitted "
+                         "(Control points)",
             "rpcs-only": "Only RPC sensor coefficients, no transform: not used in M1 (not positioned)",
             "none": "None: image-space mode (pixel coordinates only)",
         }[self.positioning]

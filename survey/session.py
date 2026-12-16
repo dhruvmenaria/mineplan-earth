@@ -217,6 +217,36 @@ class SurveySession:
         self.source_state = ("ok", "")
         self.changed("positioning")
 
+    # ------------------------------------------------------------------ control points (survey.gcp)
+    def gcp_state(self):
+        """(points, crs text, model) of the project's control-point work."""
+        from survey.gcp import ControlPoint
+        d = self.project.control_points()
+        return [ControlPoint.from_dict(p) for p in d["points"]], d["crs"], d["model"]
+
+    def save_gcps(self, points, crs, model):
+        self.project.save_control_points(points, crs, model)
+        self.changed("control-points")
+
+    def fit_gcps(self):
+        """The Fit of the saved control points (raises SurveyError when it cannot be made)."""
+        from survey import gcp
+        pts, crs, model = self.gcp_state()
+        return gcp.fit(pts, crs, model, self.info.width, self.info.height)
+
+    def apply_gcps(self):
+        """Make the fit of the saved control points this project's positioning (user-supplied, unverified)."""
+        from survey import gcp
+        pts, crs, model = self.gcp_state()
+        f = gcp.fit(pts, crs, model, self.info.width, self.info.height)
+        pos = gcp.positioning(f, pts, crs)
+        geo.georef(pos)
+        self.project.set_positioning(pos)
+        if self.source_state[0] == "georef-changed":
+            self.source_state = ("ok", "")
+        self.changed("positioning")
+        return pos, f
+
     # ------------------------------------------------------------------ tiles
     def start_worker(self):
         from survey.tiles import TileWorker
