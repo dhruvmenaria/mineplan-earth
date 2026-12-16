@@ -21,6 +21,14 @@ Method `colour-region` version 2 (after the real-image trial of 16 December 2026
   a one-pixel rim whose own colour matches is given back (sharp edges stay exact); holes smaller than `min_hole_pct` %
   of the outline are dropped (counted in the notes); the outline is simplified by `simplify_px` working pixels.
 
+Method `grabcut` version 1 starts from the colour-region result (or, when that finds nothing, from colours near
+the click) and refines it with OpenCV GrabCut: colour models of object and surroundings plus a smoothness term that
+follows image edges, which suits textured objects (tree crowns, rough ground) better than one colour range. Include
+points are definite object, exclude points definite background, transparent and fill pixels never join, painted
+lines and unreadable rows are inpainted before GrabCut sees the patch. It is deterministic, local, weight-free and
+needs the optional opencv-python-headless package. Which method suits which objects is measured with the Assist
+scorecard (survey.scorecard), not assumed.
+
 A proposal is a candidate shape, not a diagnosis: colour similarity says nothing about what the material is. It is
 stored with its method, version, parameters, prompt, patch record, source identity and quality figures, and becomes a
 feature only when the reviewer accepts it (as a draft, still to be named, categorised and accepted for export).
@@ -39,6 +47,12 @@ from survey.raster import READ_ENV, SurveyError
 
 METHOD = "colour-region"
 METHOD_VERSION = "2"
+GRABCUT = "grabcut"                 # colour-region start refined by OpenCV GrabCut (needs opencv-python-headless)
+GRABCUT_VERSION = "1"
+GRABCUT_ITERATIONS = 5
+GRABCUT_MIN_START = 0.02            # a colour-region start below this share of the valid box is widened first
+METHODS = (METHOD, GRABCUT)
+METHOD_VERSIONS = {METHOD: METHOD_VERSION, GRABCUT: GRABCUT_VERSION}
 DEFAULTS = {"tolerance": 10.0, "max_side": 768, "min_region_px": None, "smooth": True, "edge_k": 2.5,
             "lightness_weight": 1.0, "min_hole_pct": 2.0, "simplify_px": 1.0}
 SHADOW_TOLERANT = 0.5               # lightness weight of the optional shadow-tolerant mode (vegetation and shadows)
@@ -213,10 +227,59 @@ def _snap(mask, px, py, r=4):
     return int(xs[k] + x0), int(ys[k] + y0)
 
 
+def _cut_necks(comp, px_seeds, excl_px):
+    """When an exclude point is still connected to the region, cut the narrowest connections (eroding by 1–3 working
+    pixels) so that the part holding the include points no longer reaches it. Returns (region, radius or None)."""
+    h, w = comp.shape
+    cut = None
+    for px, py in excl_px:
+        ix, iy = min(w - 1, max(0, int(px))), min(h - 1, max(0, int(py)))
+        if not comp[max(0, iy - 2):iy + 3, max(0, ix - 2):ix + 3].any():
+            continue
+        for r in (1, 2, 3):
+            core = _component(_erode(comp, r), [(sp[0] + 0.5, sp[1] + 0.5) for sp in px_seeds])
+            if core.any() and not core[max(0, iy - 2):iy + 3, max(0, ix - 2):ix + 3].any():
+                comp = _shift_or(core, r) & comp
+                comp = _component(comp, [(px_seeds[0][0] + 0.5, px_seeds[0][1] + 0.5)])
+                cut = r
+                break
+    return comp, cut
+
+
+def _grabcut(rgb, valid, start, seed_px, excl_px, lines, iterations):
+    """GrabCut (OpenCV) from a starting region: `start` is probable foreground, the rest of the valid box probable
+    background, transparent/fill pixels definite background, 5 × 5 working pixels around include points definite
+    foreground and around exclude points definite background. Painted lines and unreadable rows (`lines`) are
+    inpainted in the copy GrabCut sees, so they are neither an edge nor a colour. Deterministic (fixed RNG seed)."""
+    import cv2
+    h, w = valid.shape
+    m = np.full((h, w), cv2.GC_PR_BGD, np.uint8)
+    m[start] = cv2.GC_PR_FGD
+    m[~valid] = cv2.GC_BGD
+    for pts, val in ((seed_px, cv2.GC_FGD), (excl_px, cv2.GC_BGD)):
+        for px, py in pts:
+            ix, iy = min(w - 1, max(0, int(px))), min(h - 1, max(0, int(py)))
+            win = (slice(max(0, iy - 2), iy + 3), slice(max(0, ix - 2), ix + 3))
+            m[win] = np.where(valid[win], val, cv2.GC_BGD)
+    fg = (m == cv2.GC_FGD) | (m == cv2.GC_PR_FGD)
+    bg = (m == cv2.GC_BGD) | (m == cv2.GC_PR_BGD)
+    if fg.sum() < 8 or bg.sum() < 8:                   # GrabCut needs both: nothing to separate
+        return start & valid
+    img = np.ascontiguousarray(np.moveaxis(rgb, 0, -1))
+    if lines.any():
+        img = cv2.inpaint(img, lines.astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA)
+    bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+    cv2.setRNGSeed(0)
+    cv2.grabCut(img, m, None, bgd, fgd, int(iterations), cv2.GC_INIT_WITH_MASK)
+    out = ((m == cv2.GC_FGD) | (m == cv2.GC_PR_FGD))
+    return out & (valid | lines)
+
+
 def key_of(info, params, box, seeds, exclude=()):
     """Identity of a proposal request: same method, version, parameters, image and prompt (box, include and exclude
     points) → same key."""
-    rec = {"m": METHOD, "v": METHOD_VERSION, "p": params, "src": info.fingerprint,
+    m = params.get("method", METHOD)              # colour-region requests carry no method key (identity unchanged)
+    rec = {"m": m, "v": METHOD_VERSIONS[m], "p": params, "src": info.fingerprint,
            "box": [round(v) for v in box], "seeds": [[round(x), round(y)] for x, y in seeds]}
     if exclude:
         rec["exclude"] = [[round(x), round(y)] for x, y in exclude]
@@ -252,6 +315,17 @@ def propose(info, pyramid, box, seeds=None, params=None, exclude=None):
     from shapely.geometry import polygon as P
     prm = dict(DEFAULTS)
     prm.update({k: v for k, v in (params or {}).items() if k in DEFAULTS})
+    method = (params or {}).get("method") or METHOD
+    if method not in METHODS:
+        raise AssistError(f"Unknown Assist method {method!r}.")
+    if method == GRABCUT:
+        try:
+            import cv2  # noqa: F401
+        except ImportError as exc:
+            raise AssistError("The GrabCut method needs the optional package opencv-python-headless (see "
+                              "requirements-survey.txt). The colour-region method works without it.") from exc
+        prm["method"] = GRABCUT
+        prm["gc_iterations"] = int((params or {}).get("gc_iterations", GRABCUT_ITERATIONS))
     c0, r0, c1, r1 = _box(info, box)
     seeds = [((c0 + c1) / 2.0, (r0 + r1) / 2.0)] if not seeds else [(float(x), float(y)) for x, y in seeds]
     exclude = [(float(x), float(y)) for x, y in (exclude or [])]
@@ -357,30 +431,41 @@ def propose(info, pyramid, box, seeds=None, params=None, exclude=None):
     mask = mask.astype(bool) & valid
     px_seeds = [_snap(mask, px, py) for px, py in px_seeds]
     comp = _component(mask, [(px + 0.5, py + 0.5) for px, py in px_seeds[:1]])
+    if method == GRABCUT and comp.sum() < max(4 * min_region, GRABCUT_MIN_START * int(valid.sum())):
+        # a speck is too little for GrabCut's colour model: start from the colours within 2 × the similarity that are
+        # connected to the click (still refined, and still bounded by transparency and exclude points)
+        wide = (dist <= 2 * tol) & (raw_dist < nraw) & valid & ~ann
+        wide = _component(wide, [(px + 0.5, py + 0.5) for px, py in px_seeds[:1]])
+        comp = comp | wide
     if not comp.any():
         raise AssistError("Nothing similar enough was found around the click. Raise the similarity, click on a more "
                           "typical spot of the object, or add include points.")
     # other include points add their colours; their pixels count only when connected to the first point's region
     left_out = sum(1 for px, py in px_seeds[1:] if not comp[int(py), int(px)])
-    cut = None
-    for px, py in excl_px:                                  # an exclude point still connected: cut narrow necks
-        ix, iy = min(w - 1, max(0, int(px))), min(h - 1, max(0, int(py)))
-        hit = comp[max(0, iy - 2):iy + 3, max(0, ix - 2):ix + 3].any()
-        if not hit:
-            continue
-        for r in (1, 2, 3):
-            core = _component(_erode(comp, r), [(sp[0] + 0.5, sp[1] + 0.5) for sp in px_seeds])
-            if core.any() and not core[max(0, iy - 2):iy + 3, max(0, ix - 2):ix + 3].any():
-                comp = _shift_or(core, r) & comp
-                comp = _component(comp, [(px_seeds[0][0] + 0.5, px_seeds[0][1] + 0.5)])
-                cut = r
-                break
+    comp, cut = _cut_necks(comp, px_seeds, excl_px)
     if prm["smooth"]:                                       # give back the one-pixel rim the smoothing blurred
         rim = _shift_or(comp, 1) & ~comp & (raw_dist <= tol) & (raw_dist < nraw) & valid & ~ann
         for px, py in excl_px:
             ix, iy = min(w - 1, max(0, int(px))), min(h - 1, max(0, int(py)))
             rim[max(0, iy - 1):iy + 2, max(0, ix - 1):ix + 2] = False
         comp |= rim
+    gc = None
+    if method == GRABCUT:
+        start = comp
+        comp = _grabcut(rgb, valid, comp, px_seeds, excl_px, ann | gap_rows, prm["gc_iterations"])
+        if min_region > 1:
+            comp = RF.sieve(comp.astype(np.uint8), size=min_region, connectivity=4).astype(bool) & valid
+        px_seeds = [_snap(comp, px, py) for px, py in px_seeds]
+        comp = _component(comp, [(px_seeds[0][0] + 0.5, px_seeds[0][1] + 0.5)])
+        comp, cut2 = _cut_necks(comp, px_seeds, excl_px)   # GrabCut can regrow through a neck the cut had closed
+        cut = max(cut or 0, cut2 or 0) or None
+        if not comp.any():
+            raise AssistError("GrabCut found no object around the click. Try the colour-region method, click on a "
+                              "more typical spot, or draw a tighter box.")
+        left_out = sum(1 for px, py in px_seeds[1:] if not comp[int(py), int(px)])
+        gc = {"start_px": int(start.sum()), "added_px": int((comp & ~start).sum()),
+              "removed_px": int((start & ~comp).sum()), "iterations": prm["gc_iterations"]}
+        notes.append(f"GrabCut refined the colour region: +{gc['added_px']:,} / −{gc['removed_px']:,} working pixels.")
     T = Affine(sx, 0, patch.col_off, 0, sy, patch.row_off)
     seed_pts = [Point(x, y) for x, y in seeds]
     geom = None
@@ -421,6 +506,8 @@ def propose(info, pyramid, box, seeds=None, params=None, exclude=None):
                "exclude_colours_lab": [[round(float(v), 1) for v in c] for c in ncols],
                "min_region_px": min_region, "unreadable_rows": len(bad_rows), "fill_pct_of_box": fill_pct,
                "painted_pixels_bridged": bridged, "neck_cut_px": cut}
+    if gc is not None:
+        metrics["grabcut"] = gc
     if edge_pct > 10:
         notes.append(f"{edge_pct:.0f} % of the outline runs along the box edge: the region probably continues beyond "
                      "the box (draw a larger box) or the similarity is too high.")
@@ -455,6 +542,6 @@ def propose(info, pyramid, box, seeds=None, params=None, exclude=None):
                      "proposal has one part. Make a separate proposal for it.")
     metrics["notes"] = notes
     prompt = {"box": [c0, r0, c1, r1], "seeds": [[x, y] for x, y in seeds], "exclude": [[x, y] for x, y in exclude]}
-    return {"method": METHOD, "method_version": METHOD_VERSION, "params": prm, "prompt": prompt,
+    return {"method": method, "method_version": METHOD_VERSIONS[method], "params": prm, "prompt": prompt,
             "patch": patch.to_dict(), "source_fingerprint": info.fingerprint, "outer": outer, "holes": holes,
             "metrics": metrics, "key": key_of(info, prm, (c0, r0, c1, r1), seeds, exclude)}

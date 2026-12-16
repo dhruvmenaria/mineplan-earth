@@ -6,3 +6,6 @@
 #   .venv\Scripts\python.exe -m pip install -r requirements-survey.txt -c constraints-windows-py313.txt
 -r requirements.txt
 rasterio>=1.5.2,<1.6
+# Assist method 'grabcut' (OpenCV GrabCut; no model weights; about 126 MB installed). Without it
+# the default colour-region method still works and GrabCut says what to install.
+opencv-python-headless>=5.1,<5.2

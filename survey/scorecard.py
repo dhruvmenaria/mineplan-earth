@@ -140,8 +140,9 @@ def run(info, pyramid, references, georef=None, params=None, label="", cancel=No
     if progress is not None:
         progress(1.0, "Scorecard: done")
     shown = {k: v for k, v in params.items() if k in ("method", "tolerance", "lightness_weight")}
+    m = params.get("method") or assist.METHOD
     method = next((r["method"] + " v" + r["method_version"] for r in rows if r.get("method")),
-                  params.get("method") or assist.METHOD)
+                  f"{m} v{assist.METHOD_VERSIONS.get(m, '?')}")
     out = {"format": FORMAT, "id": uuid.uuid4().hex[:12], "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "label": label, "method": method, "params": shown, "source_fingerprint": info.fingerprint,
            "pixels_from": getattr(info, "pixel_source", "original"), "rows": rows,

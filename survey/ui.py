@@ -917,6 +917,10 @@ class SurveyMapPage(Page):
         ttk.Spinbox(bar, from_=2, to=60, increment=1, width=4, textvariable=self.tolerance).pack(side="left")
         self.shadow = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text="Shadow-tolerant", variable=self.shadow).pack(side="left", padx=(8, 0))
+        from survey import assist as _a
+        self.method = tk.StringVar(value=_a.METHOD)        # colour-region, or GrabCut refinement (scorecard decides)
+        ttk.Combobox(bar, textvariable=self.method, values=list(_a.METHODS), state="readonly", width=13
+                     ).pack(side="left", padx=(8, 0))
         self.zoom_lbl = ttk.Label(self, text="", style="Muted.TLabel", wraplength=1000, justify="left")
         self.zoom_lbl.pack(fill="x", anchor="w")
         self.banner = tk.Label(self, anchor="w", justify="left", wraplength=1000, padx=8, pady=4, bg="#fff4e5", fg="#7a3d00")
@@ -1181,6 +1185,9 @@ class SurveyMapPage(Page):
         if self.shadow.get():                       # brightness counts half: lit and shaded parts of one material
             from survey.assist import SHADOW_TOLERANT
             params["lightness_weight"] = SHADOW_TOLERANT
+        from survey.assist import METHOD
+        if self.method.get() != METHOD:
+            params["method"] = self.method.get()
 
         def work(token, log, progress):
             from survey import assist

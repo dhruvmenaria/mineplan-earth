@@ -612,3 +612,24 @@ def test_assist_scorecard_in_the_app(shell, tmp_path):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_grabcut_from_the_map_toolbar(shell, tmp_path):
+    """The toolbar's method choice reaches Assist: a GrabCut proposal is made through the worker and recorded as such."""
+    pytest.importorskip("cv2")
+    app = shell.app
+    img = SS.scene(tmp_path / "scene.tif")
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "gp" / "scene.mpsurvey"))
+        shell.show("survey_map")
+        mp = shell.pages["survey_map"]
+        mp.method.set("grabcut")
+        mp.assist((250, 150, 650, 450), [(320, 220)])
+        _pump(app)
+        pr = mp.proposal
+        assert pr and pr["method"] == "grabcut" and pr["params"]["method"] == "grabcut"
+        assert pr["metrics"]["grabcut"]["iterations"] >= 1 and "Assist proposal ready" in app.status.get()
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
