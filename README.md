@@ -1,5 +1,7 @@
 # MinePlan Earth
 
+[![Tests](https://github.com/dhruvmenaria/mineplan-earth/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/dhruvmenaria/mineplan-earth/actions/workflows/tests.yml)
+
 **Dhruv Menaria**
 
 **Moving to another PC:** follow [NEW_PC_SETUP.md](NEW_PC_SETUP.md). [Current integration status](docs/PROJECT_STATUS_20261215.md) records the reviewed changes and the unfinished large-file check. Original data and private saved decisions must be transferred separately.
@@ -584,6 +586,10 @@ Add `--layer "Year 1"` to limit export, `--fill` for transparent polygons, or `-
 
 The tests exercise real synthetic DXF extraction, known coordinate conversion, layer selection, elevation handling,
 KML/KMZ structure, cancellation, label filtering, and invalid-setting/geometry rejection. These do not establish field accuracy.
+
+Every push to `main` and every pull request runs the full suite on a clean Windows machine with Python 3.13 and the
+pinned profile (`.github/workflows/tests.yml`); results are under the repository's **Actions** tab. Tests that need
+private sample drawings skip there.
 
 The drone-survey tests (`tests/test_survey_core.py`, `tests/test_survey_ui.py`) need `requirements-survey.txt`; without
 rasterio they are skipped. They use small synthetic rasters whose colours encode their own pixel position, so crops,
