@@ -54,6 +54,7 @@ class MapView(tk.Canvas):
         self.page = page
         self.ss = None
         self.z, self.ox, self.oy = 0, 0.0, 0.0
+        self.q, self.tw = 0, 256                # zoom in quarter steps (4 per doubling) and tile size on screen
         self.items = {}                     # (z, tx, ty) -> (canvas item, PhotoImage)
         self.wanted = set()
         self.session_id = None
@@ -77,16 +78,16 @@ class MapView(tk.Canvas):
         self.bind("<ButtonPress-2>", lambda e: self._start_pan(e))
         self.bind("<B2-Motion>", self._motion_drag)
         self.bind("<MouseWheel>", self._wheel)
-        self.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, +1))
-        self.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, -1))
+        self.bind("<Button-4>", lambda e: self.zoom_q(e.x, e.y, +1))
+        self.bind("<Button-5>", lambda e: self.zoom_q(e.x, e.y, -1))
         self.bind("<Motion>", self._hover)
         self.bind("<Escape>", lambda e: self.page.cancel_edit() if self.editing else self.cancel_draft())
         self.bind("<BackSpace>", lambda e: self.delete_vertex() if self.editing else self.undo_vertex())
         self.bind("<Delete>", lambda e: self.delete_vertex() if self.editing else None)
         self.bind("<Return>", lambda e: self.page.save_edit() if self.editing else self.finish())
         self.edit = None
-        self.bind("<KeyPress-plus>", lambda e: self.zoom_at(self.winfo_width() / 2, self.winfo_height() / 2, +1))
-        self.bind("<KeyPress-minus>", lambda e: self.zoom_at(self.winfo_width() / 2, self.winfo_height() / 2, -1))
+        self.bind("<KeyPress-plus>", lambda e: self.zoom_q(self.winfo_width() / 2, self.winfo_height() / 2, +1))
+        self.bind("<KeyPress-minus>", lambda e: self.zoom_q(self.winfo_width() / 2, self.winfo_height() / 2, -1))
         self.after(self.POLL_MS, self._poll)
 
     # ------------------------------------------------------------------ source
@@ -123,7 +124,21 @@ class MapView(tk.Canvas):
 
     @property
     def scale(self):
-        return 2.0 ** self.z
+        """Screen pixels per source pixel: tiles of zoom level z (2^z) drawn at tw instead of 256 screen pixels. tw is a
+        whole number, so tiles meet without seams and clicks map exactly to this scale."""
+        return self.tw * 2.0 ** self.z / 256.0
+
+    def _set_q(self, q):
+        """Zoom in quarter steps: level z = q // 4 (tiles read there), drawn 2^((q mod 4) / 4) times larger. Returns
+        True when the zoom changed."""
+        from survey.tiles import MAX_ZOOM, min_zoom
+        info = self.ss.info
+        q = max(4 * (min_zoom(info.width, info.height) - 1), min(4 * MAX_ZOOM, int(q)))
+        z = q // 4
+        tw = int(round(256 * 2.0 ** ((q - 4 * z) / 4.0)))
+        changed = (q, z, tw) != (self.q, self.z, self.tw)
+        self.q, self.z, self.tw = q, z, tw
+        return changed
 
     def view_size(self):
         return max(1, self.winfo_width()), max(1, self.winfo_height())
@@ -141,12 +156,18 @@ class MapView(tk.Canvas):
         from survey.tiles import fit_zoom, plan_for
         if not (self.ss and self.ss.info):
             return
+        from survey.tiles import MAX_ZOOM
         info = self.ss.info
         w, h = self.view_size()
-        z = fit_zoom(info.width, info.height, w, h)
-        while z < 0 and plan_for(info, self.ss.pyramid, z)[0] == "needs-overviews":
-            z += 1
-        self.set_view(z, info.width / 2, info.height / 2)
+        q = 4 * fit_zoom(info.width, info.height, w, h)
+        while q < 4 * MAX_ZOOM:                     # the largest quarter step that still shows the whole image
+            k = 2.0 ** ((q + 1) / 4.0)
+            if info.width * k > w or info.height * k > h:
+                break
+            q += 1
+        while q < 0 and plan_for(info, self.ss.pyramid, q // 4)[0] == "needs-overviews":
+            q = (q // 4 + 1) * 4
+        self.set_q_view(q, info.width / 2, info.height / 2)
 
     def one_to_one(self):
         w, h = self.view_size()
@@ -154,30 +175,33 @@ class MapView(tk.Canvas):
         self.set_view(0, cx, cy)
 
     def set_view(self, z, cx, cy):
-        """Zoom z centred on source pixel (cx, cy)."""
-        from survey.tiles import MAX_ZOOM, min_zoom
+        """Whole zoom level z (2^z screen px per source px) centred on source pixel (cx, cy)."""
+        self.set_q_view(4 * int(z), cx, cy)
+
+    def set_q_view(self, q, cx, cy):
+        """Zoom q (quarter steps) centred on source pixel (cx, cy)."""
         if not (self.ss and self.ss.info):
             return
-        info = self.ss.info
-        z = max(min_zoom(info.width, info.height) - 1, min(MAX_ZOOM, int(z)))
         w, h = self.view_size()
-        if z != self.z:
+        if self._set_q(q):
             self.clear_tiles()
-        self.z = z
         self.ox, self.oy = cx - w / 2 / self.scale, cy - h / 2 / self.scale
         self.request()
 
     def zoom_at(self, sx, sy, dz):
+        """dz whole doublings about screen point (sx, sy)."""
+        self.zoom_q(sx, sy, 4 * dz)
+
+    def zoom_q(self, sx, sy, dq):
+        """dq quarter steps (×1.19 each) about screen point (sx, sy); the point under the pointer stays put. Zooming
+        within one level reuses its tiles (only drawn larger or smaller)."""
         if not (self.ss and self.ss.info):
             return
         x, y = self.screen_to_px(sx, sy)
-        from survey.tiles import MAX_ZOOM, min_zoom
-        nz = max(min_zoom(self.ss.info.width, self.ss.info.height) - 1, min(MAX_ZOOM, self.z + dz))
-        if nz == self.z:
+        if not self._set_q(self.q + dq):
             return
         self.clear_tiles()
-        self.z = nz
-        self.ox, self.oy = x - sx / self.scale, y - sy / self.scale     # the point under the pointer stays put
+        self.ox, self.oy = x - sx / self.scale, y - sy / self.scale
         self.request()
 
     def pan_by(self, dx, dy):
@@ -192,7 +216,7 @@ class MapView(tk.Canvas):
         self.request(overlay=False)
 
     def _wheel(self, e):
-        self.zoom_at(e.x, e.y, +1 if e.delta > 0 else -1)
+        self.zoom_q(e.x, e.y, +1 if e.delta > 0 else -1)
 
     # ------------------------------------------------------------------ tiles
     def request(self, overlay=True):
@@ -205,7 +229,9 @@ class MapView(tk.Canvas):
             return
         w, h = self.view_size()
         info = ss.info
-        keys = [(self.z,) + t for t in visible_tiles(self.z, self.ox, self.oy, w, h, info.width, info.height, margin=1)]
+        k = 256.0 / self.tw                         # the view in level-z screen units (tiles are drawn tw wide)
+        keys = [(self.z,) + t for t in visible_tiles(self.z, self.ox, self.oy, w * k, h * k, info.width, info.height,
+                                                      margin=1)]
         self.wanted = set(keys)
         for k in [k for k in self.items if k not in self.wanted]:
             self.delete(self.items.pop(k)[0])
@@ -241,7 +267,7 @@ class MapView(tk.Canvas):
                     old = self.items.pop(res.key, None)
                     if old:
                         self.delete(old[0])
-                    ph = _photo(self, res.rgb)
+                    ph = _photo(self, res.rgb, self.tw, nearest=res.key[0] >= 0)
                     s = span(res.key[0])
                     item = self.create_image((res.key[1] * s - self.ox) * self.scale, (res.key[2] * s - self.oy) * self.scale,
                                              image=ph, anchor="nw", tags=("tile",))
@@ -560,9 +586,14 @@ class MapView(tk.Canvas):
         self.page.add_feature(self.tool, pts)
 
 
-def _photo(master, rgb):
+def _photo(master, rgb, size=256, nearest=False):
+    """A Tk image of a tile, drawn `size` screen pixels wide: native pixels stay crisp (nearest), reduced levels are
+    smoothed (bilinear)."""
     from PIL import Image, ImageTk
-    return ImageTk.PhotoImage(Image.fromarray(rgb, "RGB"), master=master)
+    im = Image.fromarray(rgb, "RGB")
+    if size != im.width:
+        im = im.resize((size, size), Image.NEAREST if nearest else Image.BILINEAR)
+    return ImageTk.PhotoImage(im, master=master)
 
 
 # ---------------------------------------------------------------------------------------------- pages
@@ -890,12 +921,12 @@ class SurveyMapPage(Page):
         how, arg = plan_for(ss.info, ss.pyramid, self.view.z)
         src = {"native": "original, native pixels", "stored": "overview stored in the file", "direct": "original, reduced ×2",
                "needs-overviews": "needs display overviews"}.get(how) or f"display overview ×{arg['factor']}"
-        z = self.view.z
+        sc = self.view.scale
         g = ss.georef()
         sp = ss.info.pixel_spacing_m()
-        ground = f" ≈ {sp[0] * 2.0 ** -z:.3g} m" if (g and sp) else ""
-        self.zoom_lbl.configure(text=f"Zoom {'1:' + str(2 ** -z) if z <= 0 else str(2 ** z) + ':1'} · 1 screen px = "
-                                     f"{2.0 ** -z:g} image px{ground} · pixels from: {src}")
+        ground = f" ≈ {sp[0] / sc:.3g} m" if (g and sp) else ""
+        ratio = f"1:{1 / sc:.3g}" if sc < 1 else f"{sc:.3g}:1"
+        self.zoom_lbl.configure(text=f"Zoom {ratio} · 1 screen px = {1 / sc:.3g} image px{ground} · pixels from: {src}")
         self._banner()
 
     def _banner(self):
@@ -942,9 +973,9 @@ class SurveyMapPage(Page):
                 "polygon": "Click vertices; double-click or Enter closes the polygon."}
         self.set_status(tips[self.tool.get()])
 
-    def _zoom(self, dz):
+    def _zoom(self, dz):                            # the toolbar's − / +: half a doubling
         w, h = self.view.view_size()
-        self.view.zoom_at(w / 2, h / 2, dz)
+        self.view.zoom_q(w / 2, h / 2, 2 * dz)
 
     def add_feature(self, kind, pts):
         try:

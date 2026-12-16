@@ -5,7 +5,7 @@ package and the guided shell's *Drone survey* steps on branch `feat/survey-m1-vi
 [SURVEY_M1_20261215.md](SURVEY_M1_20261215.md) for what it does, the tests and the measured results on the new PC.
 Not in M1: a reviewed photography mask for annotated JPEGs (white or black areas stay image content), control-point
 fitting for unpositioned images (a world file plus an explicit CRS is the supported route), vertex editing (redraw),
-an imagery super-overlay.
+an imagery super-overlay. (Vertex editing and smooth quarter-step zoom were added on 16 December.)
 
 **M2, step 1** (branch `feat/survey-m2-assist`, on top of M1, not merged): weight-free box/click-assisted
 proposals with provenance, accept/reject/discard, rejections that never return, polygons with holes and their

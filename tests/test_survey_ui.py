@@ -478,3 +478,46 @@ def test_include_and_exclude_clicks_refine_the_pending_proposal(shell, tmp_path)
     page.assist_click(330, 330)                                       # no proposal pending: a plain click starts one
     _pump(app)
     assert page.proposal and page.proposal["prompt"]["seeds"] == [[330.0, 330.0]]
+
+
+def test_smooth_zoom_in_quarter_steps(shell, tmp_path):
+    """Quarter-step zoom: the point under the pointer stays put, four steps make one doubling, tiles are drawn exactly
+    as wide as the zoom says and meet without gaps, zooming within a level reads nothing new, Fit uses the largest
+    quarter step that fits."""
+    app = shell.app
+    img = SS.geotiff(tmp_path / "z.tif", width=3000, height=2000, striped=False, overviews=[2, 4, 8, 16])
+    shell.open_survey_image(str(img), project_path=str(tmp_path / "zp" / "z.mpsurvey"))
+    shell.show("survey_map")
+    page = shell.pages["survey_map"]
+    view = page.view
+    _show(app)
+    try:
+        _resize(app, 1366, 728)
+        view.fit()                                                                 # Fit at this window size
+        _pump(app, timeout=30, until=_all_tiles(view))
+        vw, vh = view.view_size()
+        k = 2.0 ** ((view.q + 1) / 4)
+        assert 3000 * view.scale <= vw + 1 and 2000 * view.scale <= vh + 1          # Fit: the whole image …
+        assert 3000 * k > vw or 2000 * k > vh                                      # … at the largest quarter step
+        view.set_view(0, 1500, 1000)
+        _pump(app, timeout=30, until=_all_tiles(view))
+        reads = view.ss.worker.stats["reads"]
+        before = view.screen_to_px(300, 200)
+        view.zoom_q(300, 200, +1)                                                  # one wheel notch
+        assert (view.z, view.tw) == (0, 304) and view.scale == pytest.approx(304 / 256)
+        assert view.screen_to_px(300, 200) == pytest.approx(before, abs=1e-9)      # the point under the pointer
+        _pump(app, timeout=30, until=_all_tiles(view))
+        assert view.ss.worker.stats["reads"] == reads                              # same level: tiles reused, not read
+        assert "1.19:1" in page.zoom_lbl.cget("text")
+        items = {k_: view.coords(it)[:2] for k_, (it, ph) in view.items.items()}
+        for (z, tx, ty), (x, y) in items.items():
+            assert view.items[(z, tx, ty)][1].width() == 304
+            if (z, tx + 1, ty) in items:
+                assert items[(z, tx + 1, ty)][0] - x == pytest.approx(304)        # no seam between tiles
+        view.zoom_q(300, 200, +3)                                                  # four steps: one doubling
+        assert (view.z, view.tw) == (1, 256) and view.scale == 2.0
+        page._zoom(-1)                                                             # the toolbar: half a doubling
+        assert view.q == 2 and view.scale == pytest.approx(2 ** 0.5, rel=2e-3)
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
