@@ -376,8 +376,19 @@ def test_vertex_editing_with_the_mouse(shell, tmp_path):
         _pump(app, settle=0.2)
         assert view.view_size()[1] > 200
         page.select(uid)
+        app.update()
+        tree_h, map_h = page.tree.winfo_height(), view.winfo_height()
         page.start_edit()
+        app.update()
         assert view.editing and page.edit_bar.winfo_manager() == "pack" and str(page.btn_edit["state"]) == "disabled"
+        # the edit bar sits above the map: the feature list keeps its height, the map gives up the room
+        assert page.tree.winfo_height() == tree_h and tree_h >= 110, (tree_h, page.tree.winfo_height())   # 3+ rows
+        assert 150 < view.winfo_height() < map_h
+        for btn in page.edit_bar.winfo_children()[1].winfo_children():
+            x = btn.winfo_rootx() - app.winfo_rootx()
+            y = btn.winfo_rooty() - app.winfo_rooty()
+            assert btn.winfo_ismapped() and 0 <= x and x + btn.winfo_width() <= app.winfo_width() + 1
+            assert 0 <= y and y + btn.winfo_height() <= app.winfo_height() + 1
 
         def drag(x0, y0, x1, y1):
             a, b = view.px_to_screen(x0, y0)

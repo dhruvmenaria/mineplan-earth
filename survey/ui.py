@@ -797,31 +797,6 @@ class SurveyMapPage(Page):
         self.zoom_lbl = ttk.Label(self, text="", style="Muted.TLabel", wraplength=1000, justify="left")
         self.zoom_lbl.pack(fill="x", anchor="w")
         self.banner = tk.Label(self, anchor="w", justify="left", wraplength=1000, padx=8, pady=4, bg="#fff4e5", fg="#7a3d00")
-        # a pending assisted proposal: what it is and the three decisions (shown only while one is pending)
-        self.prop_bar = tk.Frame(self, bg="#e8f0fb", padx=8, pady=4)
-        self.prop_text = tk.Label(self.prop_bar, anchor="w", justify="left", wraplength=640, bg="#e8f0fb", fg="#0d3c78")
-        self.prop_text.pack(side="left", fill="x", expand=True)
-        self.prop_reject = ttk.Button(self.prop_bar, text="Reject", command=lambda: self.decide("reject"))
-        self.prop_reject.pack(side="right", padx=2)
-        self.prop_discard = ttk.Button(self.prop_bar, text="Discard", command=lambda: self.decide("discard"))
-        self.prop_discard.pack(side="right", padx=2)
-        self.prop_accept = ttk.Button(self.prop_bar, text="Accept as draft", style="Soft.TButton",
-                                      command=lambda: self.decide("accept"))
-        self.prop_accept.pack(side="right", padx=2)
-        self.click_mode = tk.StringVar(value="new")
-        modes = tk.Frame(self.prop_bar, bg="#e8f0fb")
-        modes.pack(side="right", padx=(0, 10))
-        tk.Label(modes, text="Next click:", bg="#e8f0fb", fg="#0d3c78").pack(side="left")
-        for val, text in (("new", "New"), ("include", "+ Include"), ("exclude", "− Exclude")):
-            tk.Radiobutton(modes, text=text, value=val, variable=self.click_mode, bg="#e8f0fb",
-                           activebackground="#e8f0fb").pack(side="left")
-        # editing a feature's vertices (shown only while editing)
-        self.edit_bar = tk.Frame(self, bg="#f3e8f8", padx=8, pady=4)
-        self.edit_text = tk.Label(self.edit_bar, anchor="w", justify="left", wraplength=640, bg="#f3e8f8", fg="#4a148c")
-        self.edit_text.pack(side="left", fill="x", expand=True)
-        ttk.Button(self.edit_bar, text="Cancel", command=self.cancel_edit).pack(side="right", padx=2)
-        ttk.Button(self.edit_bar, text="Delete vertex", command=lambda: self.view.delete_vertex()).pack(side="right", padx=2)
-        ttk.Button(self.edit_bar, text="Save shape", style="Soft.TButton", command=self.save_edit).pack(side="right", padx=2)
         # fixed-height lines first, from the bottom: on a small screen the map shrinks, never these
         self.readout = ttk.Label(self, text="", style="Muted.TLabel")
         self.readout.pack(side="bottom", anchor="w", pady=(2, 0))
@@ -833,6 +808,37 @@ class SurveyMapPage(Page):
         split.add(left, weight=4)
         self.view = MapView(left, self)
         self.view.pack(fill="both", expand=True)
+        # The proposal and edit bars live in the MAP column, above the map: the map gets shorter while one is shown,
+        # the feature panel beside it keeps its full height (it used to be squeezed to its header).
+        # A pending assisted proposal: what it is (first row), the click choice and the three decisions (second row).
+        self.prop_bar = tk.Frame(left, bg="#e8f0fb", padx=8, pady=4)
+        self.prop_text = tk.Label(self.prop_bar, anchor="w", justify="left", wraplength=560, bg="#e8f0fb", fg="#0d3c78")
+        self.prop_text.pack(side="top", fill="x")
+        prow = tk.Frame(self.prop_bar, bg="#e8f0fb")
+        prow.pack(side="top", fill="x", pady=(4, 0))
+        self.click_mode = tk.StringVar(value="new")
+        tk.Label(prow, text="Next click:", bg="#e8f0fb", fg="#0d3c78").pack(side="left")
+        for val, text in (("new", "New"), ("include", "+ Include"), ("exclude", "− Exclude")):
+            tk.Radiobutton(prow, text=text, value=val, variable=self.click_mode, bg="#e8f0fb",
+                           activebackground="#e8f0fb").pack(side="left")
+        self.prop_reject = ttk.Button(prow, text="Reject", command=lambda: self.decide("reject"))
+        self.prop_reject.pack(side="right", padx=2)
+        self.prop_discard = ttk.Button(prow, text="Discard", command=lambda: self.decide("discard"))
+        self.prop_discard.pack(side="right", padx=2)
+        self.prop_accept = ttk.Button(prow, text="Accept as draft", style="Soft.TButton",
+                                      command=lambda: self.decide("accept"))
+        self.prop_accept.pack(side="right", padx=2)
+        # editing a feature's vertices: what to do (first row), Save shape / Delete vertex / Cancel (second row)
+        self.edit_bar = tk.Frame(left, bg="#f3e8f8", padx=8, pady=4)
+        self.edit_text = tk.Label(self.edit_bar, anchor="w", justify="left", wraplength=560, bg="#f3e8f8", fg="#4a148c")
+        self.edit_text.pack(side="top", fill="x")
+        erow = tk.Frame(self.edit_bar, bg="#f3e8f8")
+        erow.pack(side="top", fill="x", pady=(4, 0))
+        ttk.Button(erow, text="Cancel", command=self.cancel_edit).pack(side="right", padx=2)
+        ttk.Button(erow, text="Delete vertex", command=lambda: self.view.delete_vertex()).pack(side="right", padx=2)
+        ttk.Button(erow, text="Save shape", style="Soft.TButton", command=self.save_edit).pack(side="right", padx=2)
+        for bar, label in ((self.prop_bar, self.prop_text), (self.edit_bar, self.edit_text)):   # wrap to the column
+            bar.bind("<Configure>", lambda e, lab=label: lab.configure(wraplength=max(200, e.width - 20)))
         right = ttk.Frame(split, padding=(8, 0, 0, 0))
         split.add(right, weight=2)
         cols = ("name", "kind", "status", "measure")
@@ -961,7 +967,7 @@ class SurveyMapPage(Page):
             self.view.set_tool("pan")
         self.view.start_edit(f)
         if not self.edit_bar.winfo_ismapped():
-            self.edit_bar.pack(fill="x", after=self.zoom_lbl, pady=(2, 2))
+            self.edit_bar.pack(fill="x", before=self.view, pady=(0, 2))
         self.edit_changed()
         self._buttons()
         self.view.focus_set()
@@ -1092,7 +1098,7 @@ class SurveyMapPage(Page):
             "Shift+click adds an include point, Ctrl+click an exclude point."
             + ("\n" + " ".join(m["notes"]) if m.get("notes") else "")))
         if not self.prop_bar.winfo_ismapped():
-            self.prop_bar.pack(fill="x", after=self.zoom_lbl, pady=(2, 2))
+            self.prop_bar.pack(fill="x", before=self.view, pady=(0, 2))
 
     def decide(self, decision):
         pr = getattr(self, "proposal", None)
@@ -1169,16 +1175,18 @@ class SurveyMapPage(Page):
                     f"Not measured: the image is not positioned. In image pixels: "
                     + (f"length {geom.length:,.1f} px" if f.kind == "line" else f"area {geom.area:,.0f} px²"))
         m = g.measure(f.geometry())
+        crs = m.get("planar_crs", "").split(" (")[0]
         if "length_m" in m:
             short = f"{m['length_m']:,.2f} m"
-            extra = f"\nPlanar ({m['planar_crs']}): {m['planar_length_m']:,.2f} m" if "planar_length_m" in m else ""
+            first = f"Length {short} (geodesic)"
+            planar = f"planar {crs} {m['planar_length_m']:,.2f} m · " if "planar_length_m" in m else ""
         else:
             short = f"{m['area_m2'] / 1e4:,.4f} ha"
-            extra = (f"\nPlanar ({m['planar_crs']}): {m['planar_area_m2']:,.1f} m²" if "planar_area_m2" in m else "")
-            if long:
-                short = f"{m['area_m2']:,.1f} m² ({m['area_m2'] / 1e4:,.4f} ha), perimeter {m['perimeter_m']:,.2f} m"
-        return short if not long else (f"{short} — {m['method']}{extra}\nFrom the image's positioning; pixel spacing and "
-                                       "these digits are not survey accuracy.")
+            first = (f"{m['area_m2']:,.1f} m² ({m['area_m2'] / 1e4:,.4f} ha), perimeter {m['perimeter_m']:,.2f} m "
+                     "(geodesic)")
+            planar = f"planar {crs} {m['planar_area_m2']:,.1f} m² · " if "planar_area_m2" in m else ""
+        # two short lines: the panel's height belongs to the feature list
+        return short if not long else f"{first}\n{planar}from the image's positioning, not survey accuracy"
 
     def _buttons(self):
         f = None
