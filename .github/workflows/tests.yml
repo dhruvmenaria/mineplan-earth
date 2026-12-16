@@ -40,6 +40,12 @@ jobs:
           python -m pip install pytest -c constraints-windows-py313.txt
           python -m pip check
 
+      - name: A screen at least as large as the owner's (the layout tests check 1366 x 728)
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop; Write-Host "display set to 1920 x 1080" }
+          catch { Write-Host "Set-DisplayResolution failed: $_" }
+
       - name: Report the environment
         run: |
           python --version
