@@ -105,6 +105,7 @@ class SourceInfo:
     files: list                       # main file first, then sidecars GDAL used (.jgw, .aux.xml, .ovr…)
     software: str | None
     tags: dict = field(default_factory=dict)
+    palette: list | None = None       # colour map of a palette image: 256 × [r, g, b, a]
 
     # ------------------------------------------------------------------ derived
     @property
@@ -186,7 +187,10 @@ class SourceInfo:
         if self.implicit_overviews and not self.stored_overviews:
             ovr += f" (JPEG decoder scales {', '.join(str(f) for f in self.implicit_overviews)} only)"
         mask = {"alpha": f"alpha band {self.alpha_band}", "nodata": f"no-data value {self.nodata[0]}",
-                "mask": "mask band", "none": "none (every pixel counted as image)"}[self.mask_kind]
+                "mask": "mask band", "palette": "transparent colour-map entries",
+                "none": "none (every pixel counted as image)"}[self.mask_kind]
+        if self.palette and self.mask_kind != "palette":
+            mask += " (colour-map image)"
         rows = [("File", self.path), ("Size on disk", _size(self.size)),
                 ("Pixels", f"{self.width:,} × {self.height:,}  ({self.width * self.height / 1e6:,.0f} Mpx)"),
                 ("Bands", f"{self.count}: " + ", ".join(f"{ci} {dt}" for ci, dt in zip(self.colorinterp, self.dtypes))),
@@ -247,6 +251,15 @@ def _describe(ds, p, st, with_fingerprint, MaskFlags):
         mask_kind = "mask"
     else:
         mask_kind = "none"
+    palette = None
+    if ds.count == 1 and ci and ci[0] == "palette":
+        try:
+            cmap = ds.colormap(1)
+            palette = [list(cmap.get(i, (0, 0, 0, 255)))[:4] for i in range(max(256, max(cmap) + 1 if cmap else 0))][:65536]
+        except Exception:
+            palette = None
+        if palette and any(e[3] < 255 for e in palette) and mask_kind in ("none", "mask"):
+            mask_kind = "palette"
     colour = [i + 1 for i, c in enumerate(ci) if c != "alpha"]
     rgb = []
     for role in ("red", "green", "blue"):
@@ -307,7 +320,7 @@ def _describe(ds, p, st, with_fingerprint, MaskFlags):
         compression=ist.get("COMPRESSION") or (ds.compression.name if ds.compression else None),
         interleave=ist.get("INTERLEAVE"), photometric=ds.photometric.name if ds.photometric else ist.get("SOURCE_COLOR_SPACE"),
         predictor=ist.get("PREDICTOR"), files=files, software=tags.get("TIFFTAG_SOFTWARE"),
-        tags={k: v for k, v in tags.items() if len(str(v)) < 200})
+        tags={k: v for k, v in tags.items() if len(str(v)) < 200}, palette=palette)
 
 
 def same_source(info, path):

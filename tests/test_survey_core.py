@@ -285,8 +285,11 @@ def test_unreadable_strip_is_recorded_and_shown_not_hidden(tmp_path, striped):
     with rasterio.Env(**raster.READ_ENV):
         ts = tiles.TileSource(info, pyr, threads="1")
         bad = ts.read((0, 1, 1))                                    # rows 256–511 include row 333
-        assert bad.status == "error" and "rows 256–511" in bad.message
-        assert tuple(bad.rgb[5, 5]) in ((196, 40, 40), (255, 236, 236))   # hatched
+        assert bad.status == "partial" and "row(s) 333 (hatched)" in bad.message
+        assert all(tuple(px) in ((196, 40, 40), (255, 236, 236)) for px in bad.rgb[333 - 256, :240])   # only that row
+        exp = SS.pattern(240, 256, 256, 256)
+        good = [y for y in range(256) if y != 333 - 256]
+        assert (bad.rgb[good, :240, 0] == exp[0][good]).all() and (bad.rgb[good, :240, 1] == exp[1][good]).all()
         assert ts.read((0, 1, 0)).status == "ok" and ts.read((-1, 0, 0)).status == "ok"
         ts.close()
 

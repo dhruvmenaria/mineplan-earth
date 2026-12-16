@@ -37,7 +37,12 @@ EST_BYTES_PER_PIXEL = 0.28          # JPEG Q85 YCbCr aerial imagery + 1-bit mask
 
 
 def needs_overviews(info):
-    return not info.stored_overviews
+    """True when the file's own overviews (if any) do not reach down to one tile, so zooming out further would decode
+    a large part of the image every time."""
+    if not info.stored_overviews:
+        return True
+    f = max(info.stored_overviews)
+    return max(math.ceil(info.width / f), math.ceil(info.height / f)) > TILE
 
 
 def level_factors(width, height):
@@ -77,18 +82,44 @@ class Pyramid:
         """The matching complete cache under cache_root, or None (missing, incomplete or for another file)."""
         if not cache_root:
             return None
-        folder = Path(cache_root) / cache_key(info)
+        root = Path(cache_root)
+        found = cls._check(root / cache_key(info), info)
+        if found is not None:
+            return found
+        # a finished build whose final rename failed (a file briefly locked by another program) is adopted
+        for d in sorted(root.glob(f"{cache_key(info)}.building-*")):
+            found = cls._check(d, info)
+            if found is not None:
+                try:
+                    os.replace(d, root / cache_key(info))
+                    return cls._check(root / cache_key(info), info)
+                except OSError:
+                    return found
+        return None
+
+    @classmethod
+    def _check(cls, folder, info):
+        """The Pyramid in `folder` when its manifest is well formed, complete and for this exact file, else None
+        (a damaged or foreign manifest is ignored, never an error)."""
         try:
-            man = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            man = json.loads((Path(folder) / MANIFEST).read_text(encoding="utf-8"))
+            src = man["source"]
+            levels = man["levels"]
+            if not (isinstance(man, dict) and isinstance(src, dict) and isinstance(levels, list) and levels):
+                return None
+            if (man.get("format") != FORMAT or man.get("complete") is not True
+                    or src.get("fingerprint") != info.fingerprint or src.get("size") != info.size
+                    or src.get("mtime_ns") != info.mtime_ns
+                    or src.get("width") != info.width or src.get("height") != info.height):
+                return None
+            for l in levels:
+                if not (isinstance(l, dict) and all(isinstance(l.get(k), int) for k in ("factor", "width", "height"))
+                        and isinstance(l.get("file"), str) and l["file"] == Path(l["file"]).name
+                        and (Path(folder) / l["file"]).is_file()):
+                    return None
+            return cls(folder, man)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
-        src = man.get("source") or {}
-        if (man.get("format") != FORMAT or not man.get("complete") or src.get("fingerprint") != info.fingerprint
-                or src.get("size") != info.size or src.get("width") != info.width or src.get("height") != info.height):
-            return None
-        if not all((folder / l["file"]).is_file() for l in man["levels"]):
-            return None
-        return cls(folder, man)
 
     def level_for(self, factor):
         """The finest level whose factor does not exceed `factor` (None below the first level)."""
@@ -151,7 +182,7 @@ class _Level:
         self.ds.close()
 
 
-def build(info, cache_root, cancel=None, progress=None, log=None, gdal_cache_mb=512, threads="ALL_CPUS",
+def build(info, cache_root, cancel=None, progress=None, log=None, gdal_cache_mb=512, threads=2,
           band_rows=256, chunk_cols=8192, quality=JPEG_QUALITY, compress="JPEG"):
     """Build (or reuse) the display overviews of `info` under cache_root. Returns the Pyramid. cancel() raises to
     stop: the unfinished folder is removed. progress(fraction, text) and log(text) are told what happens.
@@ -255,10 +286,19 @@ def build(info, cache_root, cancel=None, progress=None, log=None, gdal_cache_mb=
                "seconds": round(time.perf_counter() - t0, 1), "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
                "note": "Reduced-resolution display levels only; native pixels are always read from the original."}
         (tmp / MANIFEST).write_text(json.dumps(man, indent=1), encoding="utf-8")
+        ok = True                                   # complete: from here on the folder is kept whatever happens
         if final.exists():
-            shutil.rmtree(final)
-        os.replace(tmp, final)
-        ok = True
+            shutil.rmtree(final, ignore_errors=True)
+        for attempt in range(6):                    # another program may hold a file briefly (antivirus, indexer)
+            try:
+                os.replace(tmp, final)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    say(f"Display overviews finished but the folder could not be renamed now; they are used from {tmp} "
+                        "and renamed later.")
+                    return Pyramid(tmp, man)
+                time.sleep(0.5 * (attempt + 1))
         say(f"Display overviews ready in {man['seconds']} s: {final}"
             + (f"; UNREADABLE rows {groups}" if groups else "") + (f"; {transient} transient read failure(s) retried" if transient else ""))
         return Pyramid(final, man)
@@ -316,7 +356,7 @@ def _remove_abandoned(root, key):
             pid = int(d.name.rsplit(".building-", 1)[1].split("-")[0])
         except (IndexError, ValueError):
             continue
-        if not _pid_alive(pid):
+        if not _pid_alive(pid) and not (d / MANIFEST).is_file():   # a complete one is adopted by find()
             shutil.rmtree(d, ignore_errors=True)
 
 

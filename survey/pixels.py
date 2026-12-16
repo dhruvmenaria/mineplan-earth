@@ -51,14 +51,14 @@ class Stretch:
         if info.stored_overviews:
             f = info.stored_overviews[-1]
             data = ds.read(bands, out_shape=(3, max(1, info.height // f), max(1, info.width // f)))
-            valid = ds.read_masks(1, out_shape=(max(1, info.height // f), max(1, info.width // f))) > 0
+            valid = ds.dataset_mask(out_shape=(max(1, info.height // f), max(1, info.width // f))) > 0
         else:
             rows = np.linspace(0, info.height - 1, min(sample_rows, info.height)).astype(int)
             parts, masks = [], []
             for r in rows:
                 try:
                     parts.append(ds.read(bands, window=Window(0, int(r), info.width, 1)))
-                    masks.append(ds.read_masks(1, window=Window(0, int(r), info.width, 1)) > 0)
+                    masks.append(ds.dataset_mask(window=Window(0, int(r), info.width, 1)) > 0)
                 except Exception:
                     continue
             if not parts:
@@ -80,17 +80,29 @@ def read_rgba(ds, info, window, out_shape=None, resampling=None, stretch=None):
     from rasterio.enums import Resampling
     rs = resampling if resampling is not None else Resampling.nearest
     shape = None if out_shape is None else tuple(int(v) for v in out_shape)
+    palette = getattr(info, "palette", None)
+    if palette:                                    # colour-map image: expand indices (never average them)
+        idx = ds.read(1, window=window, out_shape=shape, resampling=Resampling.nearest)
+        lut = np.asarray(palette, np.uint8)
+        px = lut[np.clip(idx, 0, len(lut) - 1).astype(np.intp)]
+        rgb, alpha = np.ascontiguousarray(np.moveaxis(px[..., :3], -1, 0)), np.ascontiguousarray(px[..., 3])
+        if any(v is not None for v in (getattr(info, "nodata", None) or [])):
+            alpha = np.minimum(alpha, ds.dataset_mask(window=window, out_shape=shape))
+        return rgb, alpha
     if info.mask_kind == "alpha" and info.alpha_band:
         idx = list(info.rgb_bands) + [info.alpha_band]
         data = ds.read(idx, window=window, out_shape=None if shape is None else (4,) + shape, resampling=rs)
         rgb, alpha = data[:3], data[3]
-        if alpha.dtype != np.uint8:                # a 16-bit alpha: full scale is the type's maximum
+        if alpha.dtype.kind == "f":                # float alpha: 0..1 when it never exceeds 1, else 0..255
+            a = np.nan_to_num(alpha.astype(np.float64), nan=0.0)
+            alpha = np.clip(a * 255.0 if (a.size and a.max() <= 1.0) else a, 0, 255).astype(np.uint8)
+        elif alpha.dtype != np.uint8:              # a 16-bit alpha: full scale is the type's maximum
             alpha = (alpha.astype(np.float64) * 255.0 / np.iinfo(alpha.dtype).max).astype(np.uint8)
     else:
         rgb = ds.read(list(info.rgb_bands), window=window, out_shape=None if shape is None else (3,) + shape,
                       resampling=rs)
-        if info.mask_kind in ("nodata", "mask"):
-            alpha = ds.read_masks(1, window=window, out_shape=shape, resampling=Resampling.nearest)
+        if info.mask_kind in ("nodata", "mask"):   # the DATASET mask: a pixel is image if any band has data
+            alpha = ds.dataset_mask(window=window, out_shape=shape)
         else:
             alpha = np.full(rgb.shape[1:], 255, np.uint8)
     if rgb.dtype != np.uint8:

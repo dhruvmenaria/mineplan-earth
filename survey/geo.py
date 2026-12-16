@@ -209,7 +209,13 @@ class Georef:
         also planar grid values when the CRS is projected in metres. Spacing/precision is not accuracy."""
         from pyproj import Geod
         g = Geod(ellps="WGS84")
+        from shapely.geometry import polygon as P
         ll = self.to_lonlat(geom)
+        if ll.geom_type == "Polygon":              # Geod sums signed ring areas: holes must wind against the outer ring
+            ll = P.orient(ll, 1.0)
+        elif ll.geom_type == "MultiPolygon":
+            from shapely.geometry import MultiPolygon
+            ll = MultiPolygon([P.orient(x, 1.0) for x in ll.geoms])
         out = {"method": "geodesic on the WGS84 ellipsoid"}
         if geom.geom_type in ("LineString", "MultiLineString"):
             out["length_m"] = g.geometry_length(ll)

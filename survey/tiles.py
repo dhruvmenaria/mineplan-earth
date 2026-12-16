@@ -70,13 +70,19 @@ def visible_tiles(z, ox, oy, view_w, view_h, width, height, margin=0):
     return sorted(tiles, key=lambda t: (t[0] + 0.5 - cx) ** 2 + (t[1] + 0.5 - cy) ** 2)
 
 
+def stored_reach(info):
+    """The largest reduction factor the file's own overviews serve well: their coarsest factor × DIRECT_MAX_FACTOR
+    (0 without stored overviews). Further out, a read would decode a large part of the coarsest overview."""
+    return max(info.stored_overviews) * DIRECT_MAX_FACTOR if info.stored_overviews else 0
+
+
 def plan_for(info, pyramid, z):
     """Where tile pixels at zoom z come from: ('native', 1), ('stored', f), ('level', level dict), ('direct', f) or
     ('needs-overviews', f). The same answer the worker uses, for the UI to explain the view."""
     if z >= 0:
         return "native", 1
     f = 2 ** -z
-    if info.stored_overviews:
+    if f <= stored_reach(info):
         return "stored", f
     if pyramid is not None and pyramid.level_for(f) is not None:
         return "level", pyramid.level_for(f)
@@ -113,7 +119,7 @@ class TileResult:
 class TileSource:
     """Reads tiles of one image. Owns its dataset handles: create, use and close it on one thread."""
 
-    def __init__(self, info, pyramid=None, threads="ALL_CPUS"):
+    def __init__(self, info, pyramid=None, threads=2):
         from survey.raster import open_read, thread_opts
         from survey.pixels import Stretch
         self.info, self.pyramid = info, pyramid
@@ -147,6 +153,9 @@ class TileSource:
 
     def plan(self, z):
         return plan_for(self.info, self.pyramid, z)
+
+    def _tolerant(self, *args):
+        return _tolerant_tile(self, *args)
 
     def read(self, key):
         from rasterio.enums import Resampling
@@ -194,12 +203,55 @@ class TileSource:
             except Exception as exc:                       # RasterioIOError: corrupt or unreadable data
                 last = exc
                 attempts += 1
+        if how in ("native", "direct"):                    # row by row: hatch only the rows that cannot be read
+            part = self._tolerant(key, c0, r0, c1, r1, sc, out_w, out_h, how, arg, t0)
+            if part is not None:
+                return part
         msg = str(getattr(last, "__cause__", None) or last).splitlines()[0][:200]
         full = np.empty((TILE, TILE, 3), np.uint8)
         full[:] = (220, 226, 229)
         full[:out_h, :out_w] = hatch(out_h, out_w)
         return TileResult(key, full, "error", f"Unreadable image data in source rows {int(r0):,}–{int(r1) - 1:,}: {msg}",
                           source=how, ms=(time.perf_counter() - t0) * 1000)
+
+
+def _tolerant_tile(src, key, c0, r0, c1, r1, sc, out_w, out_h, how, arg, t0):
+    """Native rows of the tile window read one by one; rows that cannot be decoded are hatched and named."""
+    from survey.pixels import composite, down2, hatch, read_rows_tolerant
+    c0, r0, c1, r1 = int(c0), int(r0), int(c1), int(r1)
+    try:
+        rgb, a, bad, _r = read_rows_tolerant(src._single(), src.info, c0, r0, c1 - c0, r1 - r0, stretch=src.stretch)
+    except Exception:
+        return None
+    if how == "direct":
+        f = int(arg)
+        while f > 1:
+            rgb, a = down2(rgb, a)
+            f //= 2
+    elif sc > 1:
+        k = int(sc)
+        rgb, a = rgb.repeat(k, axis=1).repeat(k, axis=2), a.repeat(k, axis=0).repeat(k, axis=1)
+    tile = composite(rgb[:, :out_h, :out_w], a[:out_h, :out_w], y0=int(r0 * sc), x0=int(c0 * sc))
+    for r in bad:                                  # the bad rows (in screen pixels) get the hatch, the rest stays
+        y0, y1 = int((r - r0) * sc), max(int((r - r0) * sc) + 1, int((r + 1 - r0) * sc))
+        y0, y1 = max(0, min(out_h, y0)), max(0, min(out_h, y1))
+        if y1 > y0:
+            tile[y0:y1] = hatch(y1 - y0, tile.shape[1])
+    full = np.empty((TILE, TILE, 3), np.uint8)
+    full[:] = (220, 226, 229)
+    full[:tile.shape[0], :tile.shape[1]] = tile[:TILE, :TILE]
+    if not bad:
+        return TileResult(key, full, "ok", source="native (row by row)", ms=(time.perf_counter() - t0) * 1000,
+                          retried=True)
+    groups = []
+    for r in bad:
+        if groups and r == groups[-1][1] + 1:
+            groups[-1][1] = r
+        else:
+            groups.append([r, r])
+    rows = ", ".join(f"{g0:,}" if g0 == g1 else f"{g0:,}–{g1:,}" for g0, g1 in groups)
+    return TileResult(key, full, "partial", f"Unreadable image data in source row(s) {rows} (hatched); the rest of the "
+                      "tile is shown.", source=how, ms=(time.perf_counter() - t0) * 1000)
 
 
 class _LevelInfoType:
@@ -215,7 +267,7 @@ _LevelInfo = _LevelInfoType()
 class TileWorker:
     """One background thread that reads tiles for one opened image (session_id)."""
 
-    def __init__(self, info, pyramid=None, session_id=0, gdal_cache_mb=512, tile_cache_mb=192, threads="ALL_CPUS"):
+    def __init__(self, info, pyramid=None, session_id=0, gdal_cache_mb=512, tile_cache_mb=192, threads=2):
         self.info, self.pyramid, self.session_id = info, pyramid, session_id
         self.gdal_cache_mb, self.threads = int(gdal_cache_mb), threads
         self.cache_budget = int(tile_cache_mb) * 2 ** 20
@@ -290,7 +342,8 @@ class TileWorker:
                         self.stats["max_read_ms"] = max(self.stats["max_read_ms"], res.ms)
                         self.stats["errors"] += res.status == "error"
                         self.stats["retried"] += res.retried
-                        if res.status in ("ok", "empty"):
+                        self.stats["errors"] += res.status == "partial"
+                        if res.status in ("ok", "empty", "partial"):     # a bad strip stays bad: keep the result
                             self._remember(key, res)
                         if self._stop:
                             break

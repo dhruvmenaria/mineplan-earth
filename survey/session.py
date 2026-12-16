@@ -134,7 +134,7 @@ class SurveySession:
         return bool(self.info and pyramid.needs_overviews(self.info) and self.pyramid is None)
 
     def settings(self):
-        s = {"gdal_cache_mb": raster.default_cache_mb(), "tile_cache_mb": 192, "threads": "ALL_CPUS"}
+        s = {"gdal_cache_mb": raster.default_cache_mb(), "tile_cache_mb": 192, "threads": 2}   # gentle on an unstable PC
         if self.project:
             s.update({k: v for k, v in self.project.settings.items() if k in s})
         return s

@@ -235,7 +235,7 @@ class MapView(tk.Canvas):
                         if res.status == "error" and res.key == ("worker",):
                             self.page.set_status(f"⚠ The image cannot be read: {res.message}")
                         continue
-                    if res.status == "error":
+                    if res.status in ("error", "partial"):
                         self.tile_errors[res.key] = res.message
                         self.page.set_status("⚠ " + res.message)
                     old = self.items.pop(res.key, None)
@@ -745,7 +745,7 @@ class SurveyPage(Page):
         from survey import pyramid as P
         ss = self.ss
         info = ss.info
-        if info.stored_overviews:
+        if info.stored_overviews and not P.needs_overviews(info):
             return f"Display: overviews stored in the file ({', '.join(map(str, info.stored_overviews))}) are used directly."
         if ss.pyramid is not None:
             m = ss.pyramid.manifest
@@ -1345,7 +1345,8 @@ class SurveyExportPage(Page):
             rb = le["readback"]
             self.result.configure(text=(f"✓ Exported {le['exported']} feature(s): {le['path']}\nRead back from disk: "
                                         f"{rb['checked']} checked, largest difference {rb.get('max_error_deg', 0):.1e}°. "
-                                        f"Report: {le.get('report', '—')}" + (f"\nGeoPackage: {le['gpkg']}" if le.get("gpkg") else "")),
+                                        f"Report: {le.get('report', '—')}" + (f"\nGeoPackage: {le['gpkg']}" if le.get("gpkg") else "")
+                                        + (f"\n⚠ Source image: {le.get('source_note')}" if le.get("source_state") not in (None, "ok") else "")),
                                   bg="#eaf7f3", fg="#0b5f57")
         else:
             self.result.configure(text="No export in this session yet.", bg="#eef5f6", fg="#18333b")

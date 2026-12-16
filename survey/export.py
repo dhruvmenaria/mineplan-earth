@@ -16,13 +16,15 @@ of the numbers is not survey accuracy, and features digitised on imagery are not
 """
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape as _xml_escape
 
 from survey import SURVEY_VERSION
 from survey.geo import PositioningRequired, georef
@@ -33,10 +35,26 @@ STYLE = {"draft": "ff0080ff", "accepted": "ff3cb371"}
 KIND_STYLE = {"point": "pt", "line": "ln", "polygon": "pg"}
 DISCLAIMER = ("Digitised by a reviewer on survey imagery. Not a surveyed, legal or lease boundary. Coordinates come "
               "from the image's positioning; their precision is not survey accuracy.")
+# XML 1.0 allows tab, LF, CR and everything from U+0020 except the surrogates and U+FFFE/U+FFFF
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff￾￿]")
+# shown in Google Earth's balloon: name and description only (not the raw pixel JSON kept in ExtendedData)
+_BALLOON = "<BalloonStyle><text><![CDATA[<b>$[name]</b><br/>$[description]]]></text></BalloonStyle>"
 
 
 class ExportResult(dict):
-    """path, format, exported, skipped (by status), readback {'ok', 'checked', 'max_error'}, report path."""
+    """path, format, exported, skipped (by status), readback {'ok', 'checked', 'max_error'}, report path,
+    source_state (ok / moved / changed) and source_note."""
+
+
+def xml_text(v):
+    """Text safe for an XML 1.0 text node or attribute: forbidden control characters removed, then escaped."""
+    return _xml_escape(_XML_BAD.sub("", str(v)), {'"': "&quot;"})
+
+
+def _html_block(lines):
+    """A KML <description> body: KML treats it as HTML, so each user value is HTML-escaped and lines are joined with
+    <br/>; the whole is put in CDATA (html.escape leaves no ']]>' inside)."""
+    return "<![CDATA[" + "<br/>".join(html.escape(_XML_BAD.sub("", str(x))) for x in lines if x) + "]]>"
 
 
 def _fmt(v):
@@ -73,6 +91,13 @@ def _measure_text(g, feat):
     return f"Area {m['area_m2']:.1f} m² ({m['area_m2'] / 1e4:.4f} ha), perimeter {m['perimeter_m']:.2f} m (geodesic)"
 
 
+def _ext_items(info, f):
+    return (("uid", f.uid), ("kind", f.kind), ("category", f.category), ("status", f.status),
+            ("reviewed", f.reviewed or ""), ("revision", f.revision), ("source_fingerprint", info.fingerprint),
+            ("origin", f.origin or "drawn by the reviewer"), ("pixel_coords", json.dumps(f.coords)),
+            ("pixel_holes", json.dumps(f.holes)))
+
+
 def build_kml(project, features, g):
     info = project.source
     pos = project.positioning
@@ -83,12 +108,13 @@ def build_kml(project, features, g):
             f"Accepted features: {len(features)}", f"Exported {time.strftime('%Y-%m-%d %H:%M')} by MinePlan Earth "
             f"survey {SURVEY_VERSION}", DISCLAIMER]
     out = ['<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document>',
-           f"<name>{escape(project.name)} — reviewed survey features</name><open>1</open>",
-           f"<description>{escape(chr(10).join(head))}</description>",
-           '<Style id="pt"><IconStyle><color>ff3cb371</color><scale>1.0</scale></IconStyle></Style>',
-           '<Style id="ln"><LineStyle><color>ff3cb371</color><width>3</width></LineStyle></Style>',
+           f"<name>{xml_text(project.name)} — reviewed survey features</name><open>1</open>",
+           f'<Snippet maxLines="1">{xml_text(f"{len(features)} accepted feature(s) — not survey accuracy")}</Snippet>',
+           f"<description>{_html_block(head)}</description>",
+           f'<Style id="pt"><IconStyle><color>ff3cb371</color><scale>1.0</scale></IconStyle>{_BALLOON}</Style>',
+           f'<Style id="ln"><LineStyle><color>ff3cb371</color><width>3</width></LineStyle>{_BALLOON}</Style>',
            '<Style id="pg"><LineStyle><color>ff3cb371</color><width>2</width></LineStyle>'
-           '<PolyStyle><color>4d3cb371</color></PolyStyle></Style>']
+           f'<PolyStyle><color>4d3cb371</color></PolyStyle>{_BALLOON}</Style>']
     for kind, title in (("point", "Points"), ("line", "Lines"), ("polygon", "Polygons")):
         group = [f for f in features if f.kind == kind]
         if not group:
@@ -97,14 +123,11 @@ def build_kml(project, features, g):
         for f in group:
             rings = _feature_rings(g, f)
             ll = rings[0]
-            desc = "\n".join(x for x in (f"Category: {f.category or '—'}", _measure_text(g, f),
-                                         f"Note: {f.note}" if f.note else "", f"Reviewed: {f.reviewed or '—'}",
-                                         DISCLAIMER) if x)
-            ext = "".join(f'<Data name="{k}"><value>{escape(str(v))}</value></Data>' for k, v in (
-                ("uid", f.uid), ("kind", f.kind), ("category", f.category), ("status", f.status),
-                ("reviewed", f.reviewed or ""), ("revision", f.revision), ("source_fingerprint", info.fingerprint),
-                ("origin", f.origin or "drawn by the reviewer"), ("pixel_coords", json.dumps(f.coords)),
-                ("pixel_holes", json.dumps(f.holes))))
+            measure = _measure_text(g, f)
+            desc = _html_block((f"Category: {f.category or '—'}", measure, f"Note: {f.note}" if f.note else "",
+                                f"Reviewed: {f.reviewed or '—'}", DISCLAIMER))
+            snippet = " · ".join(x for x in (f.category, measure) if x)
+            ext = "".join(f'<Data name="{k}"><value>{xml_text(v)}</value></Data>' for k, v in _ext_items(info, f))
             if kind == "point":
                 geo = f"<Point><altitudeMode>clampToGround</altitudeMode><coordinates>{_coords_text(ll)}</coordinates></Point>"
             elif kind == "line":
@@ -116,32 +139,34 @@ def build_kml(project, features, g):
                 geo = (f"<Polygon><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><outerBoundaryIs>"
                        f"<LinearRing><coordinates>{_coords_text(ll)}</coordinates></LinearRing></outerBoundaryIs>{inner}"
                        "</Polygon>")
-            out.append(f"<Placemark><name>{escape(f.name)}</name><description>{escape(desc)}</description>"
-                       f"<styleUrl>#{KIND_STYLE[kind]}</styleUrl><ExtendedData>{ext}</ExtendedData>{geo}</Placemark>")
+            out.append(f'<Placemark><name>{xml_text(f.name)}</name><Snippet maxLines="1">{xml_text(snippet)}</Snippet>'
+                       f"<description>{desc}</description><styleUrl>#{KIND_STYLE[kind]}</styleUrl>"
+                       f"<ExtendedData>{ext}</ExtendedData>{geo}</Placemark>")
         out.append("</Folder>")
     out.append("</Document></kml>")
     return "".join(out)
 
 
-def read_kml_features(path):
+def read_kml_features(path, details=False):
     """{uid: (kind, [(lon, lat), ...] outer/only ring, [inner rings])} parsed from a written .kml or .kmz (what is on
-    disk)."""
+    disk). With details=True each value has a fourth item: {'name': …, 'data': {ExtendedData name: value}}."""
     p = Path(path)
-    if p.suffix.lower() == ".kmz":
-        with zipfile.ZipFile(p) as z:
-            bad = z.testzip()
-            if bad:
-                raise SurveyError(f"{p.name}: CRC error in {bad}")
-            data = z.read("doc.kml")
-    else:
-        data = p.read_bytes()
-    root = ET.fromstring(data)
+    try:
+        if p.suffix.lower() == ".kmz":
+            with zipfile.ZipFile(p) as z:
+                bad = z.testzip()
+                if bad:
+                    raise SurveyError(f"{p.name}: CRC error in {bad}")
+                data = z.read("doc.kml")
+        else:
+            data = p.read_bytes()
+        root = ET.fromstring(data)
+    except (ET.ParseError, zipfile.BadZipFile, KeyError) as exc:
+        raise SurveyError(f"{p.name} is not a readable KML/KMZ: {exc}") from exc
     out = {}
     for pm in root.iter(NS + "Placemark"):
-        uid = None
-        for d in pm.iter(NS + "Data"):
-            if d.get("name") == "uid":
-                uid = d.findtext(NS + "value")
+        ext = {d.get("name"): (d.findtext(NS + "value") or "") for d in pm.iter(NS + "Data")}
+        uid = ext.get("uid")
         for tag, kind in (("Point", "point"), ("LineString", "line"), ("Polygon", "polygon")):
             el = pm.find(f".//{NS}{tag}")
             if el is not None:
@@ -154,26 +179,46 @@ def read_kml_features(path):
                     pts, inner = ring(el.find(f".//{NS}coordinates")), []
                 if uid in out:
                     raise SurveyError(f"{p.name}: feature {uid} appears twice")
-                out[uid] = (kind, pts, inner)
+                out[uid] = (kind, pts, inner, {"name": pm.findtext(NS + "name") or "", "data": ext}) if details \
+                    else (kind, pts, inner)
     return out
 
 
 def _replace_atomic(tmp, final):
-    os.replace(tmp, final)
+    try:
+        os.replace(tmp, final)
+    except PermissionError as exc:
+        raise SurveyError(f"{Path(final).name} cannot be replaced: it is open in another program (Google Earth, a GIS "
+                          "or a file viewer). Close it there, or export under another name.") from exc
+
+
+def _with_suffix(out_path, suffix):
+    """out_path with `suffix` appended unless it already ends with it (a dot inside the name is kept: 'Pit 1.5_…')."""
+    out = Path(out_path)
+    return out if out.suffix.lower() == suffix else out.with_name(out.name + suffix)
+
+
+def _source_state(project):
+    """(state, note). Changed georeferencing is refused: the features would be exported with a positioning the image
+    no longer declares."""
+    state, why = project.check_source()
+    if state == "georef-changed":
+        raise SurveyError(f"Export refused: {why}")
+    return state, why
 
 
 def export_kml(project, out_path, kmz=True, cancel=None):
     """Write accepted features to a KMZ (or KML) and read it back. Returns ExportResult. Raises PositioningRequired
-    when the project's image is not positioned, SurveyError when there is nothing accepted to export or the read-back
-    differs."""
+    when the project's image is not positioned, SurveyError when there is nothing accepted to export, the image now
+    declares other georeferencing, or the read-back differs."""
     g = georef(project.positioning)                  # PositioningRequired when not positioned
+    state, why = _source_state(project)
     feats = project.features("accepted")
     counts = project.counts()
     if not feats:
         raise SurveyError(f"No accepted features to export ({counts['draft']} draft, {counts['rejected']} rejected). "
                           "Accept the features to export in Map & review.")
-    out = Path(out_path)
-    out = out.with_suffix(".kmz" if kmz else ".kml")
+    out = _with_suffix(out_path, ".kmz" if kmz else ".kml")
     out.parent.mkdir(parents=True, exist_ok=True)
     text = build_kml(project, feats, g)
     if cancel is not None:
@@ -187,7 +232,7 @@ def export_kml(project, out_path, kmz=True, cancel=None):
                 z.writestr(zi, text.encode("utf-8"))
         else:
             tmp.write_bytes(text.encode("utf-8"))
-        rb = _readback(tmp, feats, g)
+        rb = _readback(tmp, feats, g, project.source)
         if not rb["ok"]:
             raise SurveyError(f"Read-back of {out.name} failed: {rb['problems'][:5]}")
         _replace_atomic(tmp, out)
@@ -195,19 +240,22 @@ def export_kml(project, out_path, kmz=True, cancel=None):
         if tmp.exists():
             tmp.unlink()
     res = ExportResult(path=str(out), format="kmz" if kmz else "kml", exported=len(feats),
-                       skipped={"draft": counts["draft"], "rejected": counts["rejected"]}, readback=rb)
+                       skipped={"draft": counts["draft"], "rejected": counts["rejected"]}, readback=rb,
+                       source_state=state, source_note=why)
     res["report"] = _report(project, out, res, g)
     return res
 
 
-def _readback(path, feats, g):
-    got = read_kml_features(path)
+def _readback(path, feats, g, info):
+    """Every accepted feature must be in the file once, with its kind, every ring (holes included, each still at least
+    a valid ring after rounding), its coordinates within 1e-9°, its name and its ExtendedData values."""
+    got = read_kml_features(path, details=True)
     problems, worst = [], 0.0
     for f in feats:
         if f.uid not in got:
             problems.append(f"{f.uid} missing")
             continue
-        kind, pts, inner = got[f.uid]
+        kind, pts, inner, det = got[f.uid]
         want = _feature_rings(g, f)
         have = [pts] + inner
         if kind != f.kind or [len(r) for r in have] != [len(r) for r in want]:
@@ -216,6 +264,13 @@ def _readback(path, feats, g):
         for hr, wr in zip(have, want):
             for (a, b), (c, d) in zip(hr, wr):
                 worst = max(worst, abs(a - c), abs(b - d))
+        if kind == "polygon" and any(len(set(r)) < 3 for r in have):
+            problems.append(f"{f.uid}: a ring collapses to fewer than 3 distinct positions at 9 decimals")
+        if det["name"] != _XML_BAD.sub("", f.name):
+            problems.append(f"{f.uid}: name {det['name']!r} differs")
+        for k, v in _ext_items(info, f):
+            if det["data"].get(k) != _XML_BAD.sub("", str(v)):
+                problems.append(f"{f.uid}: {k} differs")
     extra = set(got) - {f.uid for f in feats}
     if extra:
         problems.append(f"unexpected features {sorted(extra)[:5]}")
@@ -225,13 +280,15 @@ def _readback(path, feats, g):
 
 
 def export_gpkg(project, out_path):
-    """Accepted features in the SOURCE CRS as a GeoPackage layer (with review attributes), read back after writing."""
+    """Accepted features in the SOURCE CRS as a GeoPackage layer (with review attributes), read back after writing:
+    feature count, CRS, geometry (Hausdorff ≤ 1e-6 CRS units) and the review attributes."""
     import geopandas as gpd
     g = georef(project.positioning)
+    state, why = _source_state(project)
     feats = project.features("accepted")
     if not feats:
         raise SurveyError("No accepted features to export.")
-    out = Path(out_path).with_suffix(".gpkg")
+    out = _with_suffix(out_path, ".gpkg")
     out.parent.mkdir(parents=True, exist_ok=True)
     rows = [{"uid": f.uid, "kind": f.kind, "name": f.name, "category": f.category, "note": f.note, "status": f.status,
              "reviewed": f.reviewed or "", "revision": f.revision, "pixel_coords": json.dumps(f.coords),
@@ -249,26 +306,39 @@ def export_gpkg(project, out_path):
                 part.to_file(tmp, layer=f"accepted_{kind}s", driver="GPKG", engine="pyogrio")
         back = 0
         worst = 0.0
+        problems = []
         import pyogrio
+        by_uid = {x["uid"]: x for x in rows}
         for layer, _gt in pyogrio.list_layers(tmp):
             r = gpd.read_file(tmp, layer=layer, engine="pyogrio")
             back += len(r)
-            for uid, geom in zip(r["uid"], r.geometry):
-                exp = next(x for x in rows if x["uid"] == uid)["geometry"]
-                worst = max(worst, geom.hausdorff_distance(exp))
-        if back != len(feats) or worst > 1e-6:
-            raise SurveyError(f"GeoPackage read-back failed: {back} of {len(feats)} features, difference {worst:.3g}")
+            if r.crs is None or not r.crs.equals(g.crs):
+                problems.append(f"{layer}: CRS differs")
+            for _, rec in r.iterrows():
+                exp = by_uid.get(rec["uid"])
+                if exp is None:
+                    problems.append(f"unexpected {rec['uid']}")
+                    continue
+                worst = max(worst, rec.geometry.hausdorff_distance(exp["geometry"]))
+                for k in ("name", "category", "note", "status", "pixel_coords", "pixel_holes", "origin"):
+                    if str(rec[k]) != str(exp[k]):
+                        problems.append(f"{rec['uid']}: {k} differs")
+                if int(rec["revision"]) != int(exp["revision"]):
+                    problems.append(f"{rec['uid']}: revision differs")
+        if back != len(feats) or worst > 1e-6 or problems:
+            raise SurveyError(f"GeoPackage read-back failed: {back} of {len(feats)} features, difference {worst:.3g}, "
+                              f"{problems[:5]}")
         _replace_atomic(tmp, out)
     finally:
         if tmp.exists():
             tmp.unlink()
-    return ExportResult(path=str(out), format="gpkg", exported=len(feats), readback={"ok": True, "checked": back,
-                                                                                    "max_error_crs_units": worst})
+    return ExportResult(path=str(out), format="gpkg", exported=len(feats), source_state=state, source_note=why,
+                        readback={"ok": True, "checked": back, "max_error_crs_units": worst})
 
 
 def _report(project, out, res, g):
     info = project.source
-    state, why = project.check_source()
+    state, why = res.get("source_state"), res.get("source_note")
     rep = {"export": str(out), "format": res["format"], "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "survey_version": SURVEY_VERSION, "project": str(project.path),
            "source": {"path": info.path, "name": info.name, "size": info.size, "fingerprint": info.fingerprint,
@@ -283,4 +353,4 @@ def _report(project, out, res, g):
     return str(path)
 
 
-__all__ = ["export_kml", "export_gpkg", "read_kml_features", "PositioningRequired", "ExportResult"]
+__all__ = ["export_kml", "export_gpkg", "read_kml_features", "PositioningRequired", "ExportResult", "xml_text"]

@@ -114,8 +114,13 @@ def validate_holes(outer, holes, width, height):
     return out
 
 
+MIN_AREA_PX = 0.01                  # smaller shapes collapse when written with 9 decimals of a degree
+MIN_EDGE_PX = 1e-3
+
+
 def validate(kind, coords, width, height):
     """Raise SurveyError unless `coords` make a valid feature of `kind` inside a width × height image."""
+    from shapely.geometry import LineString
     if kind not in KINDS:
         raise SurveyError(f"Unknown feature kind {kind!r}.")
     try:
@@ -136,7 +141,7 @@ def validate(kind, coords, width, height):
             raise SurveyError("A point has exactly one coordinate.")
         return pts
     if kind == "line":
-        if len(distinct) < 2:
+        if len(distinct) < 2 or LineString(distinct).length < MIN_EDGE_PX:
             raise SurveyError("A line needs at least two different vertices.")
         return distinct
     if len(distinct) > 1 and distinct[0] == distinct[-1]:
@@ -145,8 +150,8 @@ def validate(kind, coords, width, height):
         raise SurveyError("A polygon needs at least three different vertices.")
     from shapely.geometry import Polygon
     poly = Polygon(distinct)
-    if poly.area <= 0:
-        raise SurveyError("The polygon has no area (its vertices are in a line).")
+    if poly.area < MIN_AREA_PX:
+        raise SurveyError("The polygon has (almost) no area: its vertices are in a line or within a hundredth of a pixel.")
     if not poly.is_valid:
         from shapely.validation import explain_validity
         raise SurveyError(f"The polygon is not valid ({explain_validity(poly)}): its edges must not cross.")
