@@ -790,8 +790,10 @@ class SurveyMapPage(Page):
                           ("−", lambda: self._zoom(-1)), ("+", lambda: self._zoom(+1))):
             ttk.Button(bar, text=text, width=4 if len(text) < 3 else None, command=cmd).pack(side="left", padx=2)
         ttk.Label(bar, text="Assist similarity").pack(side="left", padx=(12, 4))
-        self.tolerance = tk.StringVar(value="22")
-        ttk.Spinbox(bar, from_=4, to=80, increment=2, width=4, textvariable=self.tolerance).pack(side="left")
+        self.tolerance = tk.StringVar(value="10")          # colour distance in CIELAB, brightness counting half
+        ttk.Spinbox(bar, from_=2, to=60, increment=1, width=4, textvariable=self.tolerance).pack(side="left")
+        self.shadow = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="Shadow-tolerant", variable=self.shadow).pack(side="left", padx=(8, 0))
         self.zoom_lbl = ttk.Label(self, text="", style="Muted.TLabel", wraplength=1000, justify="left")
         self.zoom_lbl.pack(fill="x", anchor="w")
         self.banner = tk.Label(self, anchor="w", justify="left", wraplength=1000, padx=8, pady=4, bg="#fff4e5", fg="#7a3d00")
@@ -1037,10 +1039,13 @@ class SurveyMapPage(Page):
         try:
             tol = float(self.tolerance.get())
         except ValueError:
-            self.set_status("Assist similarity must be a number (4–80).")
+            self.set_status("Assist similarity must be a number (2–60).")
             return
         info, pyr, proj_path = ss.info, ss.pyramid, ss.project.path
         params = {"tolerance": max(1.0, min(200.0, tol))}
+        if self.shadow.get():                       # brightness counts half: lit and shaded parts of one material
+            from survey.assist import SHADOW_TOLERANT
+            params["lightness_weight"] = SHADOW_TOLERANT
 
         def work(token, log, progress):
             from survey import assist
@@ -1079,8 +1084,10 @@ class SurveyMapPage(Page):
             from shapely.geometry import Polygon
             size = f"{g.measure(Polygon(pr['outer'], pr['holes'] or None))['area_m2']:,.1f} m²"
         self.prop_text.configure(text=(
-            f"Proposal ({pr['method']} v{pr['method_version']}, similarity {pr['params']['tolerance']:g}): {size}, "
-            f"{m['holes']} hole(s), {len(pr['prompt']['seeds'])} include / {len(pr['prompt'].get('exclude', []))} "
+            f"Proposal ({pr['method']} v{pr['method_version']}, similarity {pr['params']['tolerance']:g}"
+            f"{', shadow-tolerant' if pr['params'].get('lightness_weight', 1.0) < 1.0 else ''}): {size}, "
+            f"{m['holes']} hole(s), {m.get('vertices', 0):,} vertices, {len(pr['prompt']['seeds'])} include / "
+            f"{len(pr['prompt'].get('exclude', []))} "
             f"exclude point(s), from {m['pixels_from']}. A shape from colour similarity — not what the material is. "
             "Shift+click adds an include point, Ctrl+click an exclude point."
             + ("\n" + " ".join(m["notes"]) if m.get("notes") else "")))
@@ -1090,6 +1097,11 @@ class SurveyMapPage(Page):
     def decide(self, decision):
         pr = getattr(self, "proposal", None)
         if not pr or self.app.busy:
+            return
+        nv = pr["metrics"].get("vertices", 0)
+        if decision == "accept" and nv > 2000 and not messagebox.askyesno(
+                "Many vertices", f"This proposal has {nv:,} vertices, which is hard to edit and slow to review. Accept it "
+                "anyway? (A lower similarity or a tighter box usually gives a simpler outline.)", parent=self):
             return
         try:
             fid = self.ss.project.decide_proposal(pr["uid"], decision, category=self.f_cat.get() if decision == "accept" else "")

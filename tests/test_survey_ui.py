@@ -328,7 +328,7 @@ def test_assisted_proposal_accept_reject_and_resume_in_the_app(shell, tmp_path):
     _pump(app)
     pr = page.proposal
     assert pr is not None and pr["status"] == "pending" and page.prop_bar.winfo_manager() == "pack"
-    assert "colour-region v1" in page.prop_text.cget("text") and "not what the material is" in page.prop_text.cget("text")
+    assert "colour-region v2" in page.prop_text.cget("text") and "not what the material is" in page.prop_text.cget("text")
     assert "m²" in page.prop_text.cget("text")                        # positioned: the area in square metres
     page.decide("accept")
     feats = shell.survey.project.features()
@@ -443,7 +443,7 @@ def test_include_and_exclude_clicks_refine_the_pending_proposal(shell, tmp_path)
     page = shell.pages["survey_map"]
     page.tool.set("assist")
     page._tool()
-    page.tolerance.set("22")                                          # not whatever an earlier test left
+    page.tolerance.set("10")                                          # the default, not whatever an earlier test left
     page.click_mode.set("new")
     page.assist((250, 150, 650, 450), [(320, 220)])
     _pump(app)
