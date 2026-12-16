@@ -2081,7 +2081,7 @@ class SurveyExportPage(Page):
         r = ttk.Frame(self)
         r.pack(anchor="w", pady=(8, 0))
         self.fmt = tk.StringVar(value="kmz")
-        for v, t in (("kmz", "KMZ (Google Earth)"), ("kml", "KML (plain text)")):
+        for v, t in (("kmz", "KMZ (Google Earth)"), ("kml", "KML (plain text)"), ("dxf", "DXF (CAD, planar)")):
             ttk.Radiobutton(r, text=t, value=v, variable=self.fmt).pack(side="left", padx=(0, 12))
         self.gpkg = tk.BooleanVar(value=False)
         ttk.Checkbutton(r, text="Also a GeoPackage in the source CRS", variable=self.gpkg).pack(side="left")
@@ -2136,15 +2136,26 @@ class SurveyExportPage(Page):
         le = ss.last_export
         if le:
             rb = le["readback"]
-            self.result.configure(text=(f"✓ Exported {le['exported']} feature(s): {le['path']}\nRead back from disk: "
-                                        f"{rb['checked']} checked, largest difference {rb.get('max_error_deg', 0):.1e}°. "
-                                        f"Report: {le.get('report', '—')}" + (f"\nGeoPackage: {le['gpkg']}" if le.get("gpkg") else "")
-                                        + (f"\n⚠ Source image: {le.get('source_note')}" if le.get("source_state") not in (None, "ok") else "")),
+            dxf = le["format"] == "dxf"
+            diff = (f"{rb.get('max_error_crs_units', 0):.1e} units of {le.get('crs', 'the CRS')}" if dxf
+                    else f"{rb.get('max_error_deg', 0):.1e}°")
+            lines = [f"✓ Exported {le['exported']} feature(s): {le['path']}",
+                     f"Read back from disk: {rb['checked']} checked, largest difference {diff}."]
+            if dxf:
+                lines.append(f"Layers: {', '.join(le.get('layers', []))}. Z = 0 (no heights). CRS {le.get('crs')} "
+                             f"(also in {Path(le['prj']).name})." + (f" {le['crs_note']}" if le.get("crs_note") else ""))
+            lines.append(f"Report: {le.get('report', '—')}")
+            if le.get("gpkg"):
+                lines.append(f"GeoPackage: {le['gpkg']}")
+            if le.get("source_state") not in (None, "ok"):
+                lines.append(f"⚠ Source image: {le.get('source_note')}")
+            self.result.configure(text="\n".join(lines),
                                   bg="#eaf7f3", fg="#0b5f57")
         else:
             self.result.configure(text="No export in this session yet.", bg="#eef5f6", fg="#18333b")
         self.open_folder.configure(state="normal" if le else "disabled")
-        self.open_file.configure(state="normal" if le else "disabled")
+        self.open_file.configure(state="normal" if le else "disabled",
+                                 text="Open the DXF" if (le and le["format"] == "dxf") else "Open in Google Earth")
 
     def primary(self):
         ss = self.ss
@@ -2166,11 +2177,15 @@ class SurveyExportPage(Page):
 
         def work(token, log, progress):
             from survey.export import export_gpkg, export_kml
+            from survey.export_dxf import export_dxf
             from survey.store import Project
             proj = Project.open(proj_path)          # a connection owned by this worker thread
             try:
                 token.check()
-                res = export_kml(proj, out, kmz=fmt == "kmz", cancel=token.check)
+                if fmt == "dxf":
+                    res = export_dxf(proj, out, cancel=token.check)
+                else:
+                    res = export_kml(proj, out, kmz=fmt == "kmz", cancel=token.check)
                 if gpkg:
                     token.check()
                     res["gpkg"] = export_gpkg(proj, out)["path"]

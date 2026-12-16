@@ -694,3 +694,31 @@ def test_control_points_in_the_app(shell, tmp_path, monkeypatch):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_dxf_export_from_the_export_page(shell, tmp_path):
+    """DXF is offered beside KMZ/KML: accepted features are exported through the worker, read back, and the page
+    names the layers, the CRS and that Z is 0."""
+    app = shell.app
+    img = SS.geotiff(tmp_path / "d.tif", width=1200, height=900)
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "dp" / "d.mpsurvey"))
+        ss = shell.survey
+        u = ss.project.add_feature("polygon", [[100, 100], [500, 100], [500, 400]], name="Dump", category="stockpile (candidate)")
+        ss.project.set_status(u, "accepted")
+        shell.show("survey_export")
+        exp = shell.pages["survey_export"]
+        exp.fmt.set("dxf")
+        shell.refresh()
+        assert shell.primary_btn.cget("text") == "Export DXF"
+        shell._primary()
+        _pump(app)
+        le = ss.last_export
+        assert le and le["format"] == "dxf" and le["readback"]["ok"] and Path(le["path"]).suffix == ".dxf"
+        text = exp.result.cget("text")
+        assert "MP_STOCKPILE_(CANDIDATE)" in text and "Z = 0" in text and "EPSG:32643" in text
+        assert exp.open_file.cget("text") == "Open the DXF"
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
