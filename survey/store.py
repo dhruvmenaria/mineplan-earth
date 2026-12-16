@@ -26,6 +26,7 @@ from survey.raster import SourceInfo, SurveyError, same_source
 
 SCHEMA_VERSION = 2                # 2: polygon holes, feature origin, proposals (M2); version 1 files are migrated
 SUFFIX = ".mpsurvey"
+MAX_SCORECARDS = 30
 KINDS = ("point", "line", "polygon")
 STATUSES = ("draft", "accepted", "rejected")
 CATEGORIES = ("road / track", "structure", "vegetation", "disturbed / excavated ground", "water (candidate)",
@@ -396,6 +397,41 @@ class Project:
         with self._tx():
             self.con.execute("DELETE FROM features WHERE uid=?", (uid,))
             self._log(uid, "delete", {"before": f.to_dict()})
+
+    # ------------------------------------------------------------------ reference outlines and scorecards (M2)
+    # Kept in `meta` (no schema change): the uids of hand-drawn polygons marked as references, and past scorecard
+    # runs (newest last, at most MAX_SCORECARDS).
+    def references(self):
+        """Hand-drawn polygons marked as reference outlines, in drawing order (deleted features drop out)."""
+        uids = set(self.get("reference_uids", []) or [])
+        return [f for f in self.features() if f.uid in uids]
+
+    def is_reference(self, uid):
+        return uid in set(self.get("reference_uids", []) or [])
+
+    def set_reference(self, uid, on=True):
+        """Mark (or unmark) a feature as a reference outline for the Assist scorecard. Only polygons drawn by hand
+        can be references: an outline that came from Assist would score Assist against itself."""
+        f = self.feature(uid)
+        if on and f.kind != "polygon":
+            raise SurveyError("Only a polygon can be a reference outline (Assist proposes polygons).")
+        if on and f.origin:
+            raise SurveyError("This polygon came from an Assist proposal, so it cannot be a reference: Assist would be "
+                              "scored against its own output. Draw the reference by hand with the Polygon tool.")
+        uids = [u for u in (self.get("reference_uids", []) or []) if u != uid] + ([uid] if on else [])
+        with self._tx():
+            self._set("reference_uids", uids)
+            self._log(uid, "reference", {"on": bool(on)})
+
+    def add_scorecard(self, run):
+        runs = (self.get("scorecards", []) or []) + [run]
+        with self._tx():
+            self._set("scorecards", runs[-MAX_SCORECARDS:])
+            self._log(None, "scorecard", {"id": run.get("id"), "method": run.get("method"),
+                                          "summary": run.get("summary", {}).get("overall")})
+
+    def scorecards(self):
+        return self.get("scorecards", []) or []
 
     # ------------------------------------------------------------------ proposals (M2)
     def add_proposal(self, rec):

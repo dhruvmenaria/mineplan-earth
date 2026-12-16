@@ -6,6 +6,7 @@ the previous one). Long work (building display overviews, exporting) runs throug
 """
 from __future__ import annotations
 
+import json
 import math
 import time
 import tkinter as tk
@@ -17,6 +18,7 @@ from survey import available
 
 TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"))
 PROPOSAL_COLOUR = "#1565c0"
+COMPARE_COLOUR = "#00b8d4"          # an outline Assist made in a scorecard run (cyan, dotted)
 EDIT_COLOUR = "#7b1fa2"
 COLOURS = {"draft": "#f28c28", "accepted": "#1f9d55", "rejected": "#8a8a8a"}
 
@@ -103,6 +105,7 @@ class MapView(tk.Canvas):
         self.draft = []
         self.selected = None
         self.proposal = None                     # never show another image's proposal
+        self.compare = None
         self.edit = None
         worker = ss.worker if ss else None
         self.session_id = worker.session_id if worker else None
@@ -216,6 +219,7 @@ class MapView(tk.Canvas):
         self.move("feat", dx, dy)
         self.move("draft", dx, dy)
         self.move("proposal", dx, dy)
+        self.move("compare", dx, dy)
         self.move("edit", dx, dy)
         self.move("assistbox", dx, dy)
         self.request(overlay=False)
@@ -294,11 +298,13 @@ class MapView(tk.Canvas):
         self.delete("feat")
         self.delete("draft")
         self.delete("proposal")
+        self.delete("compare")
         for f in self.features:
             if self.editing and f.uid == self.edit["uid"]:
                 continue                         # shown by the edit overlay instead
             self._draw_feature(f)
         self._draw_proposal()
+        self._draw_compare()
         self._draw_draft()
         self._draw_edit()
 
@@ -306,6 +312,25 @@ class MapView(tk.Canvas):
         self.proposal = proposal
         self.delete("proposal")
         self._draw_proposal()
+
+    def set_compare(self, compare):
+        """Show (or clear, None) an outline Assist made in a scorecard run: {'uid', 'outer', 'holes', 'seed'}."""
+        self.compare = compare
+        self.delete("compare")
+        self._draw_compare()
+
+    def _draw_compare(self):
+        cp = getattr(self, "compare", None)
+        if not cp:
+            return
+        for ring in [cp["outer"]] + list(cp.get("holes") or []):
+            pts = [v for x, y in ring for v in self.px_to_screen(x, y)]
+            if len(pts) >= 6:
+                self.create_polygon(*pts, outline=COMPARE_COLOUR, fill="", width=2, dash=(4, 3), tags=("compare",))
+        if cp.get("seed"):
+            sx, sy = self.px_to_screen(*cp["seed"])
+            self.create_oval(sx - 6, sy - 6, sx + 6, sy + 6, fill=COMPARE_COLOUR, outline="white", width=2,
+                             tags=("compare",))
 
     def _draw_proposal(self):
         pr = getattr(self, "proposal", None)
@@ -968,8 +993,11 @@ class SurveyMapPage(Page):
         self.btn_delete = ttk.Button(btns, text="Delete", command=self.delete, style="Danger.TButton")
         self.btn_zoom = ttk.Button(btns, text="Zoom to", command=self.zoom_to)
         self.btn_edit = ttk.Button(btns, text="Edit shape", command=self.start_edit)
+        # the eighth cell of the button grid (no extra row: the list keeps its height on small screens)
+        self.f_ref = tk.BooleanVar(value=False)
+        self.ref_chk = ttk.Checkbutton(btns, text="Reference ★", variable=self.f_ref, command=self.toggle_reference)
         for i, b in enumerate((self.btn_save, self.btn_accept, self.btn_reject, self.btn_edit, self.btn_draft,
-                               self.btn_delete, self.btn_zoom)):
+                               self.btn_delete, self.btn_zoom, self.ref_chk)):
             b.grid(row=i // 4, column=i % 4, sticky="ew", padx=1, pady=1)
         for c in range(4):
             btns.columnconfigure(c, weight=1)
@@ -1255,11 +1283,15 @@ class SurveyMapPage(Page):
             self.f_name.set(f.name)
             self.f_cat.set(f.category)
             self.f_note.set(f.note)
+            self.f_ref.set(self.ss.project.is_reference(f.uid))
             self.measure.configure(text=self._measure_text(f, long=True))
         else:
             self.f_name.set("")
             self.f_note.set("")
+            self.f_ref.set(False)
             self.measure.configure(text="")
+        if self.view.compare and self.view.compare.get("uid") != self.selected:
+            self.view.set_compare(None)             # a scorecard outline belongs to its reference only
         self.view.set_features(self.view.features, self.selected)
         self._buttons()
 
@@ -1304,6 +1336,21 @@ class SurveyMapPage(Page):
         self.btn_delete.configure(state=st(f))
         self.btn_zoom.configure(state=st(f))
         self.btn_edit.configure(state=st(f and not self.view.editing))
+        self.ref_chk.configure(state=st(f and f.kind == "polygon" and not f.origin))
+
+    def toggle_reference(self):
+        if not self.selected:
+            return
+        try:
+            self.ss.project.set_reference(self.selected, bool(self.f_ref.get()))
+        except Exception as exc:
+            self.f_ref.set(False)
+            messagebox.showerror("Reference outline", str(exc), parent=self)
+            return
+        self.set_status("Marked as a reference outline: the Assist scorecard compares Assist with it (once accepted)."
+                        if self.f_ref.get() else "No longer a reference outline.")
+        self._rows = None
+        self.shell.refresh()
 
     def save_details(self):
         if not self.selected:
@@ -1372,12 +1419,14 @@ class SurveyMapPage(Page):
             self._load_selection()
             self.show_proposal(ss.project.pending_proposal() if ss.active else None)   # a pending one survives reopening
         feats = ss.project.features() if ss.active else []
-        sig = (tuple((f.uid, f.revision, f.status, f.name) for f in feats), ss.positioning_key())
+        refs = set(ss.project.get("reference_uids", []) or []) if ss.active else set()
+        sig = (tuple((f.uid, f.revision, f.status, f.name, f.uid in refs) for f in feats), ss.positioning_key())
         if sig != self._rows:                       # rebuild only when a feature or the positioning changed
             self._rows = sig
             self.tree.delete(*self.tree.get_children())
             for f in feats:
-                self.tree.insert("", "end", iid=f.uid, values=(f.name, f.kind, f.status, self._measure_text(f)))
+                self.tree.insert("", "end", iid=f.uid, values=(f.name, f.kind + (" ★" if f.uid in refs else ""),
+                                                               f.status, self._measure_text(f)))
             if self.selected and self.tree.exists(self.selected):
                 self.tree.selection_set(self.selected)
             self.view.set_features(feats, self.selected)
@@ -1391,6 +1440,254 @@ class SurveyMapPage(Page):
         if not ss.active:
             return "Add survey image…", self.shell.pages["survey"].choose
         return "Next: Survey export", lambda: self.shell.show("survey_export")   # it says what is still missing
+
+
+class SurveyScorePage(Page):
+    title = "Assist scorecard"
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.ss = shell.survey
+        self.current_run = None
+        ttk.Label(self, wraplength=900, style="Muted.TLabel", text=(
+            "How closely does Assist reproduce outlines you drew by hand? Draw a few typical objects with the Polygon "
+            "tool (pit edges, roads, dumps, trees…), give each a category, tick 'Reference outline' and Accept them. "
+            "The scorecard asks Assist for each one (a box around it and one click at its most interior point) and "
+            "compares: IoU (overlap, 1 = identical), how much of the proposal lies inside the reference (precision), how "
+            "much of the reference it covers (recall), and the distance between the two outlines. This is agreement "
+            "with YOUR outlines in this project — not accuracy against ground truth, and a few references are a small "
+            "sample. Nothing is added to your features.")).pack(anchor="w", pady=(2, 6))
+        self.refs_lbl = ttk.Label(self, wraplength=900)
+        self.refs_lbl.pack(anchor="w")
+        r = ttk.Frame(self)
+        r.pack(anchor="w", pady=(6, 0))
+        ttk.Label(r, text="Method").pack(side="left")
+        from survey import assist
+        self.method = tk.StringVar(value=assist.METHOD)
+        self.method_box = ttk.Combobox(r, textvariable=self.method, state="readonly", width=16,
+                                       values=list(getattr(assist, "METHODS", (assist.METHOD,))))
+        self.method_box.pack(side="left", padx=(4, 12))
+        ttk.Label(r, text="Similarity").pack(side="left")
+        self.tolerance = tk.StringVar(value="10")
+        ttk.Spinbox(r, from_=2, to=60, increment=1, width=4, textvariable=self.tolerance).pack(side="left", padx=4)
+        self.shadow = tk.BooleanVar(value=False)
+        ttk.Checkbutton(r, text="Shadow-tolerant", variable=self.shadow).pack(side="left", padx=(8, 0))
+        self.headline = tk.Label(self, anchor="w", justify="left", wraplength=900, padx=8, pady=6, bg="#eef5f6",
+                                 fg="#18333b")
+        self.headline.pack(fill="x", pady=(8, 4))
+        split = ttk.PanedWindow(self, orient="vertical")
+        split.pack(fill="both", expand=True)
+        top = ttk.Frame(split)
+        split.add(top, weight=3)
+        cols = ("name", "category", "iou", "precision", "recall", "boundary", "status")
+        self.rows = ttk.Treeview(top, columns=cols, show="headings", height=6, selectmode="browse")
+        for c, t, w in zip(cols, ("Reference", "Category", "IoU", "Precision", "Recall", "Boundary p95", "Result"),
+                           (150, 150, 60, 70, 60, 100, 300)):
+            self.rows.heading(c, text=t)
+            self.rows.column(c, width=w, stretch=c in ("name", "status"))
+        self.rows.pack(side="left", fill="both", expand=True)
+        self.rows.bind("<Double-1>", lambda e: self.show_on_map())
+        side = ttk.Frame(top, padding=(6, 0, 0, 0))
+        side.pack(side="left", fill="y")
+        self.map_btn = ttk.Button(side, text="Show on map", command=self.show_on_map)
+        self.map_btn.pack(fill="x")
+        self.folder_btn = ttk.Button(side, text="Open reports folder", command=self.open_reports)
+        self.folder_btn.pack(fill="x", pady=(4, 0))
+        bottom = ttk.Frame(split)
+        split.add(bottom, weight=2)
+        ttk.Label(bottom, text="Earlier runs on this project (select one to see its rows):", style="Muted.TLabel").pack(anchor="w")
+        hcols = ("when", "method", "n", "failed", "iou", "good", "boundary")
+        self.hist = ttk.Treeview(bottom, columns=hcols, show="headings", height=4, selectmode="browse")
+        for c, t, w in zip(hcols, ("When", "Method and settings", "Counted", "Failed", "Mean IoU", "IoU ≥ 0.8",
+                                   "Median boundary p95"), (140, 260, 60, 55, 70, 70, 130)):
+            self.hist.heading(c, text=t)
+            self.hist.column(c, width=w, stretch=c == "method")
+        self.hist.pack(fill="both", expand=True)
+        self.hist.bind("<<TreeviewSelect>>", lambda e: self._pick_history())
+        self._hist_sig = None
+
+    # ------------------------------------------------------------------ data
+    def reports_folder(self):
+        return self.ss.project.folder / "scorecards" if self.ss.active else None
+
+    def _references(self):
+        refs = self.ss.project.references() if self.ss.active else []
+        return refs, [r for r in refs if r.status == "accepted"]
+
+    def run_scorecard(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        refs, counted = self._references()
+        if not counted:
+            messagebox.showinfo("Assist scorecard", "There is no ACCEPTED reference outline yet. On Map & review, draw "
+                                "a polygon by hand, tick 'Reference outline' and Accept it.", parent=self)
+            return
+        if not ss.pixels_available:
+            messagebox.showerror("Assist scorecard", ss.source_state[1], parent=self)
+            return
+        try:
+            tol = max(1.0, min(200.0, float(self.tolerance.get())))
+        except ValueError:
+            messagebox.showerror("Assist scorecard", "Similarity must be a number (2–60).", parent=self)
+            return
+        from survey import assist
+        params = {"tolerance": tol}
+        if self.shadow.get():
+            params["lightness_weight"] = assist.SHADOW_TOLERANT
+        if self.method.get() != assist.METHOD:
+            params["method"] = self.method.get()
+        info, pyr, georef, proj_path, folder = ss.read_info, ss.pyramid, ss.georef(), ss.project.path, self.reports_folder()
+
+        def work(token, log, progress):
+            from survey import scorecard
+            rec = scorecard.run(info, pyr, refs, georef, params, cancel=token.check if token is not None else None,
+                                progress=progress)
+            paths = scorecard.write_report(rec, folder)
+            log(f"Scorecard written: {paths[0]}")
+            return rec, paths
+
+        def done(res):
+            from survey import scorecard
+            rec, (jp, cp) = res
+            rec["report"] = str(jp)
+            if ss.active and ss.project.path == proj_path:
+                light = dict(rec, rows=[{k: v for k, v in r.items() if k not in ("outer", "holes", "notes")}
+                                        for r in rec["rows"]])
+                ss.project.add_scorecard(light)
+            self.current_run = rec
+            self.app.status.set("Scorecard: " + scorecard.headline(rec))
+            self.shell.refresh()
+
+        self.app._run(work, done, on_stop=lambda status, msg: self.app.status.set(
+            f"Scorecard {status}: {(msg or '').splitlines()[0][:200] if msg else ''}"))
+
+    def _pick_history(self):
+        sel = self.hist.selection()
+        if not sel:
+            return
+        run = next((r for r in self.ss.project.scorecards() if r["id"] == sel[0]), None)
+        if run is None:
+            return
+        try:                                     # the full record (with the outlines) is in its report
+            full = json.loads(Path(run["report"]).read_text(encoding="utf-8"))
+            if full.get("id") == run["id"]:
+                run = dict(full, report=run["report"])
+        except Exception:
+            pass
+        self.current_run = run
+        self._show_run()
+
+    def show_on_map(self):
+        sel = self.rows.selection()
+        run = self.current_run
+        if not (sel and run and self.ss.active):
+            return
+        row = next((r for r in run["rows"] if r["uid"] == sel[0]), None)
+        try:
+            self.ss.project.feature(sel[0])
+        except Exception:
+            messagebox.showinfo("Assist scorecard", "This reference has been deleted since the run.", parent=self)
+            return
+        mp = self.shell.pages["survey_map"]
+        self.shell.show("survey_map")
+        mp.select(sel[0])
+        mp.zoom_to()
+        if row and row.get("outer"):
+            mp.view.set_compare({"uid": sel[0], "outer": row["outer"], "holes": row.get("holes") or [],
+                                 "seed": row.get("seed")})
+            mp.set_status(f"Cyan dotted: Assist's outline in the scorecard run (IoU {row.get('iou', 0):.2f}); "
+                          "the reference is the selected feature. Selecting another feature hides it.")
+        elif row:
+            mp.set_status(f"Assist made no outline here in that run: {row.get('reason', '')}")
+
+    def open_reports(self):
+        f = self.reports_folder()
+        if f is not None:
+            f.mkdir(parents=True, exist_ok=True)
+            open_path(f, self)
+
+    # ------------------------------------------------------------------ display
+    def refresh(self):
+        ss = self.ss
+        if not ss.active:
+            self.refs_lbl.configure(text="Add a survey image first.")
+            self.headline.configure(text="")
+            self.rows.delete(*self.rows.get_children())
+            self.hist.delete(*self.hist.get_children())
+            self.current_run = None
+            return
+        if self.current_run and self.current_run.get("source_fingerprint") != ss.info.fingerprint:
+            self.current_run = None
+        refs, counted = self._references()
+        cats = {}
+        for r in counted:
+            cats[r.category or "(none)"] = cats.get(r.category or "(none)", 0) + 1
+        other = len(refs) - len(counted)
+        self.refs_lbl.configure(text=(
+            f"Reference outlines: {len(counted)} accepted (counted)" + (f", {other} draft/rejected (not counted)" if other else "")
+            + (": " + ", ".join(f"{c} {n}" for c, n in sorted(cats.items())) if cats else "")
+            + ("" if counted else ". On Map & review: draw a polygon by hand, tick 'Reference outline', Accept it.")))
+        runs = ss.project.scorecards()
+        sig = tuple(r["id"] for r in runs)
+        if sig != self._hist_sig:
+            self._hist_sig = sig
+            self.hist.delete(*self.hist.get_children())
+            for r in reversed(runs):
+                o = r["summary"]["overall"]
+                p95 = (f"{o['boundary_p95_m_median']:.2f} m" if "boundary_p95_m_median" in o
+                       else f"{o['boundary_p95_px_median']:.1f} px" if "boundary_p95_px_median" in o else "—")
+                from survey.scorecard import _params_text
+                self.hist.insert("", "end", iid=r["id"], values=(
+                    r["created"].replace("T", " "), f"{r['method']} {_params_text(r['params'])}", o.get("n", 0),
+                    o.get("failed", 0), f"{o['iou_mean']:.2f}" if o.get("n") else "—",
+                    f"{o['good_share'] * 100:.0f} %" if o.get("n") else "—", p95))
+            if self.current_run is None and runs:
+                self.current_run = runs[-1]
+                try:
+                    full = json.loads(Path(runs[-1]["report"]).read_text(encoding="utf-8"))
+                    if full.get("id") == runs[-1]["id"]:
+                        self.current_run = dict(full, report=runs[-1]["report"])
+                except Exception:
+                    pass
+        self._show_run()
+
+    def _show_run(self):
+        from survey import scorecard
+        run = self.current_run
+        self.rows.delete(*self.rows.get_children())
+        if not run:
+            self.headline.configure(text="No scorecard run yet.", bg="#eef5f6", fg="#18333b")
+            self.map_btn.configure(state="disabled")
+            return
+        lines = [scorecard.headline(run)]
+        for c, a in run["summary"].items():
+            if c in ("overall", "skipped") or not a.get("n"):
+                continue
+            lines.append(f"  {c}: {a['n']} counted, {a['failed']} failed, mean IoU {a['iou_mean']:.2f}"
+                         + (f", median boundary p95 {a['boundary_p95_m_median']:.2f} m" if "boundary_p95_m_median" in a
+                            else f", median boundary p95 {a['boundary_p95_px_median']:.1f} px"
+                            if "boundary_p95_px_median" in a else ""))
+        lines.append(f"Run {run['created'].replace('T', ' ')}, pixels from the {run.get('pixels_from', 'original')}"
+                     + (f"; report {run['report']}" if run.get("report") else ""))
+        self.headline.configure(text="\n".join(lines), bg="#eaf7f3", fg="#0b5f57")
+        for r in run["rows"]:
+            if r["status"] == "ok":
+                b = (f"{r['boundary_p95_m']:.2f} m" if "boundary_p95_m" in r else f"{r['boundary_p95_px']:.1f} px")
+                vals = (f"{r['iou']:.2f}", f"{r['precision']:.2f}", f"{r['recall']:.2f}", b,
+                        "; ".join(r.get("notes") or [])[:200] or "ok")
+            else:
+                vals = ("0.00" if r["status"] == "failed" else "—", "—", "—", "—",
+                        f"{r['status'].upper()}: {r.get('reason', '')}"[:300])
+            if not self.rows.exists(r["uid"]):
+                self.rows.insert("", "end", iid=r["uid"], values=(r["name"] or "(unnamed)", r["category"], *vals))
+        self.map_btn.configure(state="normal")
+
+    def primary(self):
+        ss = self.ss
+        if not ss.active:
+            return "Add survey image…", self.shell.pages["survey"].choose
+        return "Run scorecard", self.run_scorecard
 
 
 class SurveyExportPage(Page):

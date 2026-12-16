@@ -84,7 +84,7 @@ def _show(app):
 def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
-                                  "survey_export", "advanced"))
+                                  "survey_export", "survey_score", "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
@@ -173,7 +173,7 @@ def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
         from survey.export import read_kml_features
         assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
         assert SS.folder_state(src) == before                    # nothing written beside the original
-        for name in ("survey", "survey_map", "survey_export"):   # primary and Cancel visible at the small size
+        for name in ("survey", "survey_map", "survey_export", "survey_score"):   # primary and Cancel visible at the small size
             shell.show(name)
             for w, h in (tuple(app.wm_minsize()), (1366, 728)):
                 _resize(app, w, h)
@@ -562,6 +562,53 @@ def test_fast_copy_from_the_survey_page(shell, tmp_path, monkeypatch):
         _pump(app)
         assert ss.fast is None and ss.read_info is ss.info
         assert ss.project.settings.get("fast_copy") is None and Path(tmp_path / "fast" / "slow_fast.tif").is_file()
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_assist_scorecard_in_the_app(shell, tmp_path):
+    """Mark a hand-drawn polygon as a reference on the map, accept it, run the scorecard through the shared worker,
+    see its row and history, and show Assist's outline beside the reference on the map."""
+    app = shell.app
+    img = SS.scene(tmp_path / "scene.tif")
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "sp" / "scene.mpsurvey"))
+        ss = shell.survey
+        shell.show("survey_score")
+        sc = shell.pages["survey_score"]
+        assert shell.primary_btn.cget("text") == "Run scorecard" and "0 accepted" in sc.refs_lbl.cget("text")
+        shell._primary()                                         # nothing to score yet: it says what to do
+        assert not app.busy
+        uid = ss.project.add_feature("polygon", [[300, 200], [500, 200], [500, 400], [300, 400]], name="pit",
+                                     holes=[[[375, 275], [425, 275], [425, 325], [375, 325]]])
+        made = ss.project.add_feature("polygon", [[10, 10], [60, 10], [60, 60]], origin="proposal:x colour-region v2")
+        shell.show("survey_map")
+        mp = shell.pages["survey_map"]
+        mp.select(made)
+        assert str(mp.ref_chk.cget("state")) == "disabled"         # an Assist outline cannot be a reference
+        mp.select(uid)
+        assert str(mp.ref_chk.cget("state")) == "normal"
+        mp.ref_chk.invoke()
+        mp.mark("accepted")
+        assert ss.project.is_reference(uid) and "★" in mp.tree.item(uid, "values")[1]
+        shell.show("survey_score")
+        assert "1 accepted" in sc.refs_lbl.cget("text")
+        shell._primary()
+        _pump(app)
+        assert "Scorecard:" in app.status.get() and "1 reference(s), 0 failed" in sc.headline.cget("text")
+        vals = sc.rows.item(uid, "values")
+        assert float(vals[2]) > 0.99 and len(ss.project.scorecards()) == 1
+        run = ss.project.scorecards()[0]
+        assert "outer" not in run["rows"][0] and Path(run["report"]).is_file()   # outlines only in the report
+        assert sc.hist.get_children() == (run["id"],)
+        sc.rows.selection_set(uid)
+        sc.show_on_map()
+        assert shell.current == "survey_map" and mp.selected == uid and mp.view.compare["uid"] == uid
+        assert mp.view.find_withtag("compare")
+        mp.select(made)                                          # another feature: the comparison is hidden
+        assert mp.view.compare is None and not mp.view.find_withtag("compare")
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
