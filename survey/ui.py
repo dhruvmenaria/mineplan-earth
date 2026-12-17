@@ -77,6 +77,15 @@ class MapView(tk.Canvas):
         self.tile_errors = {}
         self.needs_overviews = False
         self._fit_pending = False
+        self.proposal = None
+        self.compare = None
+        self.gcps = []
+        self.overlays = []                      # shown overlay layers, placed in image pixels (survey.overlay)
+        self.show_overlays = True
+        self._ov_index = None
+        self._ov_simpl = {}
+        self._ov_job = None
+        self.overlay_note = ""
         self.bind("<Configure>", lambda e: self._configured())
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<B1-Motion>", self._motion_drag)
@@ -108,7 +117,10 @@ class MapView(tk.Canvas):
         self.selected = None
         self.proposal = None                     # never show another image's proposal
         self.compare = None
-        self.gcps = []
+        self.gcps = []                          # another image: no marks or overlays of the previous one …
+        self.overlays = []
+        self._ov_index = None
+        self._ov_simpl = {}
         self.edit = None
         worker = ss.worker if ss else None
         self.session_id = worker.session_id if worker else None
@@ -224,6 +236,7 @@ class MapView(tk.Canvas):
         self.move("proposal", dx, dy)
         self.move("compare", dx, dy)
         self.move("gcp", dx, dy)
+        self.move("overlay", dx, dy)
         self.move("edit", dx, dy)
         self.move("assistbox", dx, dy)
         self.request(overlay=False)
@@ -238,6 +251,10 @@ class MapView(tk.Canvas):
         ss = self.ss
         if overlay:
             self.redraw_overlay()
+        elif self.overlays:                           # a pan: redraw the overlay layers for the new view, once settled
+            if self._ov_job is not None:
+                self.after_cancel(self._ov_job)
+            self._ov_job = self.after(150, self._redraw_overlay_layers)
         if not (ss and ss.info and ss.worker):
             return
         w, h = self.view_size()
@@ -304,6 +321,8 @@ class MapView(tk.Canvas):
         self.delete("proposal")
         self.delete("compare")
         self.delete("gcp")
+        self.delete("overlay")
+        self._draw_overlays()
         for f in self.features:
             if self.editing and f.uid == self.edit["uid"]:
                 continue                         # shown by the edit overlay instead
@@ -318,6 +337,107 @@ class MapView(tk.Canvas):
         self.proposal = proposal
         self.delete("proposal")
         self._draw_proposal()
+
+    # ------------------------------------------------------------------ overlay layers
+    MAX_OVERLAY_ITEMS = 6000
+    MAX_OVERLAY_LABELS = 150
+
+    def set_overlays(self, layers):
+        """Show overlay layers: [{'id', 'name', 'colour', 'items': [(kind, coords, holes, name, index)]}] in image
+        pixels. Drawn under the features: only what is in view, simplified to the zoom (0.7 screen px)."""
+        self.overlays = layers or []
+        self._ov_index = None
+        self._ov_simpl = {}
+        self._redraw_overlay_layers()
+
+    def _redraw_overlay_layers(self):
+        self._ov_job = None
+        self.delete("overlay")
+        self._draw_overlays()
+        self.tag_lower("overlay")
+        self.tag_lower("tile")
+
+    def _ov_build(self):
+        from shapely import STRtree
+        from survey.overlay import _geom
+        idx = []
+        for L in self.overlays:
+            geoms, meta = [], []
+            for kind, c, h, name, _i in L["items"]:
+                g = _geom(kind, c, h)
+                if g is not None and not g.is_empty:
+                    geoms.append(g)
+                    meta.append((kind, name))
+            idx.append((L, STRtree(geoms) if geoms else None, geoms, meta))
+        self._ov_index = idx
+
+    def _draw_overlays(self):
+        self.overlay_note = ""
+        if not (self.overlays and self.show_overlays):
+            return
+        import numpy as np
+        from shapely.geometry import box
+        if self._ov_index is None:
+            self._ov_build()
+        w, h = self.view_size()
+        x0, y0 = self.screen_to_px(0, 0)
+        x1, y1 = self.screen_to_px(w, h)
+        view = box(x0, y0, x1, y1)
+        sc, ox, oy = self.scale, self.ox, self.oy
+        tol = 0.7 / sc
+        if len(self._ov_simpl) > 60000:
+            self._ov_simpl.clear()
+        drawn = labels = skipped = 0
+
+        def line(coords, col, width=2, closed=False):
+            a = np.asarray(coords, float)
+            if closed:
+                a = np.vstack([a, a[:1]])
+            if len(a) < 2:
+                return
+            pts = np.column_stack([(a[:, 0] - ox) * sc, (a[:, 1] - oy) * sc]).ravel().tolist()
+            self.create_line(*pts, fill=col, width=width, tags=("overlay",))
+        for L, tree, geoms, meta in self._ov_index:
+            if tree is None:
+                continue
+            col = L["colour"]
+            for k in tree.query(view):
+                if drawn >= self.MAX_OVERLAY_ITEMS:
+                    skipped += 1
+                    continue
+                kind, name = meta[k]
+                g = geoms[k]
+                bx0, by0, bx1, by1 = g.bounds
+                if kind != "point" and max(bx1 - bx0, by1 - by0) * sc < 1.0:
+                    continue                                    # smaller than a screen pixel at this zoom
+                key = (L["id"], int(k), self.q)
+                sg = self._ov_simpl.get(key)
+                if sg is None:
+                    sg = g if kind == "point" else g.simplify(tol, preserve_topology=kind == "polygon")
+                    self._ov_simpl[key] = sg
+                drawn += 1
+                if kind == "point":
+                    sx, sy = (g.x - ox) * sc, (g.y - oy) * sc
+                    self.create_rectangle(sx - 4, sy - 4, sx + 4, sy + 4, outline=col, width=2, tags=("overlay",))
+                elif kind == "line":
+                    for part in getattr(sg, "geoms", [sg]):
+                        line(part.coords, col)
+                else:
+                    for part in getattr(sg, "geoms", [sg]):
+                        if part.geom_type != "Polygon" or part.is_empty:
+                            continue
+                        line(part.exterior.coords, col, 2, closed=False)
+                        for r in part.interiors:
+                            line(r.coords, col, 1, closed=False)
+                if name and labels < self.MAX_OVERLAY_LABELS and (kind == "point" or max(bx1 - bx0, by1 - by0) * sc > 60):
+                    at = g if kind == "point" else g.representative_point() if kind == "polygon" else g.interpolate(0.5, normalized=True)
+                    if view.contains(at):
+                        self.create_text((at.x - ox) * sc + 6, (at.y - oy) * sc - 6, text=name[:40], anchor="sw",
+                                         fill=col, font=("Segoe UI", 8), tags=("overlay",))
+                        labels += 1
+        if skipped:
+            self.overlay_note = (f"Overlay: {drawn:,} shapes drawn here, {skipped:,} more not drawn at this zoom "
+                                 "(zoom in to see them all).")
 
     def set_gcps(self, marks):
         """Control-point marks: [{'x', 'y', 'label', 'enabled', 'to': (x, y) or None, 'bad': bool}]; 'to' is where the
@@ -798,6 +918,40 @@ class SurveyPage(Page):
         self.gcp_world_btn = ttk.Button(ga, text="Save world file…", command=self.gcp_world)
         self.gcp_world_btn.pack(side="left", padx=6)
         self._gcp_shown = None
+        # overlay layers: existing KML/KMZ/DXF/GIS files drawn over the image; import as draft features on request
+        self.ov_box = Collapsible(self.body, "Overlay layers (KML / KMZ / DXF / GeoPackage over the image)")
+        self.ov_box.pack(fill="x", pady=(10, 0))
+        o = self.ov_box.body
+        ttk.Label(o, wraplength=760, style="Muted.TLabel", text=(
+            "Draw an existing file over the image — a lease or pillar layout, the KMZ made from a CAD drawing, a "
+            "surveyor's GeoPackage — to check the image's position and to trace against. The file is only read. KML/KMZ "
+            "are longitude/latitude; a DXF uses the .prj beside it or the CRS stated under Supply positioning. A "
+            "shifted overlay means the image's positioning, the file's coordinates or the stated CRS is wrong. Import "
+            "adds the file's shapes that fall on the image as DRAFT features to review (clipped at the image edge).")
+                  ).pack(anchor="w")
+        orow = ttk.Frame(o)
+        orow.pack(anchor="w", pady=(4, 0))
+        ttk.Button(orow, text="Add file…", command=self.ov_add).pack(side="left")
+        for t, cmd in (("Show / hide", self.ov_toggle), ("Remove", self.ov_remove), ("Zoom to", self.ov_zoom)):
+            ttk.Button(orow, text=t, command=cmd).pack(side="left", padx=(6, 0))
+        ocols = ("name", "fmt", "crs", "shapes", "on", "shown")
+        self.ov_tree = ttk.Treeview(o, columns=ocols, show="headings", height=4, selectmode="browse")
+        for c, t, w in zip(ocols, ("File", "Format", "CRS", "Shapes (points / lines / polygons)", "On the image",
+                                   "Shown"), (220, 60, 150, 200, 170, 55)):
+            self.ov_tree.heading(c, text=t)
+            self.ov_tree.column(c, width=w, stretch=c == "name")
+        self.ov_tree.pack(fill="x", pady=(4, 0))
+        irow = ttk.Frame(o)
+        irow.pack(anchor="w", pady=(4, 0))
+        ttk.Label(irow, text="Category for imported shapes").pack(side="left")
+        from survey.store import CATEGORIES
+        self.ov_cat = tk.StringVar(value="(the file's own, if it has one)")
+        ttk.Combobox(irow, textvariable=self.ov_cat, values=["(the file's own, if it has one)", *CATEGORIES],
+                     width=30).pack(side="left", padx=6)
+        ttk.Button(irow, text="Import as draft features…", command=self.ov_import).pack(side="left")
+        self.ov_lbl = ttk.Label(o, wraplength=760, justify="left")
+        self.ov_lbl.pack(anchor="w", pady=(4, 0))
+        self._ov_shown = None
         # display overviews
         self.ovr = ttk.Label(self.body, text="", wraplength=840)
         self.ovr.pack(anchor="w", pady=(10, 0))
@@ -1068,6 +1222,132 @@ class SurveyPage(Page):
         self.gcp_world_btn.configure(state="normal" if f is not None else "disabled")
         self.gcp_file_btn.configure(state="normal" if ss.info.gcps else "disabled")
 
+    # ------------------------------------------------------------------ overlay layers
+    def _ov_selected(self):
+        sel = self.ov_tree.selection()
+        return sel[0] if (sel and self.ss.active) else None
+
+    def ov_add(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        if ss.georef() is None:
+            messagebox.showerror("Overlay", "Overlays are placed through the image's positioning: position the image "
+                                 "first (Supply positioning above).", parent=self)
+            return
+        path = filedialog.askopenfilename(parent=self, title="Choose a file to draw over the image", filetypes=[
+            ("Vector files", "*.kml *.kmz *.dxf *.gpkg *.shp *.geojson *.json"), ("All files", "*.*")])
+        if not path:
+            return
+        crs = self.crs.get()
+        proj_path = ss.project.path
+
+        def work(token, log, progress):
+            from survey import overlay
+            progress(0.2, "Overlay: reading the file…")
+            return overlay.read_file(path, crs)
+
+        def done(rec):
+            if not ss.active or ss.project.path != proj_path:
+                return
+            try:
+                light, cov = ss.add_overlay_record(rec)
+            except Exception as exc:
+                messagebox.showerror("Overlay", str(exc), parent=self)
+                return
+            msg = (f"{light['name']}: {light['report']['features']:,} shapes; on this image {cov['inside']:,} inside, "
+                   f"{cov['partly']:,} partly, {cov['outside']:,} outside.")
+            if cov["inside"] + cov["partly"] == 0:
+                msg += ("\n\nNOTHING of it falls on the image: the image's positioning, the file's coordinates or the "
+                        "stated CRS is wrong (or the file is for another site).")
+            messagebox.showinfo("Overlay", msg, parent=self)
+            self.shell.refresh()
+
+        self.app._run(work, done, on_stop=lambda status, msg: messagebox.showerror(
+            "Overlay", f"The file was not added ({status}): {(msg or '').splitlines()[0][:300] if msg else ''}", parent=self))
+
+    def ov_toggle(self):
+        oid = self._ov_selected()
+        if oid:
+            o = next(x for x in self.ss.overlays() if x["id"] == oid)
+            self.ss.set_overlay_shown(oid, not o.get("shown", True))
+            self.shell.refresh()
+
+    def ov_remove(self):
+        oid = self._ov_selected()
+        if oid and messagebox.askyesno("Overlay", "Remove this overlay from the project? (The file is not touched; "
+                                       "features imported from it stay.)", parent=self):
+            self.ss.remove_overlay(oid)
+            self.shell.refresh()
+
+    def ov_zoom(self):
+        oid = self._ov_selected()
+        if not oid:
+            return
+        L = next((x for x in self.ss.placed_overlays() if x["id"] == oid), None)
+        if not L or not L["items"]:
+            messagebox.showinfo("Overlay", "Show the overlay first (Show / hide).", parent=self)
+            return
+        xs = [x for _k, c, _h, _n, _i in L["items"] for x, _y in c]
+        ys = [y for _k, c, _h, _n, _i in L["items"] for _x, y in c]
+        mp = self.shell.pages["survey_map"]
+        self.shell.show("survey_map")
+        from survey.tiles import MAX_ZOOM
+        w, h = mp.view.view_size()
+        ext = max(max(xs) - min(xs), max(ys) - min(ys), 64)
+        z = min(MAX_ZOOM - 1, math.floor(math.log2(min(w, h) * 0.9 / ext)))
+        mp.view.set_view(z, (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+
+    def ov_import(self):
+        ss = self.ss
+        oid = self._ov_selected()
+        if self.app.busy or not oid:
+            return
+        o = next(x for x in ss.overlays() if x["id"] == oid)
+        cov = o.get("coverage", {})
+        n = cov.get("inside", 0) + cov.get("partly", 0)
+        if not n:
+            messagebox.showinfo("Import", "None of this overlay's shapes fall on the image.", parent=self)
+            return
+        cat = self.ov_cat.get()
+        from survey.store import CATEGORIES
+        category = cat if cat in CATEGORIES else None
+        if not messagebox.askyesno("Import", (
+                f"Add {n:,} shape(s) of {o['name']} that fall on the image as DRAFT features ({cov.get('partly', 0):,} "
+                "cut at the image edge)? They must be reviewed and accepted like any other feature; their coordinates "
+                "are the file's, not verified."), parent=self):
+            return
+        try:
+            res = ss.import_overlay(oid, category=category)
+        except Exception as exc:
+            messagebox.showerror("Import", str(exc), parent=self)
+            return
+        messagebox.showinfo("Import", (f"Imported {res['imported']:,} draft feature(s) ({res['clipped']:,} cut at the "
+                                       f"image edge). Not imported: {res['outside']:,} outside the image, "
+                                       f"{res['invalid']:,} not valid as features."), parent=self)
+        self.shell.refresh()
+
+    def _ov_refresh(self):
+        ss = self.ss
+        idx = ss.overlays()
+        sig = json.dumps(idx, sort_keys=True)
+        if sig == self._ov_shown:
+            return
+        self._ov_shown = sig
+        self.ov_tree.delete(*self.ov_tree.get_children())
+        for o in idx:
+            k = o["report"].get("kinds", {})
+            c = o.get("coverage", {})
+            self.ov_tree.insert("", "end", iid=o["id"], values=(
+                o["name"], o["format"], o["crs_label"][:40],
+                f"{k.get('point', 0):,} / {k.get('line', 0):,} / {k.get('polygon', 0):,}",
+                f"{c.get('inside', 0):,} in, {c.get('partly', 0):,} partly, {c.get('outside', 0):,} out",
+                "yes" if o.get("shown", True) else "no"))
+        notes = [f"{o['name']}: not read {o['report']['not read']}" for o in idx if o["report"].get("not read")]
+        self.ov_lbl.configure(text=("No overlays." if not idx else "\n".join(notes)))
+        if idx and not self.ov_box.opened:
+            self.ov_box.flip()
+
     def use_existing_fast_copy(self):
         if self.app.busy or not self.ss.active:
             return
@@ -1138,6 +1418,7 @@ class SurveyPage(Page):
             if not g and not self.pos_box.opened:
                 self.pos_box.flip()
         self._gcp_refresh()
+        self._ov_refresh()
         s = ss.settings()
         if not self.gdal_mb.get():
             self.gdal_mb.set(str(s["gdal_cache_mb"]))
@@ -1232,6 +1513,9 @@ class SurveyMapPage(Page):
         self.method = tk.StringVar(value=_a.METHOD)        # colour-region, or GrabCut refinement (scorecard decides)
         ttk.Combobox(bar, textvariable=self.method, values=list(_a.METHODS), state="readonly", width=13
                      ).pack(side="left", padx=(8, 0))
+        self.show_ov = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text="Overlays", variable=self.show_ov, command=self._overlays_switch
+                        ).pack(side="left", padx=(8, 0))
         self.zoom_lbl = ttk.Label(self, text="", style="Muted.TLabel", wraplength=1000, justify="left")
         self.zoom_lbl.pack(fill="x", anchor="w")
         self.banner = tk.Label(self, anchor="w", justify="left", wraplength=1000, padx=8, pady=4, bg="#fff4e5", fg="#7a3d00")
@@ -1339,7 +1623,8 @@ class SurveyMapPage(Page):
         sp = ss.info.pixel_spacing_m()
         ground = f" ≈ {sp[0] / sc:.3g} m" if (g and sp) else ""
         ratio = f"1:{1 / sc:.3g}" if sc < 1 else f"{sc:.3g}:1"
-        self.zoom_lbl.configure(text=f"Zoom {ratio} · 1 screen px = {1 / sc:.3g} image px{ground} · pixels from: {src}")
+        self.zoom_lbl.configure(text=f"Zoom {ratio} · 1 screen px = {1 / sc:.3g} image px{ground} · pixels from: {src}"
+                                     + (f" · {self.view.overlay_note}" if self.view.overlay_note else ""))
         self._banner()
 
     def _banner(self):
@@ -1388,6 +1673,10 @@ class SurveyMapPage(Page):
                        "mark) and type them. Arrows show where the fit puts each point. Manage them under Survey image → "
                        "Supply positioning."}
         self.set_status(tips[self.tool.get()])
+
+    def _overlays_switch(self):
+        self.view.show_overlays = bool(self.show_ov.get())
+        self.view._redraw_overlay_layers()
 
     def gcp_click(self, x, y):
         """Add a control point at image position (x, y): its coordinates are asked for in the stated CRS."""
@@ -1707,7 +1996,7 @@ class SurveyMapPage(Page):
         self.btn_delete.configure(state=st(f))
         self.btn_zoom.configure(state=st(f))
         self.btn_edit.configure(state=st(f and not self.view.editing))
-        self.ref_chk.configure(state=st(f and f.kind == "polygon" and not f.origin))
+        self.ref_chk.configure(state=st(f and f.kind == "polygon" and not f.origin.startswith("proposal:")))
 
     def toggle_reference(self):
         if not self.selected:
@@ -1784,6 +2073,7 @@ class SurveyMapPage(Page):
         if self._attached != (id(ss.project), sid):
             self._attached = (id(ss.project), sid)
             self.view.attach(ss)
+            self._ov_sig = self._gcp_sig = None     # re-apply this image's overlays and control-point marks
             self.edit_bar.pack_forget()
             self.selected = None
             self.f_cat.set("")                      # nothing carried over from a previous image
@@ -1801,6 +2091,15 @@ class SurveyMapPage(Page):
             if self.selected and self.tree.exists(self.selected):
                 self.tree.selection_set(self.selected)
             self.view.set_features(feats, self.selected)
+        osig = (json.dumps(ss.overlays(), sort_keys=True) if ss.active else None, ss.positioning_key(),
+                str(ss.project.path) if ss.active else None)
+        if osig != getattr(self, "_ov_sig", None):
+            self._ov_sig = osig
+            try:
+                self.view.set_overlays(ss.placed_overlays() if ss.active else [])
+            except Exception as exc:
+                self.view.set_overlays([])
+                self.set_status(f"Overlays not shown: {exc}")
         gsig = (json.dumps(ss.project.control_points(), sort_keys=True) if ss.active else None, ss.positioning_key())
         if gsig != getattr(self, "_gcp_sig", None):
             self._gcp_sig = gsig

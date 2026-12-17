@@ -412,6 +412,42 @@ class Project:
             self._set("control_points", d)
             self._log(None, "control-points", {"count": len(d["points"]), "crs": d["crs"], "model": model})
 
+    # ------------------------------------------------------------------ overlay layers (survey.overlay)
+    # The index (light) and each overlay's features (in their original CRS) are separate meta keys, so listing the
+    # overlays never loads their geometry.
+    def overlay_index(self):
+        return self.get("overlays", []) or []
+
+    def save_overlay(self, rec):
+        light = {k: v for k, v in rec.items() if k != "features"}
+        idx = [o for o in self.overlay_index() if o["id"] != rec["id"]] + [light]
+        with self._tx():
+            self._set(f"overlay:{rec['id']}", rec["features"])
+            self._set("overlays", idx)
+            self._log(None, "overlay-add", {"id": rec["id"], "name": rec["name"], "sha256": rec["sha256"],
+                                            "features": len(rec["features"]), "crs": rec["crs_label"]})
+
+    def load_overlay(self, oid):
+        light = next((o for o in self.overlay_index() if o["id"] == oid), None)
+        if light is None:
+            raise SurveyError(f"No overlay {oid} in this project.")
+        return dict(light, features=self.get(f"overlay:{oid}", []) or [])
+
+    def update_overlay(self, oid, **kw):
+        idx = self.overlay_index()
+        for o in idx:
+            if o["id"] == oid:
+                o.update(kw)
+        with self._tx():
+            self._set("overlays", idx)
+
+    def delete_overlay(self, oid):
+        idx = [o for o in self.overlay_index() if o["id"] != oid]
+        with self._tx():
+            self.con.execute("DELETE FROM meta WHERE key=?", (f"overlay:{oid}",))
+            self._set("overlays", idx)
+            self._log(None, "overlay-remove", {"id": oid})
+
     # ------------------------------------------------------------------ reference outlines and scorecards (M2)
     # Kept in `meta` (no schema change): the uids of hand-drawn polygons marked as references, and past scorecard
     # runs (newest last, at most MAX_SCORECARDS).
@@ -424,14 +460,15 @@ class Project:
         return uid in set(self.get("reference_uids", []) or [])
 
     def set_reference(self, uid, on=True):
-        """Mark (or unmark) a feature as a reference outline for the Assist scorecard. Only polygons drawn by hand
-        can be references: an outline that came from Assist would score Assist against itself."""
+        """Mark (or unmark) a feature as a reference outline for the Assist scorecard. Polygons drawn by hand or
+        imported can be references; an outline that came from Assist cannot (it would score Assist against itself)."""
         f = self.feature(uid)
         if on and f.kind != "polygon":
             raise SurveyError("Only a polygon can be a reference outline (Assist proposes polygons).")
-        if on and f.origin:
+        if on and f.origin.startswith("proposal:"):
             raise SurveyError("This polygon came from an Assist proposal, so it cannot be a reference: Assist would be "
-                              "scored against its own output. Draw the reference by hand with the Polygon tool.")
+                              "scored against its own output. Draw the reference by hand with the Polygon tool (or "
+                              "import a surveyed outline).")
         uids = [u for u in (self.get("reference_uids", []) or []) if u != uid] + ([uid] if on else [])
         with self._tx():
             self._set("reference_uids", uids)

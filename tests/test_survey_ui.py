@@ -722,3 +722,81 @@ def test_dxf_export_from_the_export_page(shell, tmp_path):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_overlay_layers_in_the_app(shell, tmp_path, monkeypatch):
+    """Add a KML over a positioned image (read on the worker), see its coverage, see it on the map (and the toolbar
+    switch hide it), import its shapes as drafts, hide and remove it. A large overlay (3,000 lines × 100 vertices)
+    is drawn in well under a second."""
+    import time as _t
+    from tkinter import filedialog
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_survey_overlay import _demo_kml, kml_text
+    from survey import geo
+    app = shell.app
+    img = SS.geotiff(tmp_path / "ov.tif", width=1000, height=700)
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "op" / "ov.mpsurvey"))
+        ss = shell.survey
+        g = ss.georef()
+        k = _demo_kml(g, tmp_path / "demo.kml")
+        monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(k))
+        page = shell.pages["survey"]
+        page.ov_add()
+        _pump(app)
+        assert len(ss.overlays()) == 1 and page.ov_box.opened
+        oid = ss.overlays()[0]["id"]
+        vals = page.ov_tree.item(oid, "values")
+        assert vals[0] == "demo.kml" and vals[4] == "3 in, 1 partly, 1 out" and vals[5] == "yes"
+        assert any("Track" in m for _t2, m in shell.boxes["info"]) is False and "Track" in page.ov_lbl.cget("text")
+        shell.show("survey_map")
+        mp = shell.pages["survey_map"]
+        _pump(app, timeout=30, until=_all_tiles(mp.view))
+        assert mp.view.find_withtag("overlay")
+        mp.show_ov.set(False)
+        mp._overlays_switch()
+        assert not mp.view.find_withtag("overlay")
+        mp.show_ov.set(True)
+        mp._overlays_switch()
+        assert mp.view.find_withtag("overlay")
+        shell.show("survey")
+        page.ov_tree.selection_set(oid)
+        page.ov_import()
+        assert len(ss.project.features()) == 4 and all(f.status == "draft" for f in ss.project.features())
+        page.ov_toggle()
+        shell.show("survey_map")
+        assert not mp.view.find_withtag("overlay") and ss.overlays()[0]["shown"] is False
+        # a large overlay: drawing stays fast (only the view, simplified to the zoom)
+        lines = "".join(
+            "<Placemark><LineString><coordinates>"
+            + " ".join(f"{lon!r},{lat!r}" for lon, lat in (g.pixel_to_lonlat(5 + (i % 60) * 16 + j * 0.15, 5 + (i // 60) * 13 + (j % 7))
+                                                         for j in range(100)))
+            + "</coordinates></LineString></Placemark>" for i in range(3000))
+        big = tmp_path / "big.kml"
+        big.write_text(kml_text(lines), encoding="utf-8")
+        ss.add_overlay(big)
+        shell.refresh()
+        mp.view.fit()
+        t0 = _t.perf_counter()
+        mp.view._redraw_overlay_layers()
+        app.update()
+        fit_s = _t.perf_counter() - t0
+        mp.view.set_view(0, 500, 350)
+        t0 = _t.perf_counter()
+        mp.view._redraw_overlay_layers()
+        app.update()
+        near_s = _t.perf_counter() - t0
+        assert mp.view.find_withtag("overlay") and fit_s < 1.5 and near_s < 1.5, (fit_s, near_s)
+        print(f"overlay drawing: fit {fit_s:.3f} s, 1:1 {near_s:.3f} s")
+        shell.show("survey")
+        page.ov_tree.selection_set(oid)
+        page.ov_remove()
+        assert [o["name"] for o in ss.overlays()] == ["big.kml"] and len(ss.project.features()) == 4
+        shell.survey_opened()                                     # the map re-attached (new worker): overlays redrawn
+        shell.show("survey_map")
+        _pump(app, timeout=30, until=_all_tiles(mp.view))
+        assert mp.view.overlays and mp.view.find_withtag("overlay")
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)

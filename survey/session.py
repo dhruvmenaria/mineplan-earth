@@ -20,6 +20,7 @@ from survey.raster import SurveyError
 from survey.store import Project, default_project_path
 
 _IDS = itertools.count(1)
+OVERLAY_COLOURS = ("#ffd600", "#00e5ff", "#ff6d00", "#76ff03", "#f50057", "#ffffff")
 
 
 class SurveySession:
@@ -246,6 +247,86 @@ class SurveySession:
             self.source_state = ("ok", "")
         self.changed("positioning")
         return pos, f
+
+    # ------------------------------------------------------------------ overlay layers (survey.overlay)
+    def overlays(self):
+        return self.project.overlay_index() if self.project else []
+
+    def add_overlay(self, path, crs_text=""):
+        """Read a vector file as an overlay, check how much of it falls on the image, and keep it in the project.
+        Needs a positioned image. Returns (light record, coverage counts)."""
+        from survey import overlay
+        g = self.georef()
+        if g is None:
+            raise SurveyError("Overlays are placed through the image's positioning: position the image first (Survey "
+                              "image → Supply positioning).")
+        return self.add_overlay_record(overlay.read_file(path, crs_text))
+
+    def add_overlay_record(self, rec):
+        """Keep an overlay record read by survey.overlay.read_file (on a worker thread) in the project."""
+        from survey import overlay
+        g = self.georef()
+        if g is None:
+            raise SurveyError("Position the image first.")
+        if any(o["sha256"] == rec["sha256"] for o in self.overlays()):
+            raise SurveyError(f"{rec['name']} (the same file content) is already an overlay of this project.")
+        cov = overlay.coverage(rec, g, self.info.width, self.info.height)
+        rec["coverage"] = cov
+        rec["colour"] = OVERLAY_COLOURS[len(self.overlays()) % len(OVERLAY_COLOURS)]
+        self.project.save_overlay(rec)
+        self._overlay_cache = {}
+        self.changed("overlays")
+        return {k: v for k, v in rec.items() if k != "features"}, cov
+
+    def overlay(self, oid):
+        """The full overlay (cached per id)."""
+        cache = getattr(self, "_overlay_full", None)
+        if cache is None or cache.get("_project") != self.project.path:
+            cache = self._overlay_full = {"_project": self.project.path}
+        if oid not in cache:
+            cache[oid] = self.project.load_overlay(oid)
+        return cache[oid]
+
+    def set_overlay_shown(self, oid, shown):
+        self.project.update_overlay(oid, shown=bool(shown))
+        self.changed("overlays")
+
+    def remove_overlay(self, oid):
+        self.project.delete_overlay(oid)
+        getattr(self, "_overlay_full", {}).pop(oid, None)
+        self._overlay_cache = {}
+        self.changed("overlays")
+
+    def placed_overlays(self):
+        """[{'id', 'name', 'colour', 'items': [(kind, pixel coords, pixel holes, name, index)]}] of the SHOWN overlays,
+        placed through the current positioning (cached per positioning). [] when the image is not positioned."""
+        from survey import overlay as O
+        g = self.georef()
+        if g is None or not self.project:
+            return []
+        key = (str(self.project.path), self.positioning_key())
+        cache = getattr(self, "_overlay_cache", None)
+        if not cache or cache.get("_key") != key:
+            cache = self._overlay_cache = {"_key": key}
+        out = []
+        for o in self.overlays():
+            if not o.get("shown", True):
+                continue
+            if o["id"] not in cache:
+                full = self.overlay(o["id"])
+                cache[o["id"]] = [(f["kind"], c, h, f.get("name") or "", f["i"]) for f, c, h in O.place(full, g)]
+            out.append({"id": o["id"], "name": o["name"], "colour": o.get("colour", OVERLAY_COLOURS[0]),
+                        "items": cache[o["id"]]})
+        return out
+
+    def import_overlay(self, oid, category=None):
+        from survey import overlay as O
+        g = self.georef()
+        if g is None:
+            raise SurveyError("Position the image first.")
+        res = O.import_features(self.project, self.overlay(oid), g, category=category)
+        self.changed("features")
+        return res
 
     # ------------------------------------------------------------------ tiles
     def start_worker(self):
