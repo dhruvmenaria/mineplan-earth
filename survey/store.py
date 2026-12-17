@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from contextlib import contextmanager
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -165,6 +166,7 @@ class Project:
     def __init__(self, path, con):
         self.path = Path(path)
         self.con = con
+        self._undo, self._redo, self._group = [], [], None   # undo/redo of this connection, in memory
 
     # ------------------------------------------------------------------ open / create
     @classmethod
@@ -316,7 +318,10 @@ class Project:
     # ------------------------------------------------------------------ features
     def add_feature(self, kind, coords, name="", category="", note="", holes=None, origin=""):
         with self._tx():
-            return self._insert_feature(kind, coords, name, category, note, holes, origin)
+            uid = self._insert_feature(kind, coords, name, category, note, holes, origin)
+        self._note("feature", uid, None, self._snap_feature(uid),
+                   f"{'import' if origin.startswith('import:') else 'draw'} {kind}")
+        return uid
 
     def _insert_feature(self, kind, coords, name, category, note, holes, origin):
         info = self.source
@@ -369,6 +374,7 @@ class Project:
                         if f.kind == "polygon" else [])
         moved = new["coords"] != [list(p) for p in f.coords] or new["holes"] != [[list(p) for p in r] for r in f.holes]
         status = "draft" if (moved and f.status == "accepted") else f.status
+        before = self._snap_feature(uid)
         with self._tx():
             self.con.execute("UPDATE features SET name=?, category=?, note=?, coords=?, holes=?, status=?, modified=?, "
                              "revision=revision+1 WHERE uid=?",
@@ -376,6 +382,7 @@ class Project:
                               json.dumps(new["holes"]), status, _now(), uid))
             self._log(uid, "edit", {"before": f.to_dict(), "after": new, "geometry_changed": moved,
                                     "status_reset": status != f.status})
+        self._note("feature", uid, before, self._snap_feature(uid), f"edit {'shape' if moved else 'details'} of {f.name}")
         return status
 
     def set_status(self, uid, status):
@@ -387,16 +394,20 @@ class Project:
             validate(f.kind, f.coords, info.width, info.height)
             if f.holes:
                 validate_holes(f.coords, f.holes, info.width, info.height)
+        before = self._snap_feature(uid)
         with self._tx():
             self.con.execute("UPDATE features SET status=?, reviewed=?, modified=?, revision=revision+1 WHERE uid=?",
                              (status, _now(), _now(), uid))
             self._log(uid, "status", {"before": f.status, "after": status})
+        self._note("feature", uid, before, self._snap_feature(uid), f"mark {f.name} {status}")
 
     def delete(self, uid):
         f = self.feature(uid)
+        before = self._snap_feature(uid)
         with self._tx():
             self.con.execute("DELETE FROM features WHERE uid=?", (uid,))
             self._log(uid, "delete", {"before": f.to_dict()})
+        self._note("feature", uid, before, None, f"delete {f.name}")
 
     # ------------------------------------------------------------------ control points (survey.gcp)
     def control_points(self):
@@ -532,6 +543,7 @@ class Project:
         pr = self.proposal(uid)
         if pr["status"] != "pending":
             raise SurveyError(f"Proposal {uid} was already {pr['status']}.")
+        pbefore = self._snap_proposal(uid)
         with self._tx():
             fid = None
             if decision == "accept":
@@ -541,12 +553,124 @@ class Project:
             self.con.execute("UPDATE proposals SET status=?, feature_uid=?, decided=? WHERE uid=?",
                              (status, fid, _now(), uid))
             self._log(uid, f"proposal-{status}", {"feature": fid})
+        with self.group(f"proposal {status}"):
+            self._note("proposal", uid, pbefore, self._snap_proposal(uid), "")
+            if fid:
+                self._note("feature", fid, None, self._snap_feature(fid), "")
         return fid
+
+    # ------------------------------------------------------------------ undo / redo
+    # Each change to a feature (and each proposal decision) is noted as (table, uid, state before, state after) once
+    # its transaction has committed; a group (one user action, e.g. an import) is undone or redone as one transaction.
+    # Undo first checks that every item is still in its 'after' state (redo: 'before'); if something changed it in
+    # between, nothing is applied and the stacks are cleared. Kept in memory: closing the project ends them. The
+    # history table keeps every change, undone or not.
+    MAX_UNDO = 100
+
+    def _snap_feature(self, uid):
+        row = self.con.execute(f"SELECT rowid, {_FEATURE_COLS} FROM features WHERE uid=?", (uid,)).fetchone()
+        if not row:
+            return None
+        return dict(zip(["rowid"] + [c.strip() for c in _FEATURE_COLS.split(",")], row))
+
+    def _snap_proposal(self, uid):
+        row = self.con.execute("SELECT status, feature_uid, decided FROM proposals WHERE uid=?", (uid,)).fetchone()
+        return dict(zip(("status", "feature_uid", "decided"), row)) if row else None
+
+    def _snap(self, table, uid):
+        return self._snap_feature(uid) if table == "feature" else self._snap_proposal(uid)
+
+    def _note(self, table, uid, before, after, label):
+        if before == after:
+            return
+        item = (table, uid, before, after)
+        if self._group is not None:
+            self._group["items"].append(item)
+            return
+        self._undo.append({"label": label, "items": [item]})
+        del self._undo[:-self.MAX_UNDO]
+        self._redo.clear()
+
+    @contextmanager
+    def group(self, label):
+        """Record everything inside as ONE undo step (nested groups join the outer one)."""
+        if self._group is not None:
+            yield
+            return
+        self._group = {"label": label, "items": []}
+        try:
+            yield
+        finally:
+            g, self._group = self._group, None
+            if g["items"]:
+                self._undo.append(g)
+                del self._undo[:-self.MAX_UNDO]
+                self._redo.clear()
+
+    def can_undo(self):
+        return self._undo[-1]["label"] if self._undo else None
+
+    def can_redo(self):
+        return self._redo[-1]["label"] if self._redo else None
+
+    def undo(self):
+        """Undo the last step. Returns its label, or None when there is nothing to undo."""
+        return self._step(self._undo, self._redo, back=True)
+
+    def redo(self):
+        return self._step(self._redo, self._undo, back=False)
+
+    def _step(self, src, dst, back):
+        if not src:
+            return None
+        g = src[-1]
+        items = list(reversed(g["items"])) if back else g["items"]
+        for table, uid, before, after in items:
+            if not _same_state(self._snap(table, uid), after if back else before):
+                self._undo.clear()
+                self._redo.clear()
+                raise SurveyError(f"Cannot {'undo' if back else 'redo'} '{g['label']}': it was changed since. "
+                                  "Undo history cleared; the project is unchanged.")
+        with self._tx():
+            for table, uid, before, after in items:
+                self._apply(table, uid, before if back else after)
+            self._log(None, "undo" if back else "redo", {"step": g["label"], "items": [(t, u) for t, u, _b, _a in items]})
+        src.pop()
+        dst.append(g)
+        return g["label"]
+
+    def _apply(self, table, uid, state):
+        if table == "proposal":
+            self.con.execute("UPDATE proposals SET status=?, feature_uid=?, decided=? WHERE uid=?",
+                             (state["status"], state["feature_uid"], state["decided"], uid))
+            return
+        if state is None:
+            self.con.execute("DELETE FROM features WHERE uid=?", (uid,))
+            return
+        cols = [c.strip() for c in _FEATURE_COLS.split(",")]
+        if self.con.execute("SELECT 1 FROM features WHERE uid=?", (uid,)).fetchone():
+            self.con.execute("UPDATE features SET " + ", ".join(f"{c}=?" for c in cols[1:]) + " WHERE uid=?",
+                             [state[c] for c in cols[1:]] + [uid])
+        else:                                       # back in its old place in the drawing order
+            taken = self.con.execute("SELECT 1 FROM features WHERE rowid=?", (state["rowid"],)).fetchone()
+            if taken:
+                self.con.execute(f"INSERT INTO features({_FEATURE_COLS}) VALUES({', '.join('?' * len(cols))})",
+                                 [state[c] for c in cols])
+            else:
+                self.con.execute(f"INSERT INTO features(rowid, {_FEATURE_COLS}) VALUES(?, {', '.join('?' * len(cols))})",
+                                 [state["rowid"]] + [state[c] for c in cols])
 
     def history(self, uid=None):
         q = "SELECT id, uid, action, at, detail FROM history" + (" WHERE uid=?" if uid else "") + " ORDER BY id"
         return [{"id": i, "uid": u, "action": a, "at": t, "detail": json.loads(d)}
                 for i, u, a, t, d in self.con.execute(q, (uid,) if uid else ())]
+
+
+def _same_state(a, b):
+    """Equal feature/proposal states, the row number aside (a restored row may get another one)."""
+    if a is None or b is None:
+        return a is b
+    return {k: v for k, v in a.items() if k != "rowid"} == {k: v for k, v in b.items() if k != "rowid"}
 
 
 class _Tx:

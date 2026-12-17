@@ -324,9 +324,22 @@ class SurveySession:
         g = self.georef()
         if g is None:
             raise SurveyError("Position the image first.")
-        res = O.import_features(self.project, self.overlay(oid), g, category=category)
+        ov = self.overlay(oid)
+        with self.project.group(f"import from {ov['name']}"):       # one undo step for the whole import
+            res = O.import_features(self.project, ov, g, category=category)
         self.changed("features")
         return res
+
+    # ------------------------------------------------------------------ undo / redo (features, proposal decisions)
+    def undo(self):
+        label = self.project.undo()
+        self.changed("features")
+        return label
+
+    def redo(self):
+        label = self.project.redo()
+        self.changed("features")
+        return label
 
     # ------------------------------------------------------------------ tiles
     def start_worker(self):

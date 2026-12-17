@@ -16,14 +16,19 @@ from tkinter import filedialog, messagebox, ttk
 from guided_ui import Collapsible, Page, _fields, open_path
 from survey import available
 
-TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"),
-         ("gcp", "Control point"))
+TOOLS = (("pan", "Pan"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"),
+         ("measure", "Measure"), ("gcp", "Control pt"))
+MEASURE_COLOUR = "#ff3d00"
 GCP_COLOUR = "#6a1b9a"
 GE_DETAILS = ("overview (16 Mpx)", "standard (64 Mpx)", "high (256 Mpx)", "full resolution")
 PROPOSAL_COLOUR = "#1565c0"
 COMPARE_COLOUR = "#00b8d4"          # an outline Assist made in a scorecard run (cyan, dotted)
 EDIT_COLOUR = "#7b1fa2"
 COLOURS = {"draft": "#f28c28", "accepted": "#1f9d55", "rejected": "#8a8a8a"}
+
+
+def _len_text(m):
+    return f"{m:,.2f} m" if m < 1000 else f"{m / 1000:,.3f} km"
 
 
 def _scroll_body(page):
@@ -110,6 +115,8 @@ class MapView(tk.Canvas):
         self._ov_simpl = {}
         self._ov_job = None
         self.overlay_note = ""
+        self.measure_pts = []                   # the Measure tool's points (image pixels); never saved
+        self.measure_done = False
         self.bind("<Configure>", lambda e: self._configured())
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<B1-Motion>", self._motion_drag)
@@ -261,6 +268,7 @@ class MapView(tk.Canvas):
         self.move("compare", dx, dy)
         self.move("gcp", dx, dy)
         self.move("overlay", dx, dy)
+        self.move("measure", dx, dy)
         self.move("edit", dx, dy)
         self.move("assistbox", dx, dy)
         self.request(overlay=False)
@@ -345,6 +353,7 @@ class MapView(tk.Canvas):
         self.delete("proposal")
         self.delete("compare")
         self.delete("gcp")
+        self.delete("measure")
         self.delete("overlay")
         self._draw_overlays()
         for f in self.features:
@@ -354,6 +363,7 @@ class MapView(tk.Canvas):
         self._draw_proposal()
         self._draw_compare()
         self._draw_gcps()
+        self._draw_measure()
         self._draw_draft()
         self._draw_edit()
 
@@ -612,7 +622,8 @@ class MapView(tk.Canvas):
         self._drag = (x0, y0, e.x, e.y)
 
     def _double(self, e):
-        """Double-click finishes a line/polygon. Its second button release must not start a new drawing."""
+        """Double-click finishes a line/polygon (or a measurement). Its second button release must not start a new
+        drawing."""
         self._skip_release = True
         self.finish()
 
@@ -649,6 +660,13 @@ class MapView(tk.Canvas):
         if self.tool == "gcp":
             self.page.gcp_click(*self.screen_to_px(e.x, e.y))
             return
+        if self.tool == "measure":
+            if self.measure_done:                    # a new measurement starts with the next click
+                self.measure_pts, self.measure_done = [], False
+            self.measure_pts.append(self.screen_to_px(e.x, e.y))
+            self._draw_measure()
+            self.page.measure_changed()
+            return
         if self.tool == "pan":
             self._select_at(e.x, e.y)
         else:
@@ -671,6 +689,9 @@ class MapView(tk.Canvas):
             self.page.pointer(x, y)
             if self.draft and self.tool in ("line", "polygon"):
                 self._draw_draft(pointer=(e.x, e.y))
+            elif self.tool == "measure" and self.measure_pts and not self.measure_done:
+                self._draw_measure(pointer=(e.x, e.y))
+                self.page.measure_changed(pointer=(x, y))
 
     # ------------------------------------------------------------------ vertex editing
     @property
@@ -755,6 +776,7 @@ class MapView(tk.Canvas):
     # ------------------------------------------------------------------ drawing
     def set_tool(self, tool):
         self.cancel_draft()
+        self.measure_pts, self.measure_done = [], False
         self.tool = tool
         self.configure(cursor="fleur" if tool == "pan" else "tcross" if tool == "assist" else "crosshair")
         self.delete("gcp")
@@ -777,6 +799,12 @@ class MapView(tk.Canvas):
                                  f"(at least {need}); Backspace removes the last; Esc cancels.")
 
     def undo_vertex(self):
+        if self.tool == "measure" and self.measure_pts:
+            self.measure_pts.pop()
+            self.measure_done = False
+            self._draw_measure()
+            self.page.measure_changed()
+            return
         if self.draft:
             self.draft.pop()
             self._draw_draft()
@@ -784,8 +812,33 @@ class MapView(tk.Canvas):
     def cancel_draft(self):
         self.draft = []
         self.delete("draft")
+        if self.measure_pts:
+            self.measure_pts, self.measure_done = [], False
+            self._draw_measure()
+            self.page.measure_changed()
+
+    def _draw_measure(self, pointer=None):
+        self.delete("measure")
+        if self.tool != "measure" or not self.measure_pts:
+            return
+        pts = [self.px_to_screen(x, y) for x, y in self.measure_pts]
+        if pointer is not None and not self.measure_done:
+            pts.append(pointer)
+        if len(pts) >= 3:
+            self.create_polygon(*[v for p in pts for v in p], outline="", fill=MEASURE_COLOUR, stipple="gray12",
+                                tags=("measure",))
+        if len(pts) >= 2:
+            self.create_line(*[v for p in pts for v in p], fill=MEASURE_COLOUR, width=2, dash=(6, 3), tags=("measure",))
+        for x, y in pts[:len(self.measure_pts)]:
+            self.create_oval(x - 4, y - 4, x + 4, y + 4, outline=MEASURE_COLOUR, fill="white", width=2, tags=("measure",))
 
     def finish(self):
+        if self.tool == "measure":
+            if self.measure_pts:
+                self.measure_done = True
+                self._draw_measure()
+                self.page.measure_changed()
+            return
         if not self.draft or self.tool == "pan":
             return
         pts, self.draft = list(self.draft), []
@@ -1520,28 +1573,34 @@ class SurveyMapPage(Page):
     def __init__(self, shell):
         super().__init__(shell)
         self.ss = shell.survey
-        bar = ttk.Frame(self)
+        from ui_layout import FlowRow
+        bar = FlowRow(self, gap=4)                         # wraps onto a second row rather than hide tools off-screen
         bar.pack(fill="x", pady=(2, 4))
+        self.toolbar = bar
         self.tool = tk.StringVar(value="pan")
         for key, text in TOOLS:
-            ttk.Radiobutton(bar, text=text, value=key, variable=self.tool, command=self._tool).pack(side="left", padx=(0, 8))
+            bar.add(ttk.Radiobutton(bar, text=text, value=key, variable=self.tool, command=self._tool), 3)
         for text, cmd in (("Fit", lambda: self.view.fit()), ("1:1", lambda: self.view.one_to_one()),
                           ("−", lambda: self._zoom(-1)), ("+", lambda: self._zoom(+1))):
-            ttk.Button(bar, text=text, width=4 if len(text) < 3 else None, command=cmd).pack(side="left", padx=2)
-        ttk.Label(bar, text="Assist similarity").pack(side="left", padx=(12, 4))
+            bar.add(ttk.Button(bar, text=text, width=4, command=cmd), 2)
+        self.undo_btn = bar.add(ttk.Button(bar, text="↶", width=3, command=self.undo), 8)
+        self.redo_btn = bar.add(ttk.Button(bar, text="↷", width=3, command=self.redo), 2)
+        for b, back in ((self.undo_btn, True), (self.redo_btn, False)):   # what it would undo/redo, on hover
+            b.bind("<Enter>", lambda e, back=back: self._undo_hint(back))
+        bar.add(ttk.Label(bar, text="Similarity"), 10)
         self.tolerance = tk.StringVar(value="10")          # colour distance in CIELAB, brightness counting half
-        ttk.Spinbox(bar, from_=2, to=60, increment=1, width=4, textvariable=self.tolerance).pack(side="left")
+        bar.add(ttk.Spinbox(bar, from_=2, to=60, increment=1, width=4, textvariable=self.tolerance), 4)
         self.shadow = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Shadow-tolerant", variable=self.shadow).pack(side="left", padx=(8, 0))
+        bar.add(ttk.Checkbutton(bar, text="Shadows", variable=self.shadow), 6)
         from survey import assist as _a
         self.method = tk.StringVar(value=_a.METHOD)        # colour-region, or GrabCut refinement (scorecard decides)
-        ttk.Combobox(bar, textvariable=self.method, values=list(_a.METHODS), state="readonly", width=13
-                     ).pack(side="left", padx=(8, 0))
+        bar.add(ttk.Combobox(bar, textvariable=self.method, values=list(_a.METHODS), state="readonly", width=10), 6)
+        zrow = ttk.Frame(self)                             # the zoom/source line, with the overlay switch at its end
+        zrow.pack(fill="x", anchor="w")
         self.show_ov = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bar, text="Overlays", variable=self.show_ov, command=self._overlays_switch
-                        ).pack(side="left", padx=(8, 0))
-        self.zoom_lbl = ttk.Label(self, text="", style="Muted.TLabel", wraplength=1000, justify="left")
-        self.zoom_lbl.pack(fill="x", anchor="w")
+        ttk.Checkbutton(zrow, text="Overlays", variable=self.show_ov, command=self._overlays_switch).pack(side="right")
+        self.zoom_lbl = ttk.Label(zrow, text="", style="Muted.TLabel", wraplength=900, justify="left")
+        self.zoom_lbl.pack(side="left", fill="x", anchor="w")
         self.banner = tk.Label(self, anchor="w", justify="left", wraplength=1000, padx=8, pady=4, bg="#fff4e5", fg="#7a3d00")
         # fixed-height lines first, from the bottom: on a small screen the map shrinks, never these
         self.readout = ttk.Label(self, text="", style="Muted.TLabel")
@@ -1593,6 +1652,10 @@ class SurveyMapPage(Page):
             self.tree.heading(c, text=c)
             self.tree.column(c, width=w, stretch=c in ("name", "measure"))
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._tree_select())
+        for w in (self.view, self.tree):                    # Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) on the map and list
+            w.bind("<Control-z>", lambda e: (self.undo(), "break")[1])
+            w.bind("<Control-y>", lambda e: (self.redo(), "break")[1])
+            w.bind("<Control-Z>", lambda e: (self.redo(), "break")[1])
         # the panel's fixed parts are packed from the bottom first; the list takes what is left
         self.measure = ttk.Label(right, text="", wraplength=360, style="Muted.TLabel", justify="left")
         self.measure.pack(side="bottom", anchor="w", pady=(4, 0))
@@ -1693,10 +1756,84 @@ class SurveyMapPage(Page):
                 "pan": "Drag to pan, wheel to zoom, click a feature to select it. Right-drag pans in every tool.",
                 "point": "Click to place a point.", "line": "Click vertices; double-click or Enter finishes.",
                 "polygon": "Click vertices; double-click or Enter closes the polygon.",
+                "measure": "Measure: click points; the distance (and the area once there are three) is shown here. "
+                           "Double-click or Enter finishes, Backspace removes the last point, Esc clears. Nothing is "
+                           "saved.",
                 "gcp": "Control point: zoom in, click a place whose coordinates you know (a pillar, a corner, a survey "
                        "mark) and type them. Arrows show where the fit puts each point. Manage them under Survey image → "
                        "Supply positioning."}
         self.set_status(tips[self.tool.get()])
+
+    def measure_changed(self, pointer=None):
+        """Show the measurement (geodesic metres when positioned, else image pixels) in the status line."""
+        from shapely.geometry import LineString, Polygon
+        pts = list(self.view.measure_pts) + ([tuple(pointer)] if pointer is not None else [])
+        if not pts:
+            self.set_status("Measure: click the first point.")
+            return
+        if len(pts) < 2:
+            self.set_status("Measure: click the next point.")
+            return
+        g = self.ss.georef()
+        line = LineString(pts)
+        last = LineString(pts[-2:])
+        if g is not None:
+            tot, seg = g.measure(line)["length_m"], g.measure(last)["length_m"]
+            text = f"Measure: {_len_text(tot)} over {len(pts) - 1} segment(s) (last {_len_text(seg)})"
+            if len(pts) >= 3:
+                poly = Polygon(pts)
+                if poly.is_valid and poly.area > 0:
+                    m = g.measure(poly)
+                    text += f"; closed area {m['area_m2']:,.1f} m² ({m['area_m2'] / 1e4:,.4f} ha), perimeter {_len_text(m['perimeter_m'])}"
+                else:
+                    text += "; the closed shape crosses itself (no area)"
+            text += ". Geodesic, from the image's positioning (not survey accuracy)."
+        else:
+            text = (f"Measure: {line.length:,.1f} image px (last {last.length:,.1f} px)"
+                    + (f"; closed area {Polygon(pts).area:,.0f} px²" if len(pts) >= 3 else "")
+                    + ". NOT POSITIONED: pixels only.")
+        self.set_status(text + (" Finished — click to start a new one." if self.view.measure_done else ""))
+
+    def _undo_hint(self, back):
+        proj = self.ss.project if self.ss.active else None
+        label = (proj.can_undo() if back else proj.can_redo()) if proj else None
+        self.set_status((f"Undo: {label} (Ctrl+Z)" if back else f"Redo: {label} (Ctrl+Y)") if label else
+                        ("Nothing to undo." if back else "Nothing to redo."))
+
+    def undo(self):
+        self._undo_redo(True)
+
+    def redo(self):
+        self._undo_redo(False)
+
+    def _undo_redo(self, back):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        if self.view.editing:
+            self.set_status("Finish or cancel the shape edit first (Enter or Esc).")
+            return
+        try:
+            label = ss.undo() if back else ss.redo()
+        except Exception as exc:
+            messagebox.showerror("Undo" if back else "Redo", str(exc), parent=self)
+            self.shell.refresh()
+            return
+        if label is None:
+            self.set_status("Nothing to undo." if back else "Nothing to redo.")
+            return
+        if self.selected:
+            try:
+                ss.project.feature(self.selected)
+            except Exception:
+                self.selected = None
+        pending = ss.project.pending_proposal()
+        if (pending or None) != (self.proposal or None):
+            self.show_proposal(pending)
+        self._rows = None
+        self.shell.refresh()
+        self._load_selection()
+        self.set_status(f"{'Undone' if back else 'Redone'}: {label}.")
 
     def _overlays_switch(self):
         self.view.show_overlays = bool(self.show_ov.get())
@@ -2021,6 +2158,10 @@ class SurveyMapPage(Page):
         self.btn_zoom.configure(state=st(f))
         self.btn_edit.configure(state=st(f and not self.view.editing))
         self.ref_chk.configure(state=st(f and f.kind == "polygon" and not f.origin.startswith("proposal:")))
+        proj = self.ss.project if self.ss.active else None
+        u, r = (proj.can_undo(), proj.can_redo()) if proj else (None, None)
+        self.undo_btn.configure(state=st(u and not self.view.editing))
+        self.redo_btn.configure(state=st(r and not self.view.editing))
 
     def toggle_reference(self):
         if not self.selected:

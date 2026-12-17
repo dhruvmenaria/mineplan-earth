@@ -869,3 +869,94 @@ def test_google_earth_image_kmz_from_the_export_page(shell, tmp_path):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_measure_tool_and_undo_redo_on_the_map(shell, tmp_path):
+    """Measure: points give geodesic distance and area in the status line, nothing is saved, Esc clears. Undo/redo:
+    drawing, accepting, a shape edit, a delete and a whole import are undone and redone (buttons and Ctrl+Z/Y);
+    the toolbar fits a 1366 px wide window."""
+    app = shell.app
+    img = SS.geotiff(tmp_path / "m.tif", width=2000, height=1500, striped=False, overviews=[2, 4])
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "mp" / "m.mpsurvey"))
+        ss = shell.survey
+        shell.show("survey_map")
+        mp = shell.pages["survey_map"]
+        view = mp.view
+        _resize(app, 1366, 728)
+        mp.toolbar.reflow()
+        app.update()
+        assert len(mp.toolbar.rows()) == 1, [[w.winfo_reqwidth() for w in r] for r in mp.toolbar.rows()]
+        for b in (mp.undo_btn, mp.redo_btn):
+            x = b.winfo_rootx() - app.winfo_rootx()
+            assert b.winfo_ismapped() and x + b.winfo_width() <= app.winfo_width() + 1, (x, app.winfo_width())
+        assert str(mp.undo_btn.cget("state")) == "disabled"
+        # --- measure (0.05 m pixels)
+        mp.tool.set("measure")
+        mp._tool()
+        view.set_view(-2, 1000, 750)
+        app.update()
+        view.measure_pts[:] = [(100.0, 100.0), (1100.0, 100.0)]          # 1000 px = 50 m
+        mp.measure_changed()
+        assert "50.0" in mp.status.cget("text") and "segment" in mp.status.cget("text")
+        view.measure_pts.append((1100.0, 1100.0))                         # + 50 m: a closed triangle
+        view.finish()
+        t = mp.status.cget("text")
+        assert "closed area" in t and "Finished" in t and view.find_withtag("measure")
+        assert ss.project.features() == []                       # measuring saves nothing
+        view.cancel_draft()
+        assert view.measure_pts == [] and not view.find_withtag("measure")
+        # --- undo / redo
+        mp.tool.set("polygon")
+        mp._tool()
+        mp.add_feature("polygon", [(100, 100), (400, 100), (400, 300)])
+        uid = ss.project.features()[0].uid
+        mp.select(uid)
+        mp.mark("accepted")
+        ss.project.edit(uid, coords=[[100, 100], [500, 100], [400, 300]])   # shape edit: back to draft
+        shell.refresh()
+        assert ss.project.feature(uid).status == "draft" and str(mp.undo_btn.cget("state")) == "normal"
+        mp.undo()
+        assert ss.project.feature(uid).status == "accepted" and ss.project.feature(uid).coords[1] == [400.0, 100.0]
+        view.focus_force()
+        app.update()
+        view.event_generate("<Control-y>")                       # redo by key
+        app.update()
+        assert ss.project.feature(uid).coords[1] == [500.0, 100.0]
+        mp.select(uid)
+        ss.project.delete(uid)
+        shell.refresh()
+        mp.undo()
+        assert [f.uid for f in ss.project.features()] == [uid] and "Undone: delete" in mp.status.cget("text")
+        view.focus_force()
+        app.update()
+        view.event_generate("<Control-z>")
+        view.event_generate("<Control-z>")
+        view.focus_force()
+        app.update()
+        view.event_generate("<Control-z>")
+        view.event_generate("<Control-z>")
+        app.update()
+        assert ss.project.features() == [] and str(mp.undo_btn.cget("state")) == "disabled"
+        mp.undo()
+        assert "Nothing to undo" in mp.status.cget("text")
+        for _ in range(3):                                       # draw, accept, shape edit; the delete stays to redo
+            mp.redo()
+        assert len(ss.project.features()) == 1 and str(mp.redo_btn.cget("state")) == "normal"
+        assert ss.project.can_redo().startswith("delete")
+        # --- a whole import is one step
+        from test_survey_overlay import _demo_kml
+        k = _demo_kml(ss.georef(), tmp_path / "demo.kml")
+        light, _cov = ss.add_overlay(k)
+        ss.import_overlay(light["id"])
+        shell.refresh()
+        n = len(ss.project.features())
+        assert n == 1 + 4
+        mp.undo()
+        assert len(ss.project.features()) == 1 and "import from demo.kml" in mp.status.cget("text")
+        mp.redo()
+        assert len(ss.project.features()) == n
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
