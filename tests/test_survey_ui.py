@@ -800,3 +800,29 @@ def test_overlay_layers_in_the_app(shell, tmp_path, monkeypatch):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_summary_report_from_the_export_page(shell, tmp_path):
+    """Make summary report runs on the worker, writes the HTML/CSV/JSON/PNG into <project>/reports and says where."""
+    app = shell.app
+    img = SS.scene(tmp_path / "r.tif")
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "rp" / "r.mpsurvey"))
+        ss = shell.survey
+        u = ss.project.add_feature("polygon", [[300, 200], [500, 200], [500, 400], [300, 400]], name="Pit",
+                                   category="disturbed / excavated ground")
+        shell.show("survey_export")
+        exp = shell.pages["survey_export"]
+        exp.run_report()                                          # nothing accepted yet: said, not run
+        assert not app.busy and shell.boxes["info"] and exp.last_report is None
+        ss.project.set_status(u, "accepted")
+        exp.run_report()
+        _pump(app)
+        r = exp.last_report
+        assert r and Path(r["html"]).parent == tmp_path / "rp" / "reports" and Path(r["csv"]).is_file()
+        assert "✓ Summary report" in exp.report_lbl.cget("text") and "0.0100 ha" in exp.report_lbl.cget("text")
+        assert str(exp.open_report.cget("state")) == "normal"
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)

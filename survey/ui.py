@@ -2395,6 +2395,18 @@ class SurveyExportPage(Page):
         self.open_folder.pack(side="left")
         self.open_file = ttk.Button(acts, text="Open in Google Earth", command=self._open_file, state="disabled")
         self.open_file.pack(side="left", padx=6)
+        # summary report: quantities by category, a map picture, how each feature was made
+        rep_row = ttk.Frame(self)
+        rep_row.pack(anchor="w", pady=(12, 0))
+        self.report_btn = ttk.Button(rep_row, text="Make summary report", command=self.run_report)
+        self.report_btn.pack(side="left")
+        self.open_report = ttk.Button(rep_row, text="Open report", command=self._open_report, state="disabled")
+        self.open_report.pack(side="left", padx=6)
+        self.report_lbl = ttk.Label(self, wraplength=860, style="Muted.TLabel", text=(
+            "A printable page (HTML — print it to PDF from the browser) with areas and lengths by category, a map "
+            "picture and how each accepted feature was made, plus a CSV for spreadsheets. In <project>/reports."))
+        self.report_lbl.pack(anchor="w", pady=(4, 0))
+        self.last_report = None
 
     def out_folder(self):
         ss = self.ss
@@ -2412,6 +2424,42 @@ class SurveyExportPage(Page):
     def _open_folder(self):
         if self.out_folder():
             open_path(self.out_folder(), self)
+
+    def run_report(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        if not ss.project.counts()["accepted"]:
+            messagebox.showinfo("Summary report", "There are no accepted features to report yet.", parent=self)
+            return
+        info, pyr, g, proj_path = ss.read_info, ss.pyramid, ss.georef(), ss.project.path
+        folder = ss.project.folder / "reports"
+
+        def work(token, log, progress):
+            from survey import report
+            from survey.store import Project
+            proj = Project.open(proj_path)          # a connection owned by this worker thread
+            try:
+                progress(0.2, "Summary report: measuring and drawing the map…")
+                return report.build(proj, info, pyr, g, folder, cancel=token.check if token is not None else None)
+            finally:
+                proj.close()
+
+        def done(res):
+            self.last_report = res
+            o = res["overall"]
+            area = f", {o['area_m2'] / 1e4:,.4f} ha of polygons" if o.get("area_m2") else ""
+            self.report_lbl.configure(text=f"✓ Summary report: {res['html']}\n{o['features']} accepted feature(s){area}. "
+                                           f"CSV {Path(res['csv']).name}. {res['map_note']}")
+            self.open_report.configure(state="normal")
+            self.app.status.set(f"Summary report written: {res['html']}")
+
+        self.app._run(work, done, on_stop=lambda status, msg: self.report_lbl.configure(
+            text=f"Summary report {status}: {(msg or '').splitlines()[0][:200] if msg else ''}"))
+
+    def _open_report(self):
+        if self.last_report:
+            open_path(self.last_report["html"], self)
 
     def _open_file(self):
         if self.ss.last_export:
@@ -2432,6 +2480,10 @@ class SurveyExportPage(Page):
         self.info.configure(text=f"To export: {c['accepted']} accepted feature(s). Not exported: {c['draft']} draft, "
                                  f"{c['rejected']} rejected.\n{pos}")
         self.where.configure(text=f"Output folder: {self.out_folder()}")
+        if self.last_report and self.last_report.get("project") != str(ss.project.path):
+            self.last_report = None                 # another project's report is not offered here
+            self.open_report.configure(state="disabled")
+            self.report_lbl.configure(text="A printable summary report of this project's accepted features.")
         le = ss.last_export
         if le:
             rb = le["readback"]
