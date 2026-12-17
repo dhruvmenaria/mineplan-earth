@@ -826,3 +826,46 @@ def test_summary_report_from_the_export_page(shell, tmp_path):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_google_earth_image_kmz_from_the_export_page(shell, tmp_path):
+    """The image KMZ is offered with a detail choice and an estimate, runs on the worker, is read back, and its
+    controls stay on screen at 1366 × 728 (with the result texts shown)."""
+    import zipfile
+    app = shell.app
+    img = SS.geotiff(tmp_path / "ge.tif", width=3000, height=2000, striped=False, overviews=[2, 4, 8])
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "gp" / "ge.mpsurvey"))
+        ss = shell.survey
+        u = ss.project.add_feature("polygon", [[300, 200], [500, 200], [500, 400]], name="Pit")
+        ss.project.set_status(u, "accepted")
+        shell.show("survey_export")
+        exp = shell.pages["survey_export"]
+        exp.ge_detail.set("full resolution")
+        n_ask = len(shell.boxes["ask"])
+        exp.run_ge()
+        assert "33 tiles in 4 levels" in shell.boxes["ask"][n_ask][1]
+        _pump(app)
+        r = exp.last_ge
+        assert r and r["readback"]["ok"] and r["tiles"] == 33 and r["features"] == 1
+        assert Path(r["path"]).parent == tmp_path / "gp" / "exports" and "✓ Image KMZ" in exp.ge_lbl.cget("text")
+        with zipfile.ZipFile(r["path"]) as z:
+            assert "doc.kml" in z.namelist() and "features.kml" in z.namelist()
+        exp.run_report()
+        _pump(app)
+        exp.fmt.set("dxf")
+        exp.gpkg.set(True)                                        # the tallest result text: DXF + GeoPackage
+        shell.refresh()
+        shell._primary()
+        _pump(app)
+        assert ss.last_export and ss.last_export["format"] == "dxf" and ss.last_export.get("gpkg")
+        _resize(app, 1366, 728)
+        exp._scroll_canvas.yview_moveto(1.0)                      # the page scrolls: its end can be reached
+        app.update()
+        for w in (exp.ge_btn, exp.ge_open, exp.report_btn, exp.ge_lbl):
+            y = w.winfo_rooty() - app.winfo_rooty()
+            assert w.winfo_ismapped() and y + w.winfo_height() <= app.winfo_height() + 1, (w, y, app.winfo_height())
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)

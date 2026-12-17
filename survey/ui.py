@@ -19,10 +19,34 @@ from survey import available
 TOOLS = (("pan", "Pan / select"), ("point", "Point"), ("line", "Line"), ("polygon", "Polygon"), ("assist", "Assist"),
          ("gcp", "Control point"))
 GCP_COLOUR = "#6a1b9a"
+GE_DETAILS = ("overview (16 Mpx)", "standard (64 Mpx)", "high (256 Mpx)", "full resolution")
 PROPOSAL_COLOUR = "#1565c0"
 COMPARE_COLOUR = "#00b8d4"          # an outline Assist made in a scorecard run (cyan, dotted)
 EDIT_COLOUR = "#7b1fa2"
 COLOURS = {"draft": "#f28c28", "accepted": "#1f9d55", "rejected": "#8a8a8a"}
+
+
+def _scroll_body(page):
+    """A vertically scrolling body filling `page` (scrollbar and mouse wheel). Returns the frame to pack into."""
+    holder = ttk.Frame(page)
+    holder.pack(fill="both", expand=True)
+    canvas = tk.Canvas(holder, highlightthickness=0, bg="#ffffff")
+    ys = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=ys.set)
+    ys.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+    body = ttk.Frame(canvas)
+    win = canvas.create_window((0, 0), window=body, anchor="nw")
+    body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+
+    def wheel(e):
+        if canvas.yview() != (0.0, 1.0):
+            canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+    holder.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", wheel))
+    holder.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+    page._scroll_canvas = canvas
+    return body
 
 
 def P_needs(info):
@@ -2370,43 +2394,61 @@ class SurveyExportPage(Page):
     def __init__(self, shell):
         super().__init__(shell)
         self.ss = shell.survey
-        ttk.Label(self, wraplength=860, style="Muted.TLabel", text=(
+        b = _scroll_body(self)                      # the page scrolls: nothing is cut off on a small screen
+        self._body = b
+        ttk.Label(b, wraplength=860, style="Muted.TLabel", text=(
             "Exports only ACCEPTED features of this survey project, read from the same project the review saves to. "
             "Coordinates come from the image's positioning (WGS84 longitude/latitude in KML). No heights: RGB imagery "
             "gives none. Features digitised on imagery are not surveyed, legal or lease boundaries. Each file is read "
             "back after writing.")).pack(anchor="w", pady=(2, 8))
-        self.info = ttk.Label(self, wraplength=860)
+        self.info = ttk.Label(b, wraplength=860)
         self.info.pack(anchor="w")
-        r = ttk.Frame(self)
+        r = ttk.Frame(b)
         r.pack(anchor="w", pady=(8, 0))
         self.fmt = tk.StringVar(value="kmz")
         for v, t in (("kmz", "KMZ (Google Earth)"), ("kml", "KML (plain text)"), ("dxf", "DXF (CAD, planar)")):
             ttk.Radiobutton(r, text=t, value=v, variable=self.fmt).pack(side="left", padx=(0, 12))
         self.gpkg = tk.BooleanVar(value=False)
         ttk.Checkbutton(r, text="Also a GeoPackage in the source CRS", variable=self.gpkg).pack(side="left")
-        self.where = ttk.Label(self, wraplength=860)
+        self.where = ttk.Label(b, wraplength=860)
         self.where.pack(anchor="w", pady=(8, 0))
-        ttk.Button(self, text="Change output folder…", command=self.choose_folder).pack(anchor="w", pady=(4, 0))
-        self.result = tk.Label(self, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
+        ttk.Button(b, text="Change output folder…", command=self.choose_folder).pack(anchor="w", pady=(4, 0))
+        self.result = tk.Label(b, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
         self.result.pack(fill="x", pady=(12, 4))
-        acts = ttk.Frame(self)
+        acts = ttk.Frame(b)
         acts.pack(anchor="w")
         self.open_folder = ttk.Button(acts, text="Open output folder", command=self._open_folder, state="disabled")
         self.open_folder.pack(side="left")
         self.open_file = ttk.Button(acts, text="Open in Google Earth", command=self._open_file, state="disabled")
         self.open_file.pack(side="left", padx=6)
         # summary report: quantities by category, a map picture, how each feature was made
-        rep_row = ttk.Frame(self)
+        rep_row = ttk.Frame(b)
         rep_row.pack(anchor="w", pady=(12, 0))
         self.report_btn = ttk.Button(rep_row, text="Make summary report", command=self.run_report)
         self.report_btn.pack(side="left")
         self.open_report = ttk.Button(rep_row, text="Open report", command=self._open_report, state="disabled")
         self.open_report.pack(side="left", padx=6)
-        self.report_lbl = ttk.Label(self, wraplength=860, style="Muted.TLabel", text=(
+        self.report_lbl = ttk.Label(b, wraplength=860, style="Muted.TLabel", text=(
             "A printable page (HTML — print it to PDF from the browser) with areas and lengths by category, a map "
             "picture and how each accepted feature was made, plus a CSV for spreadsheets. In <project>/reports."))
         self.report_lbl.pack(anchor="w", pady=(4, 0))
         self.last_report = None
+        # the image itself for Google Earth: a tiled, zoom-dependent KMZ with the accepted features on top
+        ge_row = ttk.Frame(b)
+        ge_row.pack(anchor="w", pady=(12, 0))
+        ttk.Label(ge_row, text="Google Earth image, detail").pack(side="left")
+        self.ge_detail = tk.StringVar(value=GE_DETAILS[1])
+        ttk.Combobox(ge_row, textvariable=self.ge_detail, values=GE_DETAILS, state="readonly", width=24
+                     ).pack(side="left", padx=6)
+        self.ge_btn = ttk.Button(ge_row, text="Make image KMZ…", command=self.run_ge)
+        self.ge_btn.pack(side="left")
+        self.ge_open = ttk.Button(ge_row, text="Open image KMZ", command=self._open_ge, state="disabled")
+        self.ge_open.pack(side="left", padx=6)
+        self.ge_lbl = ttk.Label(b, wraplength=860, style="Muted.TLabel", text=(
+            "The survey image as zoomable tiles for Google Earth, placed through the image's positioning, with the "
+            "accepted features on top — for viewing and sharing, not survey data."))
+        self.ge_lbl.pack(anchor="w", pady=(4, 0))
+        self.last_ge = None
 
     def out_folder(self):
         ss = self.ss
@@ -2457,6 +2499,58 @@ class SurveyExportPage(Page):
         self.app._run(work, done, on_stop=lambda status, msg: self.report_lbl.configure(
             text=f"Summary report {status}: {(msg or '').splitlines()[0][:200] if msg else ''}"))
 
+    def run_ge(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        g = ss.georef()
+        if g is None:
+            messagebox.showerror("Image KMZ", "The image is not positioned: Google Earth needs its position (Survey "
+                                 "image → Supply positioning).", parent=self)
+            return
+        from survey import ge_kmz
+        detail = self.ge_detail.get().split()[0]
+        info, pyr, proj_path = ss.read_info, ss.pyramid, ss.project.path
+        pl = ge_kmz.plan(info, pyr, detail)
+        if pl["refused"]:
+            messagebox.showerror("Image KMZ", (
+                f"At this detail, levels reduced ×{', ×'.join(map(str, pl['refused']))} would need the whole original "
+                "decoded. Build the display overviews or make a fast copy (Survey image step) first."), parent=self)
+            return
+        sp = info.pixel_spacing_m()
+        fin = f", finest pixel about {sp[0] * pl['finest_factor']:.3g} m" if sp else ""
+        if not messagebox.askyesno("Image KMZ", (
+                f"{pl['tiles']:,} tiles in {len(pl['levels'])} levels (finest: the image reduced ×{pl['finest_factor']}"
+                f"{fin}), about {pl['bytes_estimate'] / 2 ** 20:,.0f} MB. Reads the image through "
+                f"{', '.join(sorted(set(pl['sources'].values())))}. Continue?"), parent=self):
+            return
+        out = self.out_folder() / f"{ss.project.name}_image_{detail}_{time.strftime('%Y%m%d-%H%M%S')}"
+
+        def work(token, log, progress):
+            from survey.store import Project
+            proj = Project.open(proj_path)          # a connection owned by this worker thread
+            try:
+                return ge_kmz.build(proj, info, pyr, g, out, detail=detail,
+                                    cancel=token.check if token is not None else None, progress=progress)
+            finally:
+                proj.close()
+
+        def done(res):
+            self.last_ge = dict(res, project=str(proj_path))
+            self.ge_lbl.configure(text=(f"✓ Image KMZ: {res['path']}\n{res['tiles']:,} tiles, {res['bytes'] / 2 ** 20:,.1f} MB, "
+                                        f"{res['features']} feature(s), {res['seconds']} s; read back OK."
+                                        + (f" ⚠ {res['unreadable']} unreadable part(s) left transparent."
+                                           if res["unreadable"] else "")))
+            self.ge_open.configure(state="normal")
+            self.app.status.set(f"Image KMZ written: {res['path']}")
+
+        self.app._run(work, done, on_stop=lambda status, msg: self.ge_lbl.configure(
+            text=f"Image KMZ {status}: {(msg or '').splitlines()[0][:200] if msg else ''} — no file was left."))
+
+    def _open_ge(self):
+        if self.last_ge:
+            open_path(self.last_ge["path"], self)
+
     def _open_report(self):
         if self.last_report:
             open_path(self.last_report["html"], self)
@@ -2480,6 +2574,9 @@ class SurveyExportPage(Page):
         self.info.configure(text=f"To export: {c['accepted']} accepted feature(s). Not exported: {c['draft']} draft, "
                                  f"{c['rejected']} rejected.\n{pos}")
         self.where.configure(text=f"Output folder: {self.out_folder()}")
+        if self.last_ge and self.last_ge.get("project") != str(ss.project.path):
+            self.last_ge = None
+            self.ge_open.configure(state="disabled")
         if self.last_report and self.last_report.get("project") != str(ss.project.path):
             self.last_report = None                 # another project's report is not offered here
             self.open_report.configure(state="disabled")
