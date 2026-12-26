@@ -12,7 +12,7 @@ what the user states: a GeoTIFF seldom says it, and levels from two references m
 * cut(): digging down to a floor RL, with the cover (soil, kankar, overburden) kept APART from the mineral: the cover
   is the first `cover_m` below the ground, except where the ground is already worked. One recovery applied to
   everything dug would count soil as mineral.
-* profile(): ground levels along a line.
+* profile(), sample_line(): ground levels along a line.
 
 Cells partly inside a polygon count by the share inside. Cells without data are never filled: their area is reported
 and their volume is left out. `m3_per_10cm` says how much the volume moves if the surface is 10 cm too high or low
@@ -322,22 +322,42 @@ def cut(dem, geom, floor_rl, cover_m=None, worked=(), density=None, recovery_pct
     return out
 
 
-def profile(dem, line, max_points=2000):
-    """Ground levels along a line: {'chainage_m', 'rl', 'length_m', 'min_rl', 'max_rl', 'missing_points'}; None where
-    there is no data."""
+def sample_line(dem, line, at=(), max_points=4000):
+    """(chainages, x, y, levels) along a line, NaN without data: evenly spaced (about one point per cell, at most
+    max_points) plus the chainages in `at`. Read piece by piece, so a long line keeps the model's own cell size."""
+    import shapely
     if line.geom_type != "LineString" or line.length <= 0:
         raise SurveyError("A height profile needs a line.")
-    surf = read_surface(dem, line.bounds)
-    n = int(np.clip(math.ceil(line.length / min(surf.dx, surf.dy)), 2, max_points))
-    d = np.linspace(0, line.length, n + 1)
-    pts = [line.interpolate(v) for v in d]
-    z = surf.sample([p.x for p in pts], [p.y for p in pts])
-    ok = np.isfinite(z)
-    if not ok.any():
+    n = int(np.clip(math.ceil(line.length / min(dem.cell)), 2, max_points))
+    extra = np.asarray(at, float)
+    d = np.unique(np.concatenate([np.linspace(0, line.length, n + 1), extra[(extra >= 0) & (extra <= line.length)]]))
+    xy = shapely.get_coordinates(shapely.line_interpolate_point(line, d))
+    x, y, z = xy[:, 0], xy[:, 1], np.full(len(d), np.nan)
+    a, _b, c, _d, e, f = dem.transform
+    X1, Y1 = c + dem.width * a, f + dem.height * e
+    i, reach, touched = 0, 700 * min(dem.cell), False
+    while i < len(d):
+        j = max(i + 1, int(np.searchsorted(d, d[i] + reach, "right")))
+        bx = (x[i:j].min(), y[i:j].min(), x[i:j].max(), y[i:j].max())
+        if bx[2] >= c and bx[0] <= X1 and bx[3] >= Y1 and bx[1] <= f:
+            touched = True
+            z[i:j] = read_surface(dem, bx).sample(x[i:j], y[i:j])
+        i = j
+    if not touched:
+        raise SurveyError(f"This place is outside {dem.name}.")
+    if not np.isfinite(z).any():
         raise SurveyError("The elevation model has no data along this line.")
+    return d, x, y, z
+
+
+def profile(dem, line, max_points=4000):
+    """Ground levels along a line: {'chainage_m', 'rl', 'length_m', 'min_rl', 'max_rl', 'missing_points'}; None where
+    there is no data."""
+    d, _x, _y, z = sample_line(dem, line, max_points=max_points)
+    ok = np.isfinite(z)
     return {"chainage_m": [float(v) for v in d], "rl": [float(v) if k else None for v, k in zip(z, ok)],
             "length_m": float(line.length), "min_rl": float(z[ok].min()), "max_rl": float(z[ok].max()),
             "missing_points": int((~ok).sum())}
 
 
-__all__ = ["BASES", "DemInfo", "inspect_dem", "read_surface", "volume", "cut", "profile"]
+__all__ = ["BASES", "DemInfo", "inspect_dem", "read_surface", "volume", "cut", "profile", "sample_line"]
