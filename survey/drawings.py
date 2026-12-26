@@ -173,10 +173,11 @@ def contours_kmz(c, dem, out_path):
 YEAR_ACI = (1, 30, 2, 3, 4, 5, 6, 140, 34, 94, 170, 200)
 
 
-def plan_dxf(years, limit, dump, dem, out_path, title, road=None, fills=()):
+def plan_dxf(years, limit, dump, dem, out_path, title, road=None, fills=(), dumps=()):
     """The year-wise draft: every year on its own layer, each bench floor as closed polylines at its level; the pit limit
     and the dump area. years: [(name, [{'what', 'rl', 'geom'}])] (survey.yearplan.year_shapes); road: yearplan.road_shape, its centre line
-    in 3D; fills: [(name, yearplan.fill_shapes)], the outline of the waste filled back by each year's end at the level of its top."""
+    in 3D; fills: [(name, yearplan.fill_shapes)], the outline of the waste filled back by each year's end at the level of its top;
+    dumps: [(name, wastedump.dump_shapes, wastedump.dump_foot)], the flat parts of the dump at each year's end at their level and its foot in 3D."""
     out = _with_suffix(out_path, ".dxf")
     out.parent.mkdir(parents=True, exist_ok=True)
     doc = _new_dxf({"MINEPLAN_CRS": dem.crs_label, "MINEPLAN_SOURCE": dem.name, "MINEPLAN_NOTE": f"{title}. DRAFT, not a mine plan.",
@@ -209,6 +210,19 @@ def plan_dxf(years, limit, dump, dem, out_path, title, road=None, fills=()):
             for ring in (q["geom"].exterior, *q["geom"].interiors):
                 msp.add_lwpolyline(list(ring.coords)[:-1], close=True, dxfattribs={"layer": layer, "elevation": q["rl"]})
                 want += 1
+    feet = 0
+    for year, shapes, foot in dumps:
+        layer = "MP_DUMP_" + re.sub(r"[^0-9A-Za-z-]+", "_", year)
+        if foot:
+            doc.layers.add(layer, color=32)
+            doc.layers.add(layer + "_FOOT", color=34)
+        for q in shapes:
+            for ring in (q["geom"].exterior, *q["geom"].interiors) if q["what"] == "flat" else ():
+                msp.add_lwpolyline(list(ring.coords)[:-1], close=True, dxfattribs={"layer": layer, "elevation": q["rl"]})
+                want += 1
+        for ring in foot:
+            msp.add_polyline3d(ring[:-1], close=True, dxfattribs={"layer": layer + "_FOOT"})
+            feet += 1
     if road is not None:
         doc.layers.add("MP_HAUL_ROAD", color=1)
         doc.layers.add("MP_HAUL_ROAD_EDGE", color=1)
@@ -217,7 +231,7 @@ def plan_dxf(years, limit, dump, dem, out_path, title, road=None, fills=()):
             msp.add_lwpolyline(list(g.exterior.coords)[:-1], close=True, dxfattribs={"layer": "MP_HAUL_ROAD_EDGE"})
             want += 1
     _finish_dxf(doc, out, lambda m: len(m.query("LWPOLYLINE")) == want and all(e.closed for e in m.query("LWPOLYLINE"))
-                and len(m.query("POLYLINE")) == (road is not None))
+                and len(m.query("POLYLINE")) == (road is not None) + feet)
     _prj(out, dem.crs_wkt)
     return out
 
@@ -256,7 +270,7 @@ def sections_dxf(secs, dem, out_path):
     def text(t, x, y, h=1.5, a=0):
         msp.add_text(t[:120], height=h, rotation=a, dxfattribs={"layer": "MP_SECTION_TEXT"}).set_placement((x, y))
     for s in secs:
-        lo, hi, L = _rl_range(s, 0)[0], s["max_rl"], s["length_m"]
+        (lo, hi), L = _rl_range(s, 0), s["length_m"]
         step = nice_step(max((hi - lo) / 12, 0.5))
         for k in range(math.ceil(lo / step), math.floor(hi / step) + 1):
             msp.add_line((x0, k * step), (x0 + L, k * step), dxfattribs={"layer": "MP_SECTION_GRID"})
@@ -273,13 +287,13 @@ def sections_dxf(secs, dem, out_path):
                 msp.add_lwpolyline(list(zip(d, c["mid"])), dxfattribs={"layer": "MP_SECTION_COVER"})
         for i, yr in enumerate(s.get("years", [])):
             layer = "MP_SECTION_" + re.sub(r"[^0-9A-Za-z-]+", "_", yr["year"])
-            for suffix in ("", "_COVER") + (("_FILL",) if any(q["kind"] == "fill" for q in yr["pieces"]) else ()):
+            for suffix in ("", "_COVER", *(f"_{k.upper()}" for k in ("fill", "dump") if any(q["kind"] == k for q in yr["pieces"]))):
                 if layer + suffix not in doc.layers:
                     doc.layers.add(layer + suffix, color=YEAR_ACI[i % len(YEAR_ACI)])
             for q in yr["pieces"]:
                 d = [x0 + v for v in q["chainage"]]
                 msp.add_lwpolyline([*zip(d, q["top"]), *zip(d[::-1], q["bottom"][::-1])], close=True,
-                                   dxfattribs={"layer": layer + {"cover": "_COVER", "fill": "_FILL"}.get(q["kind"], "")})
+                                   dxfattribs={"layer": layer + {"cover": "_COVER", "fill": "_FILL", "dump": "_DUMP"}.get(q["kind"], "")})
         for q in s["crossings"]:
             for m in {q["from"], q["to"]}:
                 msp.add_line((x0 + m, lo), (x0 + m, hi + 3), dxfattribs={"layer": "MP_SECTION_CROSSING"})
@@ -297,11 +311,15 @@ def sections_dxf(secs, dem, out_path):
     return out
 
 
+PUT = {"fill": "....", "dump": "xxxx"}                            # hatching of the waste put down
+
+
 def _rl_range(s, pad):
     lo = min([s["min_rl"]] + [min(c["bottom"]) for c in s["cuts"]]
              + [min(q["bottom"]) for y in s.get("years", []) for q in y["pieces"]])
-    step = nice_step(max((s["max_rl"] - lo) / 6, 0.5))
-    return math.floor((lo - pad) / step) * step, s["max_rl"]
+    hi = max([s["max_rl"]] + [max(q["top"]) for y in s.get("years", []) for q in y["pieces"] if q["kind"] == "dump"])
+    step = nice_step(max((hi - lo) / 6, 0.5))
+    return math.floor((lo - pad) / step) * step, hi
 
 
 # the sheet, in millimetres
@@ -445,8 +463,8 @@ def _figure(s, dem, sheet, plan, scale):
     for yr, col in zip(years, year_colours(len(years))):
         for q in yr["pieces"]:
             soil = q["kind"] == "cover"
-            if q["kind"] == "fill":                        # filled back over the finished floor: dotted
-                ax.fill_between(q["chainage"], q["top"], q["bottom"], facecolor=_mix(col, 0.12), edgecolor=col, hatch="....", lw=0.4)
+            if q["kind"] in PUT:                           # filled back over the finished floor: dotted; put on the dump: crossed
+                ax.fill_between(q["chainage"], q["top"], q["bottom"], facecolor=_mix(col, 0.12), edgecolor=col, hatch=PUT[q["kind"]], lw=0.4)
                 continue
             ax.fill_between(q["chainage"], q["top"], q["bottom"], facecolor=_mix(col, 0.35 if soil else 0.75), edgecolor=col if soil else "white",
                             hatch="////" if soil else None, lw=0.0 if soil else 0.5)
@@ -456,6 +474,10 @@ def _figure(s, dem, sheet, plan, scale):
     for name in dict.fromkeys(y for y, _q in fills):
         q = max((q for y, q in fills if y == name), key=lambda q: q["chainage"][-1] - q["chainage"][0])
         write_in(q, np.array(q["bottom"]), f"filled {name}", 20)
+    for yr in years:
+        q = max((q for q in yr["pieces"] if q["kind"] == "dump"), key=lambda q: q["chainage"][-1] - q["chainage"][0], default=None)
+        if q:
+            write_in(q, np.array(q["bottom"]), f"dump {yr['year']}", 20)
     for run in _runs(s["chainage"], s["rl"]):
         ax.plot(*zip(*run), color=INK, lw=1.1, solid_joinstyle="round", clip_on=False)
     placed, omitted = [], 0
@@ -481,9 +503,9 @@ def _figure(s, dem, sheet, plan, scale):
         pick = list(range(len(years))) if len(years) <= len(YEAR_COLOURS) else [0, len(years) - 1]
         items += [(cols[i], years[i]["year"] + (" …" if len(pick) == 2 and i == 0 and len(years) > 2 else "")) for i in pick]
         items.append(("hatch", "hatched: cover, dug first"))
-        if any(q["kind"] == "fill" for y in years for q in y["pieces"]):
-            items.append(("dots", "dotted: waste filled back"))
-    marks = {"hatch": "////", "dots": "...."}
+        kinds = {q["kind"] for y in years for q in y["pieces"]}
+        items += [(k, t) for k, t in (("fill", "dotted: waste filled back"), ("dump", "crossed: waste dump")) if k in kinds]
+    marks = dict(PUT, hatch="////")
     for n, t in items:
         if n.startswith("#") or n in marks:
             page.add_patch(Rectangle((lx, ly - 1.3), 7, 2.6, fc="white" if n in marks else _mix(n, 0.75), ec=MUTED if n in marks else "none",

@@ -12,6 +12,7 @@ from guided_ui import Page, open_path
 from survey.drawings import SCALES
 from survey.terrain_ui import _write_csv
 from survey.ui import SheetFields, _scroll_body
+from survey.wastedump import NEAR_PIT
 from survey.yearplan import OLD_PIT, SIDES
 
 NO_DUMP = "(no dump chosen)"
@@ -30,7 +31,8 @@ FIELDS = (
                                                                 ("fill_keep", "Kept behind the digging (m)"))))
 NAMES = {k: t.split(" (")[0] for _g, rows in FIELDS for k, t in rows} | {
     "road_width": "Haul road width", "road_grade": "Haul road gradient, 1 in", "road_radius": "Haul road tightest turn", "fill_top": "Top of the fill",
-    "fill_slope": "Side slope of the fill", "fill_keep": "Fill kept behind the digging"}
+    "fill_slope": "Side slope of the fill", "fill_keep": "Fill kept behind the digging", "dump_top": "Top of the dump",
+    "dump_slope": "Side slope of the dump", "dump_lift": "Height of the dump's terraces", "dump_berm": "Width of the dump's terraces"}
 ENTRY = tuple(f"{s} side" for s in SIDES)
 
 
@@ -75,12 +77,18 @@ class SurveyPlanPage(Page):
         self.dump_box = ttk.Combobox(r, textvariable=self.dump, state="readonly", width=46)
         self.dump_box.grid(row=1, column=1, padx=6, pady=2)
         self.vars = {}
-        q = ttk.Frame(r)
-        q.grid(row=2, column=1, columnspan=3, sticky="w", padx=6)
-        for k, t in (("dump_top", "top of the dump (RL, m)"), ("dump_slope", "its side slope (degrees)")):
-            self.vars[k] = tk.StringVar()
-            ttk.Label(q, text=t).pack(side="left", padx=(0, 4))
-            ttk.Entry(q, textvariable=self.vars[k], width=8).pack(side="left", padx=(0, 12))
+        for row, fields in ((2, (("dump_top", "top of the dump (RL, m)"), ("dump_slope", "its side slope (degrees)"))),
+                            (3, (("dump_lift", "terraces: height (m)"), ("dump_berm", "width (m)")))):
+            q = ttk.Frame(r)
+            q.grid(row=row, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 2))
+            for k, t in fields:
+                self.vars[k] = tk.StringVar()
+                ttk.Label(q, text=t).pack(side="left", padx=(0, 4))
+                ttk.Entry(q, textvariable=self.vars[k], width=8).pack(side="left", padx=(0, 12))
+        self.dump_from = tk.StringVar(value=NEAR_PIT)
+        ttk.Label(q, text="dumping starts at the").pack(side="left", padx=(0, 4))
+        self.dump_from_box = ttk.Combobox(q, textvariable=self.dump_from, values=(NEAR_PIT, *ENTRY), state="readonly", width=15)
+        self.dump_from_box.pack(side="left")
         self._uids, self._entries = {}, {}
         for title, rows in FIELDS:
             f = ttk.LabelFrame(b, text=title, padding=8)
@@ -109,7 +117,7 @@ class SurveyPlanPage(Page):
         self.head = tk.Label(b, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
         self.head.pack(fill="x", pady=(8, 4))
         cols = (("year", "Year", 74), ("rom", "ROM (t)", 84), ("sale", "Saleable (t)", 88), ("moves", "Moves out (m)", 94), ("cover", "Cover (m³)", 84),
-                ("waste", "Rejects (m³)", 84), ("back", "Filled back (m³)", 104), ("room", "Dump room, total (m³)", 140), ("deep", "Deepest RL", 78))
+                ("waste", "Rejects (m³)", 84), ("back", "Filled back (m³)", 100), ("room", "For the dump, total (m³)", 146), ("heap", "Dump RL", 62), ("deep", "Pit RL", 54))
         self.table = ttk.Treeview(b, columns=[c for c, _t, _w in cols], show="headings", height=7, selectmode="none")
         for c, t, w in cols:
             self.table.heading(c, text=t)
@@ -130,6 +138,7 @@ class SurveyPlanPage(Page):
         from survey import yearplan as Y
         from survey.backfill import Fill
         from survey.haulroad import HaulRoad
+        from survey.wastedump import Dump, add_dump
         try:
             info = ss.dem()
             if info is None:
@@ -141,7 +150,7 @@ class SurveyPlanPage(Page):
             if dump == pit:
                 raise ValueError("The dump cannot be the pit limit itself.")
             v = {k: number(var, NAMES.get(k, k)) for k, var in self.vars.items()
-                 if k not in ("years", "first_year", "dump_top", "dump_slope")}
+                 if k not in ("years", "first_year") and not k.startswith("dump_")}
             road = {k: v.pop("road_" + k) for k in ("width", "grade", "radius")}
             fill = {k: v.pop("fill_" + t) for k, t in (("top_rl", "top"), ("slope_deg", "slope"), ("keep_m", "keep"))}
             road, fill = (q if any(x is not None for x in q.values()) else None for q in (road, fill))
@@ -151,10 +160,13 @@ class SurveyPlanPage(Page):
             years = number(self.vars["years"], NAMES["years"], needed=True, whole=True)
             first = self.vars["first_year"].get().strip()
             Y.year_names(first, max(1, min(years, 30)))
-            top = number(self.vars["dump_top"], "Top of the dump", needed=dump is not None)
-            slope = number(self.vars["dump_slope"], "Side slope of the dump", needed=dump is not None)
+            heap = {k: number(self.vars["dump_" + t], NAMES["dump_" + t], needed=dump is not None and t in ("top", "slope"))
+                    for k, t in (("top_rl", "top"), ("slope_deg", "slope"), ("lift_m", "lift"), ("berm_m", "berm"))}
+            heap = dict(heap, start=self.dump_from.get() if self.dump_from.get() == NEAR_PIT else self.dump_from.get().removesuffix(" side"))
+            if dump:
+                Dump(**heap).check()
             limit, worked = ss.on_dem(pit, info), ss.worked_ground(pit, info)
-            area = ss.on_dem(dump, info) if dump else None
+            area, lease = ss.on_dem(dump, info) if dump else None, ss.lease_area(info)
             entry = self._entries.get(self.entry.get()) if road else None
             if road:
                 road.update(side="" if entry else self.entry.get().removesuffix(" side"), at=ss.road_entry(entry, limit, info) if entry else None)
@@ -177,8 +189,8 @@ class SurveyPlanPage(Page):
                        fill=Fill(**fill) if fill else None)
             room = None
             if area is not None:
-                room = Y.dump_room(info, area, top, slope)
-                p["findings"] = Y.waste_balance(p, room["room_m3"], area, limit) + p["findings"]
+                progress(0.97, "Year-wise plan: building up the dump…")
+                room = {"room_m3": add_dump(p, info, area, Dump(**heap), limit, lease).rooms[-1]}
             p["findings"] = check() + p["findings"]
             return p, room
 
@@ -188,7 +200,8 @@ class SurveyPlanPage(Page):
                 return
             keys = ("years", "total", "findings", "holds_t", "left_t", "target_t", "max_t", "asked_years", "start", "cell_m", "design")
             ss.save_yearplan(dict({k: p[k] for k in keys}, when=when, pit=pit, name=name, dump=dump, room=room, typed=typed,
-                                  road_spec=road, road_from=entry, entry_name=where, fill_spec=fill, dem_name=info.name, datum=info.datum))
+                                  road_spec=road, road_from=entry, entry_name=where, fill_spec=fill,
+                                  dump_spec=heap if dump else None, dem_name=info.name, datum=info.datum))
             self.made = {"when": when, "plan": p, "info": info, "limit": limit, "dump": area}
             t = p["total"]
             self.app.status.set(f"Plan for {name}: {t['rom_t']:,.0f} t ROM in {len(p['years'])} year(s).")
@@ -230,7 +243,7 @@ class SurveyPlanPage(Page):
         def give():
             if not (self.made and self.made["when"] == rec["when"]):
                 from survey.yearplan import replan
-                p = replan(info, limit, worked, rec)
+                p = replan(info, limit, worked, rec, area)
                 for y, old in zip(p["years"], rec["years"]):
                     y.update(old)
                 p["findings"] = rec["findings"]
@@ -257,6 +270,7 @@ class SurveyPlanPage(Page):
         rec = got.rec
 
         def work(token, log, progress):
+            from survey.wastedump import dump_shapes
             from survey.yearplan import fill_shapes, road_shape, year_shapes
             progress(0.3, "Year-wise plan: outlining the years…")
             made = got()
@@ -266,6 +280,7 @@ class SurveyPlanPage(Page):
             out.append(_layer(rec, info, "fill", [dict(q, what="fill") for q in fill_shapes(p, n - 1)], n))
             out.append(_layer(rec, info, "haul road", [{"what": "road", "geom": g} for g in getattr(road["geom"], "geoms", [road["geom"]])]
                               if road else [], n + 1, road and road["line"]))
+            out.append(_layer(rec, info, "dump", dump_shapes(p, n - 1), n + 2))
             return out
 
         def done(records):
@@ -289,23 +304,26 @@ class SurveyPlanPage(Page):
 
         def work(token, log, progress):
             from survey.drawings import plan_dxf
+            from survey.wastedump import dump_foot, dump_shapes
             from survey.yearplan import fill_shapes, road_shape, year_shapes
             progress(0.3, "Year-wise plan: writing the files…")
             made = got()
             p = made["plan"]
             keys = ["rom_t", "saleable_t", "mineral_m3", "cover_m3", "topsoil_m3", "waste_m3", "dump_room_m3", "topsoil_room_m3", "area_m2",
-                    "deepest_rl", "advance_m", "waste_loose_m3", "backfill_m3", "road_rl", "road_m"]
+                    "deepest_rl", "advance_m", "waste_loose_m3", "backfill_m3", "road_rl", "road_m", "dump_m3", "dump_rl", "dump_area_m2", "dump_ready_m2"]
             rows = [[y["year"], *(y.get(k) for k in keys)] for y in p["years"]]
             rows.append(["TOTAL", *(p["total"].get(k) for k in keys)])
             rows += [["NOTE", f] for f in p["findings"]]
             rows += [["VALUE", f"{NAMES.get(k, k)}: {v}"] for k, v in rec["typed"].items() if v]
             rows += [["VALUE", f"Heights: {rec['dem_name']}, reference {rec['datum'] or 'NOT STATED'}; starts from the {rec['start']}"],
                      *([["VALUE", f"Haul road enters at: {rec['entry_name']}"]] if rec.get("road_spec") else []),
+                     *([["VALUE", f"Dumping starts at the: {rec['dump_spec']['start']}"]] if rec.get("dump_spec") else []),
                      ["NOTE", "DRAFT for the mining engineer, not a mine plan. Rejects and cover without topsoil go to the dump; topsoil is "
                               "stored apart."]]
             _write_csv(out.with_suffix(".csv"), ["year", *keys], rows)
             plan_dxf([(y["year"], year_shapes(p, i)) for i, y in enumerate(p["years"])], made["limit"], made["dump"], made["info"], out,
-                     f"Year-wise draft of {rec['name']}", road_shape(p), [(y["year"], fill_shapes(p, i)) for i, y in enumerate(p["years"])])
+                     f"Year-wise draft of {rec['name']}", road_shape(p), [(y["year"], fill_shapes(p, i)) for i, y in enumerate(p["years"])],
+                     [(y["year"], dump_shapes(p, i), dump_foot(p, i)) for i, y in enumerate(p["years"])])
             return out
 
         def done(res):
@@ -370,6 +388,8 @@ class SurveyPlanPage(Page):
             self.start.set((rec or {}).get("start", OLD_PIT))
             spec, came = (rec or {}).get("road_spec") or {}, (rec or {}).get("road_from")
             self.entry.set(next((t for t, u in self._entries.items() if u == came), f"{spec.get('side') or 'north'} side"))
+            side = ((rec or {}).get("dump_spec") or {}).get("start", NEAR_PIT)
+            self.dump_from.set(side if side == NEAR_PIT else f"{side} side")
         if self.pit.get() not in self._uids:
             self.pit.set(next(iter(self._uids), ""))
         if self.dump.get() not in self._uids:
@@ -390,10 +410,10 @@ class SurveyPlanPage(Page):
         for y in rec["years"]:
             total = None if y["dump_room_m3"] is None or total is None else total + y["dump_room_m3"]
             self.table.insert("", "end", values=(y["year"], n(y["rom_t"]), n(y["saleable_t"]), n(y["advance_m"], "{:.1f}"), n(y["cover_m3"]),
-                                                 n(y["waste_m3"]), n(y.get("backfill_m3")), n(total), n(y["deepest_rl"], "{:g}")))
+                                                 n(y["waste_m3"]), n(y.get("backfill_m3")), n(total), n(y.get("dump_rl"), "{:.1f}"), n(y["deepest_rl"], "{:g}")))
         t = rec["total"]
         self.table.insert("", "end", values=("TOTAL", n(t["rom_t"]), n(t["saleable_t"]), "", n(t["cover_m3"]), n(t["waste_m3"]),
-                                             n(t.get("backfill_m3")), n(t.get("dump_room_m3")), ""))
+                                             n(t.get("backfill_m3")), n(t.get("dump_room_m3")), "", ""))
         room = f" The dump holds {rec['room']['room_m3']:,.0f} m³." if rec.get("room") else ""
         self.head.configure(bg="#fff4e5" if rec["stale"] else "#eef5f6", fg="#7a3d00" if rec["stale"] else "#18333b", text=(
             ("⚠ OUT OF DATE: a shape, the heights or the positioning changed. Work it out again.\n" if rec["stale"] else "")
@@ -413,7 +433,8 @@ def _layer(rec, info, year, shapes, i, line=None):
         return None
     feats = [{"kind": "polygon", "coords": [list(c) for c in q["geom"].exterior.coords[:-1]],
               "holes": [[list(c) for c in h.coords[:-1]] for h in q["geom"].interiors],
-              "name": (f"filled to RL {q['rl']:.1f}" if q["what"] == "fill" else f"{year} RL {q['rl']:g}" if q["what"] == "floor" else
+              "name": (f"filled to RL {q['rl']:.1f}" if q["what"] == "fill" else f"dump RL {q['rl']:g}" if q["what"] == "flat" else
+                       "dump side" if q["what"] == "slope" else f"{year} RL {q['rl']:g}" if q["what"] == "floor" else
                        year if year == "haul road" else f"{year} {'haul road' if q['what'] == 'road' else 'cover'}"), "layer": f"plan {year}", "description": "",
               "category": "", "note": f"year-wise draft of {rec['when']}", "i": k} for k, q in enumerate(shapes)]
     if line:

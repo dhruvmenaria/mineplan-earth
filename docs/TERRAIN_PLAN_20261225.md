@@ -83,9 +83,22 @@ Checked against a pit filled by hand calculation and on 95 random made-up pits: 
 fill that is never moved, never in the way of digging or the road, and never more than the year's waste (7 of the 95 were refused, with
 the reason). No real site has been tried.
 
+## Built (waste dump in terraces)
+
+MCDR 37(5) asks that dumps be terraced and stabilised; no height, width or slope is given in the texts read, so all are typed.
+`survey/wastedump.py` builds the dump on its own grid: the side rises from the ground at every place on the area's edge, terrace levels
+are counted from the lowest foot, each next side starts a terrace width further in, and a terrace is only built where its flat top is
+as wide as the stated working width. The waste of each year (loose, without topsoil, less what is filled back) is added one terrace
+height at a time from the stated side; what does not fit is reported with the top level that would hold it. This replaces the earlier
+estimate of the dump room. Ground inside the pit limit is not used (RMMCR 29(23)); area outside the lease is reported. Findings also
+name MCDR 14(4), 36(2), 37(1), 37(2) and RMMCR 29(22). A separate check, written differently, looks at slope, terraces and top of every
+year end. Checked against frustums worked out by hand and on about 300 random made-up dumps on rough ground. No ramp up the dump, drain,
+wall, settling or stability.
+
 ## Next, in order
 
-1. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
+1. One plan report (PDF): year tables, waste, distance checks, drawings and open points in one file.
+2. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
 other way to compare with. So far it has only been checked against made-up terrain of known volume.

@@ -456,52 +456,9 @@ def _road_findings(p):
     return out
 
 
-# ------------------------------------------------------------------------------------------------------- waste
-def dump_room(dem, area, top_rl, slope_deg, max_cells=PLAN_CELLS):
-    """How much a dump on `area` can hold: sides rising from its edge at slope_deg up to a flat top at top_rl, measured
-    above the present ground. {'room_m3', 'top_m2', 'highest_m'}."""
-    from survey.terrain import _base
-    if area.geom_type != "Polygon" or not area.is_valid:
-        raise SurveyError("The dump must be one valid polygon.")
-    if top_rl is None or not math.isfinite(top_rl):
-        raise SurveyError("State the top level of the dump (RL).")
-    if slope_deg is None or not 10 <= slope_deg <= 45:
-        raise SurveyError("State the side slope of the dump, between 10 and 45 degrees.")
-    s = read_surface(dem, area.bounds, max_cells=max_cells)
-    share = s.share_inside(area)
-    ok = np.isfinite(s.z) & (share > 0)
-    if not ok.any():
-        raise SurveyError("The elevation model has no data on this dump area.")
-    foot, _rms = _base(s, area, "edge surface", None)
-    cell = (s.dx + s.dy) / 2
-    side = foot + _edge_distance(share <= 0, cell) * math.tan(math.radians(slope_deg))
-    top = np.minimum(side, top_rl)
-    fill = np.where(ok, np.clip(top - np.nan_to_num(s.z), 0, None), 0) * share
-    return {"room_m3": float(fill.sum() * s.cell_area), "highest_m": float(fill.max()),
-            "top_m2": float(((side >= top_rl) & ok).sum() * s.cell_area)}
-
-
-def waste_balance(p, room_m3, dump, limit):
-    """Findings on the dump: enough room year by year, and not on the pit (RMMCR 2017 rule 29(23))."""
-    out, need = [], 0.0
-    for r in p["years"]:
-        if r["dump_room_m3"] is None:
-            return ["State the swell factor to check the dump room."]
-        need += r["dump_room_m3"]
-        r["dump_need_total_m3"] = need
-        if need > room_m3 * (1 + 1e-9) and not out:
-            out.append(f"The dump is full in {r['year']}: it holds {room_m3:,.0f} m³ and the waste needs {p['total']['dump_room_m3']:,.0f} m³ by "
-                       "the end of the plan.")
-    over = dump.intersection(limit).area
-    if over > 1:
-        out.append(f"{over:,.0f} m² of the dump lies inside the pit limit. RMMCR 2017 rule 29(23) allows that only as simultaneous "
-                   "backfilling.")
-    return out
-
-
 # --------------------------------------------------------------------------------------------------- for drawing
-def replan(dem, limit, worked, rec):
-    """Work a saved plan out again from what was typed, to draw it. Refused when it does not give the saved figures."""
+def replan(dem, limit, worked, rec, dump=None):
+    """Work a saved plan out again from what was typed, to draw it. Refused when it does not give the saved figures. dump: the dump area."""
     from survey.gcp import parse_coordinate
     typed = rec["typed"]
     n = lambda k: parse_coordinate(typed[k], False, "x") if (typed.get(k) or "").strip() else None
@@ -517,11 +474,14 @@ def replan(dem, limit, worked, rec):
     if [y["year"] for y in p["years"]] != [y["year"] for y in rec["years"]] or \
             abs(p["total"]["rom_t"] - rec["total"]["rom_t"]) > 1 + 1e-6 * rec["total"]["rom_t"]:
         raise SurveyError("The saved plan does not come out the same now. Work it out again in step 7.")
+    if dump is not None and rec.get("dump_spec"):
+        from survey.wastedump import Dump, add_dump
+        add_dump(p, dem, dump, Dump(**rec["dump_spec"]), limit)
     return p
 
 
-def _outlines(g, code, min_m2=5.0):
-    """[(code, polygon)] of a grid of whole numbers (0 = nothing); neighbours share exactly the same edge."""
+def _outlines(g, code, min_m2=5.0, smooth=1.5):
+    """[(code, polygon)] of a grid of whole numbers (0 = nothing); neighbours share exactly the same edge. smooth: in cells."""
     import rasterio.features as RF
     import shapely
     from affine import Affine
@@ -531,7 +491,7 @@ def _outlines(g, code, min_m2=5.0):
     s = g.surf
     t = Affine(s.dx, 0, s.x0, 0, -s.dy, s.y0)
     got = [(shape(q), int(v)) for q, v in RF.shapes(code.astype(np.int32), mask=code > 0, connectivity=4, transform=t)]
-    geoms = shapely.coverage_simplify([q for q, _v in got], 1.5 * g.cell)
+    geoms = shapely.coverage_simplify([q for q, _v in got], smooth * g.cell)
     return [(v, q) for q, (_o, v) in zip(geoms, got) if q.geom_type == "Polygon" and q.area >= min_m2]
 
 
@@ -608,27 +568,35 @@ def end_shapes(p, i):
 
 
 def section_years(p, d, x, y, z):
-    """What each year digs and fills along a section: [{'year', 'cover_m2', 'mineral_m2', 'fill_m2', 'pieces': [{'kind' (cover |
-    mineral | fill), 'chainage', 'top', 'bottom'}]}]. d, x, y, z: chainage, place and measured level of the points along the line."""
-    g, s = p["grid"]["ground"], p["grid"]["ground"].surf
-    c, r = np.floor((x - s.x0) / s.dx).astype(int), np.floor((s.y0 - y) / s.dy).astype(int)
-    h, w = g.z.shape
-    on = (c >= 0) & (r >= 0) & (c < w) & (r < h) & np.isfinite(z)
-    c, r = np.clip(c, 0, w - 1), np.clip(r, 0, h - 1)
-    on &= np.isfinite(g.z[r, c])
-    ground = np.where(on, g.z[r, c], 0.0)
-    at = lambda a: np.where(on, a[r, c], 0.0)
+    """What each year digs, fills and dumps along a section: [{'year', 'cover_m2', 'mineral_m2', 'fill_m2', 'dump_m2', 'pieces': [{'kind'
+    (cover | mineral | fill | dump), 'chainage', 'top', 'bottom'}]}]. d, x, y, z: chainage, place and measured level of the points."""
+    def cells(g, good):
+        """(which points lie on good cells of this grid, a function giving the values of a grid at the points)"""
+        s, (h, w) = g.surf, good.shape
+        c, r = np.floor((x - s.x0) / s.dx).astype(int), np.floor((s.y0 - y) / s.dy).astype(int)
+        on = (c >= 0) & (r >= 0) & (c < w) & (r < h) & np.isfinite(z)
+        c, r = np.clip(c, 0, w - 1), np.clip(r, 0, h - 1)
+        on &= good[r, c]
+        return on, lambda a: np.where(on, a[r, c], 0.0)
+    g, heap = p["grid"]["ground"], p["grid"].get("dump")
+    on, at = cells(g, np.isfinite(g.z))
+    ground = at(g.z)
+    if heap is not None:
+        heaped, on_heap = cells(heap, heap.ok)
+        lies = natural = on_heap(heap.z)
     before = (p["grid"]["head"], np.zeros(g.z.shape))
     out, fills, put = [], p["grid"].get("fills"), np.zeros(len(z))
     under = at(_final(p)) if fills is not None else None
     for n, (name, now) in enumerate(zip([q["year"] for q in p["years"]], p["grid"]["ends"])):
         r0, c0, r1, c1 = at(before[0]), at(before[1]), at(now[0]), at(now[1])
-        pieces, area = [], {"cover": 0.0, "mineral": 0.0, "fill": 0.0}
+        pieces, area = [], {"cover": 0.0, "mineral": 0.0, "fill": 0.0, "dump": 0.0}
         had, put = put, at(fills[n]) if fills is not None else put
-        extra = () if fills is None else (("fill", put - had, under + put, under + had),)
-        for kind, cut, top, bottom in (("cover", c1 - c0, np.where(c0 <= EPS, z, ground - c0), ground - c1),
-                                       ("mineral", r0 - r1, np.where(r0 >= ground - EPS, z, r0), r1), *extra):
-            hit = on & (cut > EPS)
+        extra = [] if fills is None else [("fill", on & (put - had > EPS), under + put, under + had)]
+        if heap is not None:
+            lay, lies = lies, on_heap(heap.years[n])
+            extra.append(("dump", heaped & (lies - lay > 0.02), lies, np.where(lay > natural + 0.02, lay, z)))
+        for kind, hit, top, bottom in (("cover", on & (c1 - c0 > EPS), np.where(c0 <= EPS, z, ground - c0), ground - c1),
+                                       ("mineral", on & (r0 - r1 > EPS), np.where(r0 >= ground - EPS, z, r0), r1), *extra):
             for run in np.split(np.arange(len(d)), np.nonzero(np.diff(hit.astype(int)))[0] + 1):
                 if not hit[run[0]]:
                     continue
@@ -638,7 +606,8 @@ def section_years(p, d, x, y, z):
                 dd, t, b = np.r_[lo, d[run], hi], np.r_[t[0], t, t[-1]], np.r_[b[0], b, b[-1]]
                 area[kind] += float(np.trapezoid(t - b, dd))
                 pieces.append({"kind": kind, "chainage": dd.tolist(), "top": t.tolist(), "bottom": b.tolist()})
-        out.append({"year": name, "cover_m2": area["cover"], "mineral_m2": area["mineral"], "fill_m2": area["fill"], "pieces": pieces})
+        out.append({"year": name, "cover_m2": area["cover"], "mineral_m2": area["mineral"], "fill_m2": area["fill"], "dump_m2": area["dump"],
+                    "pieces": pieces})
         before = now
     return out
 
@@ -654,7 +623,7 @@ def year_shapes(p, i, min_m2=5.0):
     return sorted(out, key=lambda q: (q["rl"] is None, q["rl"] or 0))
 
 
-__all__ = ["Design", "Ground", "OLD_PIT", "SIDES", "bench", "plan", "faces_ok", "dump_room", "waste_balance", "year_shapes", "end_shapes", "opened",
+__all__ = ["Design", "Ground", "OLD_PIT", "SIDES", "bench", "plan", "faces_ok", "year_shapes", "end_shapes", "opened",
            "road_shape", "fill_shapes", "surface",
            "section_years", "replan",
            "year_names"]

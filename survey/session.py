@@ -386,6 +386,15 @@ class SurveySession:
         return [shapes.get(pit), shapes.get(dump) if dump else None, self._worked_shapes(pit),
                 (self.project.get("dem") or {}).get("fingerprint"), str(self.positioning_key())] + ([shapes.get(entry)] if entry else [])
 
+    def lease_area(self, info):
+        """The accepted polygons marked as the lease boundary in step 6, in the elevation model's CRS; None when there is none."""
+        import shapely
+        from survey.setbacks import LEASE
+        kinds = self.setback_state()["kinds"]
+        got = [self._to_dem(f.geometry(), info) for f in self.project.features("accepted")
+               if f.kind == "polygon" and kinds.get(f.uid, {}).get("kind") == LEASE]
+        return shapely.union_all(got) if got else None
+
     def road_entry(self, uid, limit, info):
         """(x, y) on the pit limit where the haul road enters, from an accepted point or line: where a line crosses the limit, else the
         place on the limit nearest to it."""

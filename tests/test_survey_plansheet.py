@@ -20,6 +20,7 @@ from survey import terrain as T  # noqa: E402
 from survey import yearplan as Y  # noqa: E402
 from survey.backfill import Fill  # noqa: E402
 from survey.haulroad import HaulRoad  # noqa: E402
+from survey.wastedump import Dump, add_dump  # noqa: E402
 from survey.raster import SurveyError  # noqa: E402
 from test_survey_terrain import X0, Y0, at, dem, grid  # noqa: E402
 
@@ -169,6 +170,17 @@ def test_year_sheets_with_a_haul_road_and_waste_filled_back(plan):
     first = words(P.year_plan(ctx, {}, p, 0))
     assert "waste filled back by then" not in first and not any(q.startswith("filled to") for q in first)
     assert "haul road, part not joined yet" in first and "haul road 6 m wide, 1 in 10" not in first      # dug from the west, entered from the east
+
+
+def test_year_sheets_show_the_dump_growing(plan):
+    p, ctx = plan
+    assert "waste dump" in words(P.year_plan(ctx, {}, p, None))                 # a plan without the dump worked out: only its area
+    add_dump(p, ctx["dem"], ctx["dump_geom"], Dump(309, 40, 5, 3), ctx["limit"])
+    t = words(P.year_plan(ctx, {}, p, None))
+    assert {"edge of the dump area", "waste dump: top and terraces", "waste dump: sides", "dump RL 309"} <= set(t) and "waste dump" not in t
+    assert not any(q.startswith("put on the dump") for q in t)
+    t = words(P.year_plan(ctx, {}, p, 0))
+    assert "put on the dump in 2027-28" in t and "dump RL 305" in t
 
 
 def test_the_lease_is_shown_when_it_costs_nothing(plan):

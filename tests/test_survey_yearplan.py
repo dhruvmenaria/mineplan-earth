@@ -18,6 +18,7 @@ from survey import terrain as T  # noqa: E402
 from survey import yearplan as Y  # noqa: E402
 from survey.backfill import Fill  # noqa: E402
 from survey.haulroad import HaulRoad  # noqa: E402
+from survey.wastedump import Dump, Heap, add_dump, dump_foot, dump_shapes, dumped  # noqa: E402
 from survey.raster import SurveyError  # noqa: E402
 from test_survey_terrain import HEAP_M3, at, dem, grid  # noqa: E402
 
@@ -158,21 +159,6 @@ def test_what_is_not_stated_is_refused(flat):
     assert Y.year_names("2099", 2) == ["2099-00", "2100-01"] and Y.year_names("", 2) == ["Year 1", "Year 2"]
 
 
-def test_dump_room_and_the_waste_balance(flat):
-    from math import atan, degrees
-    area = at(30, 30, 90, 90)                                                               # 60 m square, sides 1 in 2, 6 m high
-    room = Y.dump_room(flat, area, 306.0, degrees(atan(0.5)))
-    assert room["room_m3"] == pytest.approx(HEAP_M3, rel=0.01) and room["highest_m"] == pytest.approx(6)
-    d = dataclasses.replace(HARD, swell=1.3)
-    p = Y.plan(flat, PIT, d, 3, start="north")
-    need = p["total"]["dump_room_m3"]
-    assert Y.waste_balance(p, need * 1.01, at(150, 0, 200, 50), PIT) == []
-    full, inside = Y.waste_balance(p, need * 0.5, at(100, 100, 130, 130), PIT)
-    assert "full in Year 2" in full and "100 m² of the dump lies inside the pit limit" in inside and "29(23)" in inside
-    with pytest.raises(SurveyError, match="side slope"):
-        Y.dump_room(flat, area, 306, 80)
-
-
 def test_the_years_as_polygons(flat):
     p = Y.plan(flat, PIT, HARD, 2, start="north")
     total = 0
@@ -207,7 +193,7 @@ def test_the_years_along_a_section_match_the_pit(flat, tmp_path):
     doc = ezdxf.readfile(str(D.sections_dxf([s], flat, tmp_path / "s")))
     assert {"MP_SECTION_2027-28", "MP_SECTION_2029-30_COVER"} <= {q.dxf.layer for q in doc.modelspace().query("LWPOLYLINE")}
     far = C.section(flat, LineString([(X0 + 2, Y0 - 3), (X0 + 118, Y0 - 3)]), "B", years_of=lambda *a: Y.section_years(p, *a))
-    assert far["years"] == [] and any("digs nothing" in w for w in far["warnings"])
+    assert far["years"] == [] and any("digs or dumps nothing" in w for w in far["warnings"])
 
 
 def test_opened_ground_year_ends_and_a_plan_worked_out_again(flat):
@@ -343,3 +329,119 @@ def test_year_colours_are_never_used_twice():
     from survey.drawings import year_colours
     for n in (1, 5, 8, 9, 30):
         assert len(set(year_colours(n))) == n
+
+
+# ------------------------------------------------------------------------------------------------- the waste dump
+YARD = at(30, 30, 90, 90)                                          # 60 m square
+
+
+def frustum(a, b, h):
+    return h / 3 * (a * a + b * b + a * b)
+
+
+def test_a_dump_without_and_with_terraces_by_hand(flat):
+    from math import atan, degrees
+    plain = Heap(flat, YARD, Dump(306.0, degrees(atan(0.5))))                               # sides 1 in 2, 6 m high
+    assert plain.rooms == [pytest.approx(HEAP_M3, rel=0.01)] and plain.levels == [306]
+    h = Heap(flat, YARD, Dump(306, 45, 3, 4))                                               # 3 m up, 4 m back, 3 m up
+    assert h.levels == [303, 306] and h.rooms == pytest.approx([frustum(60, 54, 3), frustum(60, 54, 3) + frustum(46, 40, 3)], rel=1e-3)
+    row, col = np.array(h.z.shape) // 2
+    x = h.surf.centres()[0]
+    line = h.tops[-1][row][(x > x[col] - 30) & (x < x[col] + 30)]
+    assert (np.abs(line - 303) < 0.01).sum() * h.cell == pytest.approx(2 * 4, abs=1.1) and (np.abs(line - 306) < 0.01).sum() * h.cell == pytest.approx(40, abs=1.1)
+    assert h.higher(h.rooms[-1] + 1000) == 309 and h.higher(1e6) is None
+    wide = Heap(flat, YARD, Dump(306, 45, 3, 4), width=45)                                  # 45 m machines do not fit on 40 m
+    assert wide.rooms[-1] == pytest.approx(wide.rooms[0], rel=1e-6) and wide.rooms[0] == pytest.approx(h.rooms[0], rel=1e-6)
+    for bad, why in ((dict(slope_deg=80), "side slope"), (dict(lift_m=None), "State the height of the dump's terraces"), (dict(berm_m=None), "State the width"),
+                     (dict(top_rl=None), "State the top level"), (dict(start="up"), "where the dumping starts"), (dict(top_rl=299), "Nothing fits")):
+        with pytest.raises(SurveyError, match=why):
+            Heap(flat, YARD, dataclasses.replace(Dump(306, 45, 3, 4), **bad))
+
+
+def test_a_dump_grows_from_its_side_and_the_separate_check_sees_faults(flat):
+    h = Heap(flat, YARD, Dump(306, 45, 3, 4, "west"))
+    rows = h.build([4000, 4000, 20000])
+    assert [r["dump_m3"] for r in rows] == pytest.approx([4000, 4000, h.rooms[-1] - 8000], abs=2)          # the last year does not fit
+    assert [r["dump_rl"] for r in rows] == [303, 303, 306] and rows[0]["dump_area_m2"] < rows[1]["dump_area_m2"] < rows[2]["dump_area_m2"] + 1
+    assert rows[2]["dump_ready_m2"] == rows[2]["dump_area_m2"] == pytest.approx(3600)
+    X = h.surf.centres()[0]
+    first = np.nonzero((h.years[0] > 300.05).any(axis=0))[0]
+    assert X[first[0]] == pytest.approx(YARD.bounds[0], abs=0.6) and X[first[-1]] < YARD.bounds[0] + 35       # from the west, tipping face included
+    assert all((b >= a).all() for a, b in zip([h.z, *h.years], h.years)) and all(h.shape_ok(t) for t in h.years + h.tops)
+    steep = np.where(h.ok, 303.0, 300.0)                                                    # upright sides
+    no_terrace = Heap(flat, YARD, Dump(306, 45)).tops[-1]
+    assert not h.shape_ok(steep) and not h.shape_ok(no_terrace) and not h.shape_ok(np.where(h.tops[-1] > 305.9, 307, h.tops[-1]))
+
+
+def test_dumps_on_rough_ground_keep_slope_terraces_and_volume(tmp_path):
+    x, y = grid()
+    rng = np.random.default_rng(7)
+    for n in range(6):
+        z = 300 + 3 * np.sin(x / rng.uniform(15, 50)) + 0.06 * n * y + rng.normal(0, 0.05, x.shape)
+        if n % 2:
+            z[90:100, 90:110] = -10000
+        info = T.inspect_dem(dem(tmp_path / f"r{n}.tif", z), "DTM")
+        h = Heap(info, at(12, 14, 100, 95), Dump(float(np.median(z)) + 9, 34, 4, 3, "south-east"), width=6 * (n > 2))
+        got = [r["dump_m3"] for r in h.build([h.rooms[-1] * v for v in (0.2, 0.35, 0.3)])]
+        assert got == pytest.approx([h.rooms[-1] * v for v in (0.2, 0.35, 0.3)], rel=2e-3), n
+        assert all(h.shape_ok(t) for t in h.years + h.tops), n
+        assert (h.no_data_m2 > 0) == bool(n % 2) and max(np.diff(h.levels)) <= 4 and h.levels[0] <= h.foot + 4
+
+
+def test_the_plan_puts_its_waste_on_the_dump(flat, tmp_path):
+    from shapely.geometry import LineString
+    from survey import contours as C
+    from survey import drawings as D
+    from test_survey_terrain import X0, Y0
+    pit, yard = at(5, 10, 60, 110), at(65, 10, 118, 110)
+    d = dataclasses.replace(HARD, floor_rl=294, swell=1.3, cover_m=3, topsoil_m=0.5, cover_bench_h=3, cover_berm_w=3, cover_face_deg=90, ahead_m=4, min_width=8)
+    spec = Dump(312, 37, 4, 3)
+    p = Y.plan(flat, pit, d, 3, start="west", first_year="2027-28")
+    heap = add_dump(p, flat, yard, spec, pit)
+    assert [y["dump_m3"] for y in p["years"]] == pytest.approx([y["dump_room_m3"] for y in p["years"]], rel=1e-3)
+    assert p["total"]["dump_m3"] == pytest.approx(heap.volume(heap.years[-1])) and p["years"][-1]["dump_rl"] <= 312
+    said = " ".join(p["findings"])
+    assert "37(1)" in said and "14(4)" in said and "can be planted" in said and "is full" not in said and "INTERNAL" not in said
+    flats = [q for q in dump_shapes(p, 2) if q["what"] == "flat"]
+    assert {q["rl"] for q in flats} <= set(heap.levels) and sum(q["geom"].area for q in dump_shapes(p, 2)) == pytest.approx(p["years"][2]["dump_area_m2"], rel=0.02)
+    assert dumped(p, 0) and all(yard.buffer(1).covers(g) for g in dumped(p, 0))
+    s = C.section(flat, LineString([(X0 + 2, Y0 - 60), (X0 + 119, Y0 - 60)]), "Section A", years_of=lambda *v: Y.section_years(p, *v))
+    row = int((heap.surf.y0 - (Y0 - 60)) / heap.surf.dy)
+    assert sum(y["dump_m2"] for y in s["years"]) == pytest.approx(float((heap.years[-1] - heap.z)[row][heap.ok[row]].sum() * heap.cell), rel=0.03)
+    assert D._rl_range(s, 0)[1] == pytest.approx(p["years"][-1]["dump_rl"], abs=0.01)                          # the sheet reaches above the ground
+    import ezdxf
+    doc = ezdxf.readfile(str(D.sections_dxf([s], flat, tmp_path / "s")))
+    assert "MP_SECTION_2027-28_DUMP" in {e.dxf.layer for e in doc.modelspace().query("LWPOLYLINE")}
+    assert D.sections_pdf([s], flat, tmp_path / "s", {}, {"north": 0.0, "frame": None, "polygons": []})[0].is_file()
+    out = D.plan_dxf([(y["year"], Y.year_shapes(p, i)) for i, y in enumerate(p["years"])], pit, yard, flat, tmp_path / "p", "t",
+                     dumps=[(y["year"], dump_shapes(p, i), dump_foot(p, i)) for i, y in enumerate(p["years"])])
+    m = ezdxf.readfile(str(out)).modelspace()
+    assert {round(e.dxf.elevation, 3) for e in m.query('LWPOLYLINE[layer=="MP_DUMP_2029-30"]')} == {q["rl"] for q in flats}
+    foot, = m.query('POLYLINE[layer=="MP_DUMP_2029-30_FOOT"]')
+    assert foot.is_closed and {round(v.dxf.location.z, 2) for v in foot.vertices} == {300.0}
+    rec = {k: p[k] for k in ("design", "asked_years", "start", "years", "total")} | {
+        "typed": {"target_t": "", "first_year": "2027-28"}, "dump_spec": dataclasses.asdict(spec)}
+    again = Y.replan(flat, pit, [], json.loads(json.dumps(rec)), yard)
+    assert [y["dump_m3"] for y in again["years"]] == [y["dump_m3"] for y in p["years"]]
+
+
+def test_what_is_said_about_a_dump(flat):
+    d = dataclasses.replace(HARD, floor_rl=291, swell=1.3)
+    plan = lambda **k: Y.plan(flat, at(5, 10, 60, 110), dataclasses.replace(d, **k), 3, start="north")
+
+    def said(area, spec, lease=None, **k):
+        p = plan(**k)
+        add_dump(p, flat, area, spec, at(5, 10, 60, 110), lease)
+        return p, " ".join(p["findings"])
+    p, t = said(at(65, 20, 95, 50), Dump(304, 40, 2, 2))
+    assert "The dump is full in Year" in t and "draw a larger one" in t
+    assert sum(y["dump_m3"] for y in p["years"]) == pytest.approx(p["grid"]["dump"].rooms[-1]) and p["years"][0]["dump_need_total_m3"] > 0
+    p, t = said(at(50, 10, 118, 110), Dump(330, 40), at(0, 0, 100, 120))
+    assert "1,000 m² of the dump lies inside the pit limit and is not used" in t and "29(23)" in t and "OUTSIDE the lease boundary" in t
+    assert "has no terraces" in t and "37(5)" in t and "stands 0 m from the pit limit" in t and "No narrowest working width" in t
+    heap = p["grid"]["dump"]
+    assert not heap.ok[:, heap.surf.centres()[0] < 500000 + 59.9].any()
+    _p, t = said(at(65, 10, 118, 40), Dump(340, 40))
+    assert "never reached" in t
+    p, t = said(at(65, 10, 118, 110), Dump(312, 37, 4, 3), swell=None)
+    assert "State the swell factor" in t and "dump" not in p["grid"] and dump_shapes(p, 0) == [] and dump_foot(p, 0) == []

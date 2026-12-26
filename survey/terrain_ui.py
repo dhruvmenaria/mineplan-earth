@@ -60,6 +60,9 @@ def details(rec):
             back = [y for y in r["years"] if y.get("fill_m2")]
             if back:
                 out.append("Filled back on this section (m²): " + ", ".join(f"{y['year']} {y['fill_m2']:,.0f}" for y in back) + ".")
+            back = [y for y in r["years"] if y.get("dump_m2")]
+            if back:
+                out.append("Put on the dump on this section (m²): " + ", ".join(f"{y['year']} {y['dump_m2']:,.0f}" for y in back) + ".")
         out.append(f"Saved: {r['pdf']} and .dxf")
     if "m3_per_10cm" in r:
         out.append(f"If the ground surface is 10 cm out against the {'floor' if rec['what'] == 'cut' else 'base'}, this moves "
@@ -392,7 +395,7 @@ class SurveyTerrainPage(Page):
             return dict(sheets[0], length_m=s["length_m"], min_rl=s["min_rl"], max_rl=s["max_rl"], pdf=str(pdf),
                         crossings=len(s["crossings"]), warnings=s["warnings"],
                         plan_when=years.rec["when"] if s["years"] else None,
-                        years=[{k: y[k] for k in ("year", "cover_m2", "mineral_m2", "fill_m2")} for y in s["years"]],
+                        years=[{k: y[k] for k in ("year", "cover_m2", "mineral_m2", "fill_m2", "dump_m2")} for y in s["years"]],
                         cuts=[{k: c[k] for k in ("name", "cover_m2", "mineral_m2", "floor_rl")} for c in s["cuts"]])
         self._run(uid, "section", info, fn, "Section: reading the ground and drawing the sheet…",
                   after=lambda rec: self.sections.__setitem__(rec["id"], drawn["s"]))

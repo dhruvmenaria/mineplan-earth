@@ -20,6 +20,7 @@ from survey.raster import SurveyError
 PANEL, EDGE = 92, 7                       # millimetres: the panel right of the map, room for coordinate labels
 CONTOUR = "#a98d6b"
 FILLED = "#6b5a45"
+DUMP = "#666666"
 MARKER = "marker / reference (unverified)"
 # category: colour (the palette's order), fill share, hatch. Names on the map and the legend carry the identity too.
 STYLE = {"road / track": ("#f47230", 0.35, None), "structure": ("#6a4ce2", 0.45, None), "vegetation": ("#008a17", 0.18, ".."),
@@ -376,6 +377,7 @@ def year_plan(ctx, sheet, p, page, scale=None):
     """The year-wise figure. page: None for the overview, else the index of the year whose end it shows. ctx as for surface_plan, and
     pit, dump (uids), limit, dump_geom, name (of the pit limit), when."""
     import shapely
+    from survey.wastedump import dump_shapes, dumped
     from survey.yearplan import end_shapes, fill_shapes, opened, road_shape, year_shapes
     years, cols = p["years"], year_colours(len(p["years"]))
     last = len(years) - 1 if page is None else page
@@ -394,9 +396,21 @@ def year_plan(ctx, sheet, p, page, scale=None):
         elif not least:
             m.place(g, text, size)
     m.contours(ctx.get("contours"))
-    if ctx["dump_geom"] is not None:
-        m.area(ctx["dump_geom"], "#666666", 0.12, "xx", lw=0.8, z=2.2)
+    heap, new = dump_shapes(p, last), dumped(p, page) if page is not None else []
+    if ctx["dump_geom"] is not None and p["grid"].get("dump") is None:                 # a plan without the dump worked out: only its area
+        m.area(ctx["dump_geom"], DUMP, 0.12, "xx", lw=0.8, z=2.2)
         m.place(ctx["dump_geom"], "waste dump")
+    elif ctx["dump_geom"] is not None:
+        m.area(ctx["dump_geom"], DUMP, 0, lw=0.8, ls=(0, (4, 2)), z=2.2)
+        for q in sorted(heap, key=lambda q: -q["geom"].area):
+            m.area(q["geom"], DUMP, 0.12 if q["what"] == "flat" else 0.4, "xx" if q["what"] == "flat" else None, lw=0, z=2.2)
+        for g in new:
+            m.area(g, cols[page], 0.3, "xx", lw=0, z=2.25)
+        for q in heap:
+            m.area(q["geom"], INK, 0, lw=0.35, z=3)
+        for q in heap:
+            if q["what"] == "flat" and m.mm(1) ** 2 * q["geom"].area > 90:
+                m.place(q["geom"], f"dump RL {q['rl']:g}", 5.5)
     items = _features(m, dict(ctx, features=[f for f in ctx["features"] if f["uid"] not in (ctx["pit"], ctx["dump"])]), quiet=True)
     if page is None:
         first = opened(p)
@@ -444,7 +458,15 @@ def year_plan(ctx, sheet, p, page, scale=None):
     m.key(f"pit limit: {ctx['name']}", INK, 0, line=True, lw=1.3)
     _legend(m, items)
     if ctx["dump_geom"] is not None:
-        m.key("waste dump", "#666666", 0.12, "xx")
+        if p["grid"].get("dump") is None:
+            m.key("waste dump", DUMP, 0.12, "xx")
+        else:
+            m.key("edge of the dump area", DUMP, 0, line=True, ls=(0, (4, 2)))
+        if heap:
+            m.key("waste dump: top and terraces", DUMP, 0.12, "xx")
+            m.key("waste dump: sides", DUMP, 0.4)
+        if new:
+            m.key(f"put on the dump in {years[page]['year']}", cols[page], 0.3, "xx")
     if page is None:
         few = len(years) <= 8                           # more years: one colour getting stronger, and the names on the map
         for y, c in list(zip(years, cols)) if few else [(years[0], cols[0]), (years[-1], cols[-1])]:
@@ -477,7 +499,7 @@ def year_plan(ctx, sheet, p, page, scale=None):
                    size=5.3 if len(keys) == 4 else 4.9)
     m.page.text(m.px, m.py - 1, "* m³ of dump needed by the end of that year, topsoil apart", **dict(m.pt, fontsize=5, color=MUTED))
     m.py -= 4
-    m.strip(notes[:2] + m.write(p["findings"]) + notes[2:])
+    m.strip(notes + m.write(p["findings"]))
     m.footnote(f"{more} row(s) of the table do not fit: see the CSV" if more else "")
     return m
 

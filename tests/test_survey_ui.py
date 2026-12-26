@@ -1241,13 +1241,17 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
         assert not app.busy and "State the" in shell.boxes["error"][-1][1]
         typed = dict(floor_rl="291", bench_h="3", berm_w="5", face_deg="90", cover_m="3", topsoil_m="0.5", cover_bench_h="3", cover_berm_w="3",
                      cover_face_deg="90", ahead_m="5", density="2.5", recovery_pct="80", swell="1.25", years="2", first_year="2027-28",
-                     max_t="100,000", dump_top="309", dump_slope="37")
+                     max_t="100,000", dump_top="309", dump_slope="37", dump_lift="5")
         for k, v in typed.items():
             page.vars[k].set(v)
         page.vars["density"].set("2,5")
         shell._primary()
         assert not app.busy and "dot for decimals" in shell.boxes["error"][-1][1]
         page.vars["density"].set("2.5")
+        shell._primary()
+        assert not app.busy and "width of the dump's terraces" in shell.boxes["error"][-1][1]
+        page.vars["dump_berm"].set("3")
+        page.dump_from.set("north side")
         shell._primary()
         _pump(app)
         rec = ss.yearplan()
@@ -1256,33 +1260,45 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
         assert t["cover_m3"] == pytest.approx(3 * 70 * 70) and t["mineral_m3"] == pytest.approx(3 * (60 ** 2 + 50 ** 2))
         assert page.table.item(page.table.get_children()[-1], "values")[:2] == ("TOTAL", f"{t['mineral_m3'] * 2.5:,.0f}")
         assert rec["room"]["room_m3"] > 10_000 and "holds" in page.head.cget("text")
+        assert rec["dump_spec"] == {"top_rl": 309, "slope_deg": 37, "lift_m": 5, "berm_m": 3, "start": "north"}
+        assert t["dump_m3"] == pytest.approx(min(t["dump_room_m3"], rec["room"]["room_m3"]), rel=1e-3) and rec["years"][-1]["dump_rl"] == 309
+        heap = list(page.table.cget("columns")).index("heap")
+        assert page.table.item(page.table.get_children()[0], "values")[heap] == f"{rec['years'][0]['dump_rl']:.1f}"
         assert "do step 6" in page.notes.cget("text") and "No haul road ramp" in page.notes.cget("text")
         page.show_years()
         _pump(app)
-        assert shell.current == "survey_map" and [o["name"] for o in ss.overlays()] == ["Plan 2027-28 (Final pit)", "Plan 2028-29 (Final pit)"]
+        assert shell.current == "survey_map" and [o["name"] for o in ss.overlays()] == [
+            "Plan 2027-28 (Final pit)", "Plan 2028-29 (Final pit)", "Plan dump (Final pit)"]
+        assert {f["name"] for f in ss.overlay(ss.overlays()[-1]["id"])["features"]} == {"dump RL 305", "dump RL 309", "dump side"}
         assert shell.pages["survey_map"].view.find_withtag("overlay")
         shell.show("survey_plan")
         page.show_years()
         _pump(app)
-        assert len(ss.overlays()) == 2                              # in place of the earlier ones
+        assert len(ss.overlays()) == 3                              # in place of the earlier ones
         page.save()
         _pump(app)
         folder = tmp_path / "yp" / "plans"
         text = next(folder.glob("*.csv")).read_text(encoding="utf-8-sig")
         assert "2028-29" in text and "TOTAL" in text and "NOT STATED" in text and "not a mine plan" in text
+        assert "dump_ready_m2" in text and "Dumping starts at the: north" in text and "Height of the dump's terraces: 5" in text
         import ezdxf
         doc = ezdxf.readfile(str(next(folder.glob("*.dxf"))))
         rl = {round(e.dxf.elevation, 3) for e in doc.modelspace().query('LWPOLYLINE[layer=="MP_PLAN_2027-28"]')}
         assert rl == {291.0, 294.0} and len(doc.modelspace().query('LWPOLYLINE[layer=="MP_PIT_LIMIT"]')) == 1
+        assert doc.modelspace().query('LWPOLYLINE[layer=="MP_DUMP_2028-29"]') and doc.modelspace().query('POLYLINE[layer=="MP_DUMP_2028-29_FOOT"]')
         ss.save_setbacks(rules="Rajasthan minor mineral (RMMCR 2017)")
         house = ss.project.add_feature("polygon", m((82, 100), (90, 100), (90, 110), (82, 110)), name="House", category="structure")
         ss.project.set_status(house, "accepted")
         ss.set_setback_kind(house, "inhabited site")
+        lease = ss.project.add_feature("polygon", m((5, 5), (100, 5), (100, 119), (5, 119)), name="Lease", category="other")
+        ss.project.set_status(lease, "accepted")
+        ss.set_setback_kind(lease, "lease boundary")
         shell.show("survey_plan")
         page.pit.set(pick("Final pit"))
+        page.dump.set(pick("Dump"))
         shell._primary()
         _pump(app)
-        assert "TOO CLOSE to 1 feature" in page.notes.cget("text")
+        assert "TOO CLOSE to" in page.notes.cget("text") and "OUTSIDE the lease boundary" in page.notes.cget("text")
         ss.project.edit(pit, coords=m((10, 10), (75, 10), (75, 80), (10, 80)))
         shell.refresh()
         assert ss.yearplan()["stale"] and "OUT OF DATE" in page.head.cget("text")
@@ -1292,6 +1308,7 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
         shell.open_survey_image(str(img), project_path=proj)        # opened again: figures and typed values are there
         shell.show("survey_plan")
         assert page.vars["first_year"].get() == "2027-28" and len(page.table.get_children()) == 3
+        assert page.vars["dump_berm"].get() == "3" and page.dump_from.get() == "north side"
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)

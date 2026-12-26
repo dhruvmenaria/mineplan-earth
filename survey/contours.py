@@ -209,7 +209,7 @@ def section(dem, line, name="", features=(), cuts=(), years_of=None):
     years = years_of(d, x, y, z) if years_of else []
     if years and not any(q["pieces"] for q in years):
         years = []
-        warn.append("The year-wise plan digs nothing along this line.")
+        warn.append("The year-wise plan digs or dumps nothing along this line.")
     if years:
         warn.append("Years are from the year-wise DRAFT; faces are drawn upright at the middle of the slope.")
     if drawn:
