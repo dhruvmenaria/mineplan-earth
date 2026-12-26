@@ -308,6 +308,61 @@ class SurveySession:
             out.append(dict(r, stale=why))
         return out
 
+    # ------------------------------------------------------------------ distance checks (survey.setbacks)
+    def setback_state(self):
+        """{'rules', 'margin', 'barrier', 'barrier_source', 'kinds': {uid: {'kind', 'width_m'}}} of this project."""
+        d = (self.project.get("setbacks") or {}) if self.project else {}
+        return {"rules": d.get("rules", ""), "margin": d.get("margin", 1.0), "barrier": d.get("barrier"),
+                "barrier_source": d.get("barrier_source", ""), "kinds": dict(d.get("kinds") or {})}
+
+    def save_setbacks(self, **kw):
+        d = dict(self.setback_state(), **kw)
+        with self.project._tx():
+            self.project._set("setbacks", d)
+            self.project._log(None, "setbacks", {k: v for k, v in d.items() if k != "kinds"})
+        self.changed("setbacks")
+
+    def set_setback_kind(self, uid, kind, width_m=None):
+        """State what a feature is for the distance checks ('' = not stated) and, for a line, its full width."""
+        from survey.setbacks import KINDS
+        f = self.project.feature(uid)
+        if kind and kind not in KINDS:
+            raise SurveyError(f"Unknown kind {kind!r}.")
+        if width_m is not None and not 0 < width_m <= 200:
+            raise SurveyError("The width must be between 0 and 200 m.")
+        kinds = self.setback_state()["kinds"]
+        kinds[uid] = {"kind": kind, "width_m": width_m if f.kind == "line" else None}
+        self.save_setbacks(kinds=kinds)
+
+    def setback_inputs(self, uid):
+        """(working polygon, neighbours, image frame, back to pixels) in metres, for survey.setbacks.check."""
+        import numpy as np
+        import shapely
+        from pyproj import CRS, Transformer
+        from shapely.geometry import box
+        from survey.export_dxf import _crs_for
+        g = self.georef()
+        if g is None:
+            raise SurveyError("Position the image first: distances in metres need it.")
+        f = self.project.feature(uid)
+        if f.kind != "polygon" or f.status != "accepted":
+            raise SurveyError("Choose an accepted polygon as the working.")
+        crs, planar, _label, _note = _crs_for(g, [f])
+        if (crs.axis_info[0].unit_name if crs.axis_info else "") not in ("metre", "meter"):
+            raise SurveyError(f"The image is positioned in {g.crs_label}, which is not in metres.")
+        kinds = self.setback_state()["kinds"]
+        near = [dict(uid=o.uid, name=o.name, geom=planar(o.geometry()), status=o.status, category=o.category,
+                     kind=kinds.get(o.uid, {}).get("kind", ""), width_m=kinds.get(o.uid, {}).get("width_m"))
+                for o in self.project.features() if o.uid != uid and o.status != "rejected"]
+        back = None if g.crs.is_projected else Transformer.from_crs(crs, CRS.from_epsg(4326), always_xy=True)
+
+        def to_pixels(geom):
+            def fn(c):
+                x, y = c[:, 0], c[:, 1]
+                return np.column_stack(g.crs_to_pixel(x, y) if back is None else g.lonlat_to_pixel(*back.transform(x, y)))
+            return shapely.transform(geom, fn)
+        return planar(f.geometry()), near, planar(box(0, 0, self.info.width, self.info.height)), to_pixels
+
     # ------------------------------------------------------------------ control points (survey.gcp)
     def gcp_state(self):
         """(points, crs text, model) of the project's control-point work."""

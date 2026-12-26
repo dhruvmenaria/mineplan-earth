@@ -84,7 +84,8 @@ def _show(app):
 def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
-                                  "survey_export", "survey_score", "survey_terrain", "advanced"))
+                                  "survey_export", "survey_score", "survey_terrain", "survey_setbacks",
+                                  "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
@@ -173,7 +174,8 @@ def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
         from survey.export import read_kml_features
         assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
         assert SS.folder_state(src) == before                    # nothing written beside the original
-        for name in ("survey", "survey_map", "survey_export", "survey_score", "survey_terrain"):   # primary and Cancel visible at the small size
+        for name in ("survey", "survey_map", "survey_export", "survey_score", "survey_terrain",
+                     "survey_setbacks"):   # primary and Cancel visible at the small size
             shell.show(name)
             for w, h in (tuple(app.wm_minsize()), (1366, 728)):
                 _resize(app, w, h)
@@ -1033,6 +1035,72 @@ def test_heights_and_volumes_in_the_app(shell, tmp_path, monkeypatch):
         pick["path"] = str(dem(tmp_path / "other.tif", 300 + heap(x, y)))
         page.choose()
         assert "does not overlap" in shell.boxes["error"][-1][1]
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_distance_checks_in_the_app(shell, tmp_path, monkeypatch):
+    """A pit near a road and a house: the kind left unstated is a question, stated it is a finding with its clause; the
+    part too close is drawn on the map at the right place; a changed shape makes the check out of date."""
+    import survey.setbacks_ui as SU
+    monkeypatch.setattr(SU, "open_path", lambda *a: None)
+    app = shell.app
+    img = SS.geotiff(tmp_path / "d.tif", width=4000, height=3000, striped=False, overviews=[2, 4, 8])   # 200 × 150 m
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "cp" / "d.mpsurvey"))
+        ss = shell.survey
+        m = lambda *pts: [[x / 0.05, y / 0.05] for x, y in pts]
+        add = lambda kind, pts, name, cat: ss.project.add_feature(kind, m(*pts), name=name, category=cat)
+        pit = add("polygon", [(40, 50), (80, 50), (80, 90), (40, 90)], "Pit", "disturbed / excavated ground")
+        road = add("line", [(100, 5), (100, 145)], "Road", "road / track")
+        house = add("polygon", [(150, 60), (160, 60), (160, 70), (150, 70)], "House", "structure")
+        for u in (pit, road, house):
+            ss.project.set_status(u, "accepted")
+        shell.show("survey_setbacks")
+        page = shell.pages["survey_setbacks"]
+        assert page.working.get().startswith("Pit") and "NOT STATED" in page.feats.item(road, "values")
+        shell._primary()                                         # the rules must be chosen: never assumed
+        assert not app.busy and "Choose which rules" in shell.boxes["error"][-1][1]
+        page.rules.set(SU.S.RAJASTHAN)
+        shell._primary()
+        _pump(app)
+        got = {r["name"]: r for r in page.run["rows"]}
+        assert got["Road"]["status"] == SU.S.CONFIRM and "public road" in got["Road"]["why"]
+        assert got["House"]["status"] == SU.S.OK and got["House"]["gap_m"] == pytest.approx(70, abs=0.01)
+        assert "No lease boundary" in page.head.cget("text") and "Not an approval" in page.head.cget("text")
+        page.feats.selection_set(road)
+        page.kind.set("public road")
+        page.width.set("6")
+        page.set_kind()
+        assert "OUT OF DATE" in page.head.cget("text")
+        shell._primary()
+        _pump(app)
+        r = next(q for q in page.run["rows"] if q["name"] == "Road")
+        assert r["status"] == SU.S.TOO_CLOSE and r["gap_m"] == pytest.approx(17, abs=0.01) and "28(1)(xvi)" in r["clause"]
+        assert r["zone_m2"] == pytest.approx(28 * 40, rel=1e-3)     # the 28 m of the pit nearest the road
+        x0, y0, x1, y1 = r["zone"].bounds
+        assert (x0 * 0.05, y0 * 0.05, x1 * 0.05, y1 * 0.05) == pytest.approx((52, 50, 80, 90), abs=0.01)
+        assert "⚠ 1" in shell.nav_buttons["survey_setbacks"].cget("text")
+        page.rows.selection_set(road)
+        page.show_on_map()
+        view = shell.pages["survey_map"].view
+        assert shell.current == "survey_map" and view.compare["uid"] == pit and view.find_withtag("compare")
+        shell.show("survey_setbacks")
+        page.save_csv()
+        text = next((tmp_path / "cp" / "checks").glob("distances_*.csv")).read_text(encoding="utf-8-sig")
+        assert "TOO CLOSE,Road,public road,17.0,45.0" in text and "Qualified Person" in text
+        page.barrier.set("7.5")
+        shell._primary()                                         # a barrier without its source is refused
+        _pump(app)
+        assert "where the figure comes from" in shell.boxes["error"][-1][1]
+        page.barrier.set("")
+        ss.project.edit(pit, coords=m((10, 50), (50, 50), (50, 90), (10, 90)))
+        ss.project.set_status(pit, "accepted")
+        shell._primary()
+        _pump(app)
+        assert page.run["counts"][SU.S.TOO_CLOSE] == 0           # moved away: 47 m from the road's edge
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
