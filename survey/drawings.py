@@ -159,6 +159,42 @@ def contours_kmz(c, dem, out_path):
     return out
 
 
+# --------------------------------------------------------------------------------------------------- year plan
+YEAR_ACI = (1, 30, 2, 3, 4, 5, 6, 140, 34, 94, 170, 200)
+
+
+def plan_dxf(years, limit, dump, dem, out_path, title):
+    """The year-wise draft: every year on its own layer, each bench floor as closed polylines at its level; the pit limit
+    and the dump area. years: [(name, [{'rl', 'geom'}])] (survey.yearplan.year_shapes)."""
+    out = _with_suffix(out_path, ".dxf")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    doc = _new_dxf({"MINEPLAN_CRS": dem.crs_label, "MINEPLAN_SOURCE": dem.name, "MINEPLAN_NOTE": f"{title}. DRAFT, not a mine plan.",
+                    "MINEPLAN_HEIGHTS": f"{dem.kind}; height reference {dem.datum or NOT_STATED}"})
+    msp, want = doc.modelspace(), 0
+    for name, colour, g in (("MP_PIT_LIMIT", 7, limit), ("MP_DUMP_AREA", 8, dump)):
+        doc.layers.add(name, color=colour)
+        if g is not None:
+            msp.add_lwpolyline(list(g.exterior.coords)[:-1], close=True, dxfattribs={"layer": name})
+            want += 1
+    for i, (year, shapes) in enumerate(years):
+        layer = "MP_PLAN_" + re.sub(r"[^0-9A-Za-z-]+", "_", year)
+        colour = YEAR_ACI[i % len(YEAR_ACI)]
+        for suffix in ("", "_COVER", "_TEXT"):
+            doc.layers.add(layer + suffix, color=colour)
+        for q in shapes:
+            on = layer if q["rl"] is not None else layer + "_COVER"
+            for ring in (q["geom"].exterior, *q["geom"].interiors):
+                msp.add_lwpolyline(list(ring.coords)[:-1], close=True, dxfattribs={"layer": on, "elevation": q["rl"] or 0.0})
+                want += 1
+            if q["geom"].area >= 60:
+                p = q["geom"].representative_point()
+                msp.add_text(f"{year} RL {q['rl']:g}" if q["rl"] is not None else f"{year} cover", height=1.5,
+                             dxfattribs={"layer": layer + "_TEXT"}).set_placement((p.x, p.y))
+    _finish_dxf(doc, out, lambda m: len(m.query("LWPOLYLINE")) == want and all(e.closed for e in m.query("LWPOLYLINE")))
+    _prj(out, dem.crs_wkt)
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------- sections
 def _runs(d, z):
     """Pieces of the ground line between gaps in the data."""
@@ -415,4 +451,4 @@ def sections_pdf(secs, dem, out_path, sheet, plan, scale=None):
     return out, infos
 
 
-__all__ = ["contours_dxf", "contours_kmz", "sections_dxf", "sections_pdf", "choose_sheet", "nice_step", "ends", "SCALES"]
+__all__ = ["plan_dxf", "contours_dxf", "contours_kmz", "sections_dxf", "sections_pdf", "choose_sheet", "nice_step", "ends", "SCALES"]

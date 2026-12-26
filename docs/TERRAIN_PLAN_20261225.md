@@ -45,10 +45,21 @@ buildings marked as points are questions, never passes. Lease containment; a bar
 `survey/section_view.py` the on-screen view. The distance between the drawn contours and the measured ground is worked
 out and reported. A cut is drawn straight down, as it was calculated.
 
+## Built (step 7, Year-wise plan)
+
+`survey/yearplan.py` lays out the pit on a grid: level mineral benches, no face higher than one bench and no berm narrower than
+stated (also beside old walls), cover in its own benches ahead of the mineral, topsoil as its own quantity (RMMCR 29(19),
+MCDR 13 and 36). Years are nested pits that follow the same rules, each filled up to its target and never past it. A
+separate check, written differently, looks at every year-end face. The dump's room is measured on the ground, and a dump
+inside the pit limit is reported (RMMCR 29(23)). Checked against pits worked out by hand, on made-up ground only.
+
+RMMCR 34(2)(viii) asks for bench height and slope as in the Metalliferous Mines Regulations 1961. Their text was not found, so no limit
+from them is checked; the page only notes a bench that is narrower than it is high.
+
 ## Next, in order
 
-1. Year-wise plan: ultimate pit first, separate cover and mineral benches with berms, dump room, stated limits.
-2. Plan sheet (surface plan) with the same title block, contours and accepted features.
+1. Year bands on the section drawings, and a plan sheet (surface plan, year-wise plan) with the same title block.
+2. Haul road ramp, and backfilling of worked-out parts.
 3. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some

@@ -343,6 +343,39 @@ class SurveySession:
             out.append(dict(r, stale=why))
         return out
 
+    # ------------------------------------------------------------------ year-wise plan (survey.yearplan)
+    def _plan_basis(self, pit, dump):
+        """Everything outside the typed values that a plan rests on; when it changes, the plan no longer holds."""
+        shapes = {f.uid: [f.coords, f.holes, f.status] for f in self.project.features()}
+        return [shapes.get(pit), shapes.get(dump) if dump else None, self._worked_shapes(pit),
+                (self.project.get("dem") or {}).get("fingerprint"), str(self.positioning_key())]
+
+    def save_yearplan(self, rec):
+        """Keep the latest plan (figures and typed values, not the grids)."""
+        import json
+        rec = json.loads(json.dumps(dict(rec, basis=self._plan_basis(rec["pit"], rec.get("dump")))))
+        with self.project._tx():
+            self.project._set("yearplan", rec)
+            self.project._log(rec["pit"], "yearplan", {"when": rec["when"], "years": len(rec["years"]), "total": rec["total"]})
+        self.changed("yearplan")
+
+    def yearplan(self):
+        """The latest plan with 'stale': whether something it rests on has changed. None when there is none."""
+        import json
+        rec = self.project.get("yearplan") if self.project else None
+        if not rec:
+            return None
+        now = json.loads(json.dumps(self._plan_basis(rec["pit"], rec.get("dump"))))
+        return dict(rec, stale=rec["basis"] != now)
+
+    def show_plan_layers(self, records):
+        """Put the years on the map as overlay layers, in place of the layers of an earlier plan."""
+        for o in self.overlays():
+            if o["format"] == "PLAN":
+                self.remove_overlay(o["id"])
+        for r in records:
+            self.add_overlay_record(r)
+
     # ------------------------------------------------------------------ distance checks (survey.setbacks)
     def setback_state(self):
         """{'rules', 'margin', 'barrier', 'barrier_source', 'kinds': {uid: {'kind', 'width_m'}}} of this project."""

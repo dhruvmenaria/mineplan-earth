@@ -1,4 +1,10 @@
-# Move MinePlan Earth to another Windows PC
+ 
+ 
+ 
+ 
+ 
+ 
+   # Move MinePlan Earth to another Windows PC
 
 ## Install and start
 

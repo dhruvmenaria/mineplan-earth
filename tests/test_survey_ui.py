@@ -90,7 +90,7 @@ def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
                                   "survey_export", "survey_score", "survey_terrain", "survey_setbacks",
-                                  "advanced"))
+                                  "survey_plan", "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
@@ -180,7 +180,7 @@ def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
         assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
         assert SS.folder_state(src) == before                    # nothing written beside the original
         for name in ("survey", "survey_map", "survey_export", "survey_score", "survey_terrain",
-                     "survey_setbacks"):   # primary and Cancel visible at the small size
+                     "survey_setbacks", "survey_plan"):   # primary and Cancel visible at the small size
             shell.show(name)
             for w, h in (tuple(app.wm_minsize()), (1366, 728)):
                 _resize(app, w, h)
@@ -621,6 +621,12 @@ def test_assist_scorecard_in_the_app(shell, tmp_path):
         app.attributes("-alpha", 1.0)
 
 
+def ss_state(shell):
+    """What Assist needs from the session, for a failure message."""
+    ss = shell.survey
+    return ss.active, ss.source_state, [p["status"] for p in ss.project.proposals()] if ss.active else None
+
+
 def test_grabcut_from_the_map_toolbar(shell, tmp_path):
     """The toolbar's method choice reaches Assist: a GrabCut proposal is made through the worker and recorded as such."""
     pytest.importorskip("cv2")
@@ -632,10 +638,12 @@ def test_grabcut_from_the_map_toolbar(shell, tmp_path):
         shell.show("survey_map")
         mp = shell.pages["survey_map"]
         mp.method.set("grabcut")
+        was = (app.busy, ss_state(shell))
         mp.assist((250, 150, 650, 450), [(320, 220)])
         _pump(app)
         pr = mp.proposal
-        assert pr and pr["method"] == "grabcut" and pr["params"]["method"] == "grabcut"
+        assert pr, ("no proposal", was, mp.status.cget("text"), app.status.get(), shell.boxes["error"], ss_state(shell))
+        assert pr["method"] == "grabcut" and pr["params"]["method"] == "grabcut"
         assert pr["metrics"]["grabcut"]["iterations"] >= 1 and "Assist proposal ready" in app.status.get()
     finally:
         app.withdraw()
@@ -1176,6 +1184,114 @@ def test_contours_and_sections_in_the_app(shell, tmp_path, monkeypatch):
         old = ss.project.add_feature("polygon", m((70, 40), (80, 40), (80, 80), (70, 80)), name="Old", category=ss.WORKED)
         ss.project.set_status(old, "accepted")                                       # soil is gone there: the cut must be redone
         assert ss.terrain_results()[1]["stale"] == "excavated ground changed"
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
+    """A pit limit on flat made-up ground: missing figures are asked for, the table matches the pit worked out by hand, the
+    years become map layers that replace each other, CSV and DXF are saved, the distance checks speak, and a changed
+    shape makes the plan out of date; it is kept, with what was typed, when the project is opened again."""
+    from tkinter import filedialog
+    import numpy as np
+    import survey.yearplan_ui as YU
+    from test_survey_terrain import dem, grid
+    monkeypatch.setattr(YU, "open_path", lambda *a: None)
+    app = shell.app
+    img = SS.geotiff(tmp_path / "y.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])       # 120 × 120 m
+    x, _y = grid()
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(dem(tmp_path / "y_dtm.tif", np.full(x.shape, 300.0))))
+    _show(app)
+    try:
+        proj = str(tmp_path / "yp" / "y.mpsurvey")
+        shell.open_survey_image(str(img), project_path=proj)
+        ss = shell.survey
+        m = lambda *pts: [[a / 0.05, b / 0.05] for a, b in pts]
+        pit = ss.project.add_feature("polygon", m((10, 10), (80, 10), (80, 80), (10, 80)), name="Final pit", category="other")
+        dump = ss.project.add_feature("polygon", m((85, 10), (118, 10), (118, 118), (85, 118)), name="Dump", category="other")
+        for u in (pit, dump):
+            ss.project.set_status(u, "accepted")
+        shell.show("survey_terrain")
+        shell.pages["survey_terrain"].kind.set("DTM")
+        shell.pages["survey_terrain"].choose()
+        shell.show("survey_plan")
+        page = shell.pages["survey_plan"]
+        _resize(app, *app.wm_minsize())
+        for name in ("survey_plan", "advanced"):                    # the longer menu still fits the smallest window
+            b = shell.nav_buttons[name]
+            assert b.winfo_ismapped() and b.winfo_rooty() + b.winfo_height() <= app.winfo_rooty() + app.winfo_height() + 1, name
+        def inside(w):                                              # every field and button within the page's width
+            right = page._scroll_canvas.winfo_rootx() + page._scroll_canvas.winfo_width()
+            wide = [c for c in w.winfo_children() for c in ([c] + inside(c)) if c.winfo_ismapped()
+                    and c.winfo_rootx() + c.winfo_width() > right + 1]
+            return wide
+        for size in (tuple(app.wm_minsize()), (1366, 728)):
+            _resize(app, *size)
+            for other in ("survey_terrain", "survey_setbacks", "survey_plan"):
+                shell.show(other)
+                app.update()
+                page = shell.pages[other]
+                assert [str(c).rsplit(".!", 2)[-2:] for c in inside(page._scroll_canvas)] == [], (other, size)
+        pick = lambda n: next(k for k in page._uids if k.startswith(n))
+        page.pit.set(pick("Final pit"))
+        page.dump.set(pick("Dump"))
+        page.start.set("north")
+        shell._primary()
+        assert not app.busy and "State the" in shell.boxes["error"][-1][1]
+        typed = dict(floor_rl="291", bench_h="3", berm_w="5", face_deg="90", cover_m="3", topsoil_m="0.5", cover_bench_h="3", cover_berm_w="3",
+                     cover_face_deg="90", ahead_m="5", density="2.5", recovery_pct="80", swell="1.25", years="2", first_year="2027-28",
+                     max_t="100,000", dump_top="309", dump_slope="37")
+        for k, v in typed.items():
+            page.vars[k].set(v)
+        page.vars["density"].set("2,5")
+        shell._primary()
+        assert not app.busy and "dot for decimals" in shell.boxes["error"][-1][1]
+        page.vars["density"].set("2.5")
+        shell._primary()
+        _pump(app)
+        rec = ss.yearplan()
+        assert rec and not rec["stale"] and [y["year"] for y in rec["years"]] == ["2027-28", "2028-29"]
+        t = rec["total"]
+        assert t["cover_m3"] == pytest.approx(3 * 70 * 70) and t["mineral_m3"] == pytest.approx(3 * (60 ** 2 + 50 ** 2))
+        assert page.table.item(page.table.get_children()[-1], "values")[:2] == ("TOTAL", f"{t['mineral_m3'] * 2.5:,.0f}")
+        assert rec["room"]["room_m3"] > 10_000 and "holds" in page.head.cget("text")
+        assert "do step 6" in page.notes.cget("text") and "No haul road ramp" in page.notes.cget("text")
+        page.show_years()
+        _pump(app)
+        assert shell.current == "survey_map" and [o["name"] for o in ss.overlays()] == ["Plan 2027-28 (Final pit)", "Plan 2028-29 (Final pit)"]
+        assert shell.pages["survey_map"].view.find_withtag("overlay")
+        shell.show("survey_plan")
+        page.show_years()
+        _pump(app)
+        assert len(ss.overlays()) == 2                              # in place of the earlier ones
+        page.save()
+        _pump(app)
+        folder = tmp_path / "yp" / "plans"
+        text = next(folder.glob("*.csv")).read_text(encoding="utf-8-sig")
+        assert "2028-29" in text and "TOTAL" in text and "NOT STATED" in text and "not a mine plan" in text
+        import ezdxf
+        doc = ezdxf.readfile(str(next(folder.glob("*.dxf"))))
+        rl = {round(e.dxf.elevation, 3) for e in doc.modelspace().query('LWPOLYLINE[layer=="MP_PLAN_2027-28"]')}
+        assert rl == {291.0, 294.0} and len(doc.modelspace().query('LWPOLYLINE[layer=="MP_PIT_LIMIT"]')) == 1
+        ss.save_setbacks(rules="Rajasthan minor mineral (RMMCR 2017)")
+        house = ss.project.add_feature("polygon", m((82, 100), (90, 100), (90, 110), (82, 110)), name="House", category="structure")
+        ss.project.set_status(house, "accepted")
+        ss.set_setback_kind(house, "inhabited site")
+        shell.show("survey_plan")
+        page.pit.set(pick("Final pit"))
+        shell._primary()
+        _pump(app)
+        assert "TOO CLOSE to 1 feature" in page.notes.cget("text")
+        ss.project.edit(pit, coords=m((10, 10), (75, 10), (75, 80), (10, 80)))
+        shell.refresh()
+        assert ss.yearplan()["stale"] and "OUT OF DATE" in page.head.cget("text")
+        n = len(shell.boxes["info"])
+        page.save()                                                 # nothing is drawn from a plan that no longer holds
+        assert len(shell.boxes["info"]) == n + 1 and len(list(folder.glob("*.dxf"))) == 1
+        shell.open_survey_image(str(img), project_path=proj)        # opened again: figures and typed values are there
+        shell.show("survey_plan")
+        assert page.vars["first_year"].get() == "2027-28" and len(page.table.get_children()) == 3
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)

@@ -28,7 +28,8 @@ STEPS = (("drawing", "1  Drawing"), ("checks", "2  Checks"), ("review", "3  Revi
 # The second workflow: drone survey image -> reviewed geographic layer -> KML/KMZ (package survey/)
 SURVEY_STEPS = (("survey", "1  Survey image"), ("survey_map", "2  Map & review"), ("survey_export", "3  Survey export"),
                 ("survey_score", "4  Assist scorecard"), ("survey_terrain", "5  Heights & volumes"),
-                ("survey_setbacks", "6  Distance checks"))
+                ("survey_setbacks", "6  Distance checks"),
+                ("survey_plan", "7  Year-wise plan"))
 AUTO_CHECK_MB = 150.0          # the check starts by itself below this size; above it the user starts it (it is long)
 
 
@@ -729,13 +730,13 @@ class GuidedShell(ttk.Frame):
         ttk.Label(self.nav, text="CAD DRAWING → KML/KMZ", style="NavHead.TLabel").pack(fill="x", pady=(0, 2))
         for name, label in STEPS:
             b = ttk.Button(self.nav, text=label, style="Nav.TButton", command=lambda n=name: self.show(n))
-            b.pack(fill="x", pady=2)
+            b.pack(fill="x", pady=1)
             self.nav_buttons[name] = b
         ttk.Separator(self.nav).pack(fill="x", pady=8)
         ttk.Label(self.nav, text="DRONE SURVEY → KML/KMZ", style="NavHead.TLabel").pack(fill="x", pady=(0, 2))
         for name, label in SURVEY_STEPS:
             b = ttk.Button(self.nav, text=label, style="Nav.TButton", command=lambda n=name: self.show(n))
-            b.pack(fill="x", pady=2)
+            b.pack(fill="x", pady=1)
             self.nav_buttons[name] = b
         ttk.Separator(self.nav).pack(fill="x", pady=8)
         b = ttk.Button(self.nav, text="Advanced", style="Nav.TButton", command=lambda: self.show("advanced"))
@@ -749,10 +750,12 @@ class GuidedShell(ttk.Frame):
         from survey.ui import SurveyExportPage, SurveyMapPage, SurveyPage, SurveyScorePage
         from survey.setbacks_ui import SurveySetbacksPage
         from survey.terrain_ui import SurveyTerrainPage
+        from survey.yearplan_ui import SurveyPlanPage
         self.pages.update({"survey": SurveyPage(self), "survey_map": SurveyMapPage(self),
                            "survey_export": SurveyExportPage(self), "survey_score": SurveyScorePage(self),
                            "survey_terrain": SurveyTerrainPage(self),
-                           "survey_setbacks": SurveySetbacksPage(self)})
+                           "survey_setbacks": SurveySetbacksPage(self),
+                           "survey_plan": SurveyPlanPage(self)})
         self.legacy_page = ttk.Frame(self.content, style="Panel.TFrame")
         self.pages["advanced"] = self.legacy_page
         # the persistent bar: the step's one primary action, what runs (stage, elapsed, last update) and Cancel
@@ -774,9 +777,9 @@ class GuidedShell(ttk.Frame):
     def _styles(self):
         st = ttk.Style(self)
         st.configure("Nav.TFrame", background="#eaf1f3")
-        st.configure("Nav.TButton", anchor="w", padding=(12, 9), background="#eaf1f3", font=("Segoe UI", 10))
+        st.configure("Nav.TButton", anchor="w", padding=(12, 6), background="#eaf1f3", font=("Segoe UI", 10))
         st.map("Nav.TButton", background=[("active", "#dce8eb")])
-        st.configure("NavCurrent.TButton", anchor="w", padding=(12, 9), background="#ffffff", foreground="#08746b",
+        st.configure("NavCurrent.TButton", anchor="w", padding=(12, 6), background="#ffffff", foreground="#08746b",
                      font=("Segoe UI Semibold", 10))
         st.configure("NavNote.TLabel", background="#eaf1f3", foreground="#667b83", font=("Segoe UI", 8))
         st.configure("NavHead.TLabel", background="#eaf1f3", foreground="#3d5961", font=("Segoe UI Semibold", 8))
@@ -836,7 +839,8 @@ class GuidedShell(ttk.Frame):
                 "survey_score": (f"★ {len(ss.project.references())}"
                                  if ss.project.get("reference_uids") else ""),
                 "survey_terrain": "✓" if ss.project.get("dem") else "",
-                "survey_setbacks": self.pages["survey_setbacks"].mark()}
+                "survey_setbacks": self.pages["survey_setbacks"].mark(),
+                "survey_plan": "✓" if ss.project.get("yearplan") else ""}
 
     def refresh(self):
         if not hasattr(self, "pages"):
