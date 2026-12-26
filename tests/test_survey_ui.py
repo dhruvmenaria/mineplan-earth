@@ -26,7 +26,12 @@ def app(shared_app):
 
 @pytest.fixture
 def shell(app, monkeypatch):
+    import gc
     from tkinter import messagebox
+    # Window variables left by earlier tests are freed here, on the Tk thread. If the collector meets them on a worker
+    # thread instead, each one waits a second for a main loop these tests do not run (measured: 5 took 5.5 s; 0.1 s in
+    # the app itself), and enough of them look like a hang.
+    gc.collect()
     seen = {"info": [], "error": [], "ask": [], "answers": []}
 
     def ask(title, text, **k):
