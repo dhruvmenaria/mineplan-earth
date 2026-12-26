@@ -13,6 +13,7 @@ import re
 import time
 from functools import lru_cache
 
+from survey import accuracy as A
 from survey import setbacks as S
 from survey.drawings import INK, MUTED, NOT_STATED
 from survey.raster import SurveyError
@@ -246,6 +247,11 @@ def urgent(data):
         out.append("The distances to roads, buildings, water and the lease boundary have not been checked.")
     if data["dump_out_m2"] > 1:
         out.append(f"{data['dump_out_m2']:,.0f} m² of the dump lies outside the lease boundary.")
+    j = data.get("accuracy")
+    if j is not None and j["constant"] is not None:
+        out.append(f"The elevation file lies about {A.cm(j['constant'], True)} from the points measured on the ground, almost everywhere: every RL is in doubt.")
+    elif j is not None and j["verdict"] == A.OUT:
+        out.append(f"The elevation file is out by {A.cm(j['total'])} (RMSE), more than the limit of {A.cm(j['limit'])} stated for it.")
     over = _no_room(rec)
     if over > 1:
         out.append(f"{over:,.0f} m³ of waste finds no room on the dump.")
@@ -269,6 +275,11 @@ def open_points(data):
     out = [f"Not stated for this report: {', '.join(gone)}."] if gone else []
     if not dem.datum:
         out.append("The height reference of the elevation file is not stated: every RL holds only within that file.")
+    j = data.get("accuracy")
+    if j is None:
+        out.append("The elevation file has not been checked against points measured on the ground: how good its heights are is not known.")
+    else:
+        out.append(f"Accuracy of the elevation file: {A.line(j)}." + (f" All {len(j['notes'])} notes are in the accuracy report." if len(j["notes"]) > 1 else ""))
     if rec["max_t"] is None:
         out.append("No yearly limit was stated, so the tonnes are not compared with the quantity permitted.")
     if rec["design"]["swell"] is None:

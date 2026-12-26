@@ -10,6 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from guided_ui import Page, open_path
+from survey.accuracy import line as accuracy_line
 from survey.drawings import SCALES
 from survey.section_view import SectionView
 from survey.terrain import BASES
@@ -452,7 +453,8 @@ class SurveyTerrainPage(Page):
                 d = ss.dem()
                 text = ("No elevation file chosen yet. Your drone software usually saves it as …_dsm.tif or …_dtm.tif." if d is None
                         else f"✓ {d.name}: {d.kind}, cells {d.cell[0]:.3g} m, {d.crs_label}. Height reference: "
-                        + (d.datum or "NOT STATED — ask the survey team (for example EGM96 or ellipsoidal)") + ".")
+                        + (d.datum or "NOT STATED — ask the survey team (for example EGM96 or ellipsoidal)") + "."
+                        + (f"\nAccuracy (step 9): {accuracy_line(ss.accuracy(d)[1])}." if d is not None else ""))
             except Exception as exc:
                 text = f"⚠ {exc}"
         self.dem_lbl.configure(text=text)

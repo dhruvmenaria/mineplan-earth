@@ -266,6 +266,7 @@ class SurveyComparePage(Page):
         got = self._current()
         if not got:
             return
+        from survey.compare import parse_date
         ss, (rec, give, areas) = self.ss, got
         try:
             self.sheet_fields.save()
@@ -278,7 +279,9 @@ class SurveyComparePage(Page):
         out = ss.project.folder / "reports" / f"two_surveys_{time.strftime('%Y%m%d-%H%M%S')}"
         r = rec["record"]
         dump = next((q["put_m3"] for q in r["rows"] if plan and q["uid"] == plan.get("dump")), None)
-        data = dict(record=r, sheet=sheet, names=SheetFields.FIELDS, dump_m3=dump, plan_when="-".join(reversed(plan["when"][:10].split("-"))) if plan else "")
+        first = parse_date(rec["typed"]["date"]) < parse_date(rec["typed"]["other_date"])                 # the file of step 5 is the earlier one
+        checked = [ss.accuracy(ss.project.get(k))[1] for k in (("dem", "other_dem") if first else ("other_dem", "dem"))]
+        data = dict(record=r, accuracy=checked, sheet=sheet, names=SheetFields.FIELDS, dump_m3=dump, plan_when="-".join(reversed(plan["when"][:10].split("-"))) if plan else "")
 
         def work(token, log, progress):
             from survey import comparesheet as R

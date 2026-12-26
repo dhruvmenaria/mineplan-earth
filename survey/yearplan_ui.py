@@ -398,6 +398,7 @@ class SurveyPlanPage(Page):
         got = None if self.app.busy else self._current()
         if not got:
             return
+        from survey.accuracy import line as accuracy_line
         ss, rec = self.ss, got.rec
         try:
             sheet, ctx = self._sheet_context(rec)
@@ -410,10 +411,12 @@ class SurveyPlanPage(Page):
                       if k.get("kind") == LEASE and u in now and now[u].kind == "polygon"]
             shapes += [(t, now[u].geometry()) for t, u in (("pit limit", rec["pit"]), ("waste dump", rec.get("dump"))) if u]
             middle = georef.pixel_to_lonlat(*now[rec["pit"]].geometry().centroid.coords[0])
-            data = dict(rec=rec, sheet=sheet, names=SheetFields.FIELDS, dem=info, stated=stated(rec),
+            checked = ss.accuracy(info)[1]
+            data = dict(rec=rec, sheet=sheet, names=SheetFields.FIELDS, dem=info, stated=stated(rec), accuracy=checked,
                         sources=[("Survey image", f"{ss.info.name}, {ss.info.width:,} × {ss.info.height:,} pixels"),
                                  ("Position of the image", f"{ss.positioning.origin}; {georef.crs_label}"),
                                  ("Elevation file", f"{info.name}, {info.kind}, cells of {info.cell[0]:.2f} m"), ("Height reference", info.datum),
+                                 ("Checked against points measured on the ground", accuracy_line(checked)),
                                  ("Grid of the drawings", info.crs_label), ("Cells the plan is worked out on", f"{rec['cell_m']:.2f} m")])
         except Exception as exc:
             self._error(exc)

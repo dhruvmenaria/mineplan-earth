@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from survey.compare import AS_PLANNED, BEHIND, DUG, EARLY, NEVER, PUT
+from survey.accuracy import line as accuracy_line
 from survey.drawings import INK, MUTED, NOT_STATED
 from survey.planreport import Flow, _Page, bind, n
 from survey.raster import SurveyError
@@ -70,12 +71,13 @@ def _against(f, r, data):
         f.text("•  " + w, gap=0.8)
 
 
-def _surveys(f, r):
+def _surveys(f, r, data):
     f.title("3  The two surveys, and how sure this is", 50)
     a, b = r["earlier"], r["later"]
     f.table([("", 50, "l"), ("Earlier survey", 65, "l"), ("Later survey", 65, "l")], [
         ["Date", a["date"], b["date"]], ["Elevation file", a["name"], b["name"]], ["It is a", a["kind"], b["kind"]],
-        ["Height reference", a["datum"] or NOT_STATED, b["datum"] or NOT_STATED]])
+        ["Height reference", a["datum"] or NOT_STATED, b["datum"] or NOT_STATED],
+        ["Checked against measured points", *(accuracy_line(j) for j in data.get("accuracy", (None, None)))]])
     cm = lambda v: "—" if v is None else f"{100 * v:.0f} cm" if v >= 0.0095 else "less than 1 cm"
     how = "typed by the user" if r["typed_limit"] else "from the scatter on the unchanged ground"
     f.table([("How it was compared", 90, "l"), ("Value", 90, "l")], [
@@ -86,7 +88,8 @@ def _surveys(f, r):
 
 
 def text_pages(data):
-    """The A4 pages. data: record (survey.compare.compare), sheet and names (as for survey.planreport),
+    """The A4 pages. data: record (survey.compare.compare), sheet and names (as for survey.planreport), accuracy (results of survey.accuracy.judge for
+    the earlier and the later file, None where not checked),
     plan_when, dump_m3 (measured on the plan's dump, or None), left_out."""
     r = data["record"]
     a, b = r["earlier"]["date"], r["later"]["date"]
@@ -100,7 +103,7 @@ def text_pages(data):
            + (f": about {w['dug_m3'] / month:,.0f} m³ dug a month." if month >= 1 else "."), size=9.5, gap=2.5)
     _figures(f, r)
     _against(f, r, data)
-    _surveys(f, r)
+    _surveys(f, r, data)
     f.title("4  Points to check", 40)
     f.table([("No.", 9, "l"), ("Point", 121, "l"), ("Decision, name and date", 50, "l")], [[str(i), t, ""] for i, t in enumerate(points(data), 1)],
             size=7.6, least=9, write_in=True)

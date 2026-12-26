@@ -439,6 +439,26 @@ class SurveySession:
             self.project._log(None, "other_dem", {"name": info.name, "fingerprint": info.fingerprint, "datum": info.datum})
         self.changed("compare")
 
+    # ------------------------------------------------------------------ accuracy of the elevation files (survey.accuracy)
+    def save_accuracy(self, info, rec):
+        """Keep the check of one elevation file: the points with the file's levels at them, and what was typed. info: its DemInfo or saved dict."""
+        import json
+        key = info["fingerprint"] if isinstance(info, dict) else info.fingerprint
+        with self.project._tx():
+            now = dict(self.project.get("accuracy") or {})
+            now[key] = json.loads(json.dumps(rec))
+            self.project._set("accuracy", now)
+            self.project._log(None, "accuracy", {"when": rec["when"], "list": rec["list"]["name"], "points": len(rec["points"]),
+                                                 "left_out": [[p["name"], p["reason"]] for p in rec["points"] if not p["use"]]})
+        self.changed("accuracy")
+
+    def accuracy(self, dem):
+        """(saved check, its result from survey.accuracy.judge) of an elevation file given as DemInfo or as saved in the project; (None, None) without one."""
+        from survey.accuracy import judge
+        d = dem if isinstance(dem, dict) else dem.to_dict() if dem is not None else None
+        rec = (self.project.get("accuracy") or {}).get(d["fingerprint"]) if self.project and d else None
+        return (rec, judge(dict(rec, dem=d))) if rec else (None, None)
+
     def _compare_basis(self, rec):
         """What a comparison rests on besides the typed values: both files, the accepted polygons and their kinds, and the plan."""
         kinds, plan = self.setback_state()["kinds"], self.yearplan() if rec.get("year") is not None else None
@@ -464,7 +484,8 @@ class SurveySession:
         return dict(rec, stale=rec["basis"] != json.loads(json.dumps(self._compare_basis(rec))))
 
     def show_plan_layers(self, records, kind="PLAN"):
-        """Put the years (or, kind CHANGE, the differences of two surveys) on the map as overlay layers, in place of the earlier ones."""
+        """Put the years (or, kind CHANGE, the differences of two surveys; kind POINTS, the checkpoints) on the map as overlay layers, in place of the
+        earlier ones of that kind."""
         for o in self.overlays():
             if o["format"] == kind:
                 self.remove_overlay(o["id"])
