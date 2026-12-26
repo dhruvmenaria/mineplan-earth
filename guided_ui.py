@@ -30,7 +30,7 @@ SURVEY_STEPS = (("survey", "1  Survey image"), ("survey_map", "2  Map & review")
                 ("survey_score", "4  Assist scorecard"), ("survey_terrain", "5  Heights & volumes"),
                 ("survey_setbacks", "6  Distance checks"),
                 ("survey_plan", "7  Year-wise plan"), ("survey_compare", "8  Two surveys"),
-                ("survey_accuracy", "9  Accuracy check"))
+                ("survey_accuracy", "9  Accuracy check"), ("survey_register", "10  Quantity register"))
 AUTO_CHECK_MB = 150.0          # the check starts by itself below this size; above it the user starts it (it is long)
 
 
@@ -754,13 +754,15 @@ class GuidedShell(ttk.Frame):
         from survey.yearplan_ui import SurveyPlanPage
         from survey.compare_ui import SurveyComparePage
         from survey.accuracy_ui import SurveyAccuracyPage
+        from survey.register_ui import SurveyRegisterPage
         self.pages.update({"survey": SurveyPage(self), "survey_map": SurveyMapPage(self),
                            "survey_export": SurveyExportPage(self), "survey_score": SurveyScorePage(self),
                            "survey_terrain": SurveyTerrainPage(self),
                            "survey_setbacks": SurveySetbacksPage(self),
                            "survey_plan": SurveyPlanPage(self),
                            "survey_compare": SurveyComparePage(self),
-                           "survey_accuracy": SurveyAccuracyPage(self)})
+                           "survey_accuracy": SurveyAccuracyPage(self),
+                           "survey_register": SurveyRegisterPage(self)})
         self.legacy_page = ttk.Frame(self.content, style="Panel.TFrame")
         self.pages["advanced"] = self.legacy_page
         # the persistent bar: the step's one primary action, what runs (stage, elapsed, last update) and Cancel
@@ -782,9 +784,9 @@ class GuidedShell(ttk.Frame):
     def _styles(self):
         st = ttk.Style(self)
         st.configure("Nav.TFrame", background="#eaf1f3")
-        st.configure("Nav.TButton", anchor="w", padding=(12, 6), background="#eaf1f3", font=("Segoe UI", 10))
+        st.configure("Nav.TButton", anchor="w", padding=(12, 4), background="#eaf1f3", font=("Segoe UI", 10))
         st.map("Nav.TButton", background=[("active", "#dce8eb")])
-        st.configure("NavCurrent.TButton", anchor="w", padding=(12, 6), background="#ffffff", foreground="#08746b",
+        st.configure("NavCurrent.TButton", anchor="w", padding=(12, 4), background="#ffffff", foreground="#08746b",
                      font=("Segoe UI Semibold", 10))
         st.configure("NavNote.TLabel", background="#eaf1f3", foreground="#667b83", font=("Segoe UI", 8))
         st.configure("NavHead.TLabel", background="#eaf1f3", foreground="#3d5961", font=("Segoe UI Semibold", 8))
@@ -847,7 +849,8 @@ class GuidedShell(ttk.Frame):
                 "survey_setbacks": self.pages["survey_setbacks"].mark(),
                 "survey_plan": "✓" if ss.project.get("yearplan") else "",
                 "survey_compare": "✓" if ss.project.get("compare") else "",
-                "survey_accuracy": self.pages["survey_accuracy"].mark()}
+                "survey_accuracy": self.pages["survey_accuracy"].mark(),
+                "survey_register": self.pages["survey_register"].mark()}
 
     def refresh(self):
         if not hasattr(self, "pages"):

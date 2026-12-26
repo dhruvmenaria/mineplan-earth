@@ -41,7 +41,7 @@ def _verdict(j):
     if j["verdict"] != OK:
         return out + f"That is MORE than the stated limit of {cm(j['limit'])}."
     return out + f"That is within the stated limit of {cm(j['limit'])}" + (
-        "." if j["independent"] and j["upto"] <= j["limit"] else f", but with so few points the true figure may be up to {cm(j['upto'])}." if j["independent"] else
+        "." if j["independent"] and j["upto"] <= j["limit"] else f", but {'with so few points ' if j['n'] < ENOUGH else ''}the true figure may be up to {cm(j['upto'])}." if j["independent"] else
         ", but it is not shown to be an independent check.")
 
 

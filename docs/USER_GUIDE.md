@@ -137,6 +137,25 @@ The second group of steps in the left column works on a drone survey image (an o
 
    It cannot see what was dug and filled again between the two dates, or why the ground changed. In a DSM, trees and vehicles appear as changes. Volumes are as they lie (a dump is loose); they are not tonnes sold.
 
+9. **Accuracy check**: how many cm the elevation file is off, against points a surveyor measured on the ground (DGPS or total station).
+   * Ask the surveyor for a list as CSV, TXT or Excel (.xlsx), one point a line: name, east, north, height. For example:
+
+     ```
+     Point,Easting,Northing,RL
+     CP1,500012.350,2699984.120,301.254
+     CP2,500087.900,2699941.700,298.870
+     ```
+
+     The columns are found by their names; without names the numbers are compared with where the file lies. The page says how the list was read: look at that line. Latitude and longitude work too: type `4326` as the coordinate system of the list. An old `.xls` must be saved again as `.xlsx`.
+   * Good points: at least 30, spread over the whole lease and at different depths, on open even ground, 3 m or more from any step or edge, and NOT used to make the elevation file. Points that were used to make it only show that the file fits them. Say on the page which of the two they are.
+   * Type how exact the points are and the limit you want to hold the file to, both in metres (5 cm is `0.05`). The app sets no limit itself: IBM's procedure for drone surveys names none.
+   * The page shows the RMSE (the usual figure for "how far off"), the average, the worst point, and what that means in m³ for every accepted area. It names a point that does not fit, a file that is too high or too low everywhere (often a wrong height reference), one that is tilted or bent like a bowl, and says when there are too few points.
+   * A point is never dropped by itself. **Leave the chosen point out** asks for the reason, and the report prints the point, the reason and the result with it.
+   * **Show the points on the map** makes layers (blue: file too high, red: file too low). **Save CSV** writes all figures. **Make the accuracy report (PDF)** writes the result, a picture of the points, the volumes and every point. The plan report (step 7) and the report on two surveys (step 8) then say how good the heights are; without a check they say NOT CHECKED.
+   * The file of step 8 has its own check: choose it at the top of the page.
+
+   It checks heights only, not whether the file lies in the right place sideways.
+
 What it does not do: it infers no heights, volumes, legal or lease boundaries, geology or designs from RGB pixels. A line drawn on the image is not a surveyed boundary, and a red outline drawn into an image is a picture, not an authoritative lease boundary.
 
 ## What the figures do not mean

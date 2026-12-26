@@ -483,6 +483,34 @@ class SurveySession:
             return None
         return dict(rec, stale=rec["basis"] != json.loads(json.dumps(self._compare_basis(rec))))
 
+    # ------------------------------------------------------------------ quantity register (survey.register)
+    def register(self):
+        """{'lines', 'weights' {area key: t/m³}} of this project."""
+        d = (self.project.get("register") or {}) if self.project else {}
+        return {"lines": list(d.get("lines") or []), "weights": dict(d.get("weights") or {})}
+
+    def save_register(self, state, what, detail):
+        """Keep the register; what was done to it goes into the project's history."""
+        import json
+        with self.project._tx():
+            self.project._set("register", json.loads(json.dumps(state)))
+            self.project._log(None, f"register-{what}", detail)
+        self.changed("register")
+
+    def register_line(self):
+        """The comparison of step 8 as a line for the register. Raises when there is none or it no longer holds."""
+        from survey import register as G
+        from survey.accuracy import line as known
+        from survey.compare import parse_date
+        rec = self.comparison()
+        if rec is None:
+            raise SurveyError("Compare two surveys in step 8 first.")
+        if rec["stale"]:
+            raise SurveyError("The comparison of step 8 is out of date: a shape, a file, the plan or the positioning changed. Compare the two surveys again.")
+        own, other = self.project.get("dem"), self.project.get("other_dem")
+        pair = (own, other) if parse_date(rec["typed"]["date"]) < parse_date(rec["typed"]["other_date"]) else (other, own)
+        return G.line(rec, [d["fingerprint"] for d in pair], [known(self.accuracy(d)[1]) for d in pair], G.place(own), self.project.name)
+
     def show_plan_layers(self, records, kind="PLAN"):
         """Put the years (or, kind CHANGE, the differences of two surveys; kind POINTS, the checkpoints) on the map as overlay layers, in place of the
         earlier ones of that kind."""

@@ -243,6 +243,8 @@ def test_the_report_says_what_was_found_and_what_was_asked():
               "With the points left out", "Final pit", "stated: NOT used to make the file", "at least 4 for the 4.0 ha", "names no limit for the error", "Only heights were checked",
               "Not stated for this report: name of mine, lease holder, purpose, date of survey"):
         assert q in t, q
+    many = flat_text(facts(given(np.tile([0.095, -0.095], 60))))
+    assert "within the stated limit of 10 cm, but the true figure may be up to" in many and "so few" not in many
     assert "step 5" not in t and "step 9" not in t                                  # the reader does not have the app
     assert "MORE than the stated limit" in flat_text(facts(given(rng.normal(0, 0.3, 40)))) and "NOT MET" in flat_text(facts(given(rng.normal(0, 0.03, 40), role=A.CONTROL)))
     assert "No limit was stated" in flat_text(facts(given([0.01] * 6, limit=None))) and "too few to judge" in flat_text(facts(given([0.01] * 3)))

@@ -135,6 +135,20 @@ def test_distances_and_what_must_be_settled_first(full, ground):
     assert "is too close" not in said(dict(data, checks=S.check(PIT, [], S.RAJASTHAN)))
 
 
+def test_what_is_known_of_the_accuracy_of_the_heights(full):
+    from test_survey_accuracy import given
+    data = full[2]
+    bare = said(data)
+    assert "has not been checked against points measured on the ground" in bare and not any("points measured" in q for q in R.urgent(data))
+    good = dict(data, accuracy=given(np.tile([0.03, -0.03], 20)))
+    assert "at 40 independent points" in said(good) and "has not been checked against points" not in said(good)
+    assert not any("elevation file" in q for q in R.urgent(good))
+    out = dict(data, accuracy=given(np.tile([0.3, -0.3], 20)))
+    assert any("elevation file is out by 30 cm (RMSE), more than the limit of 10 cm" in q for q in R.urgent(out)) and "more than the limit of 10 cm" in said(out)
+    zero = dict(data, accuracy=given(np.tile([-61.98, -62.02], 20), limit=None))
+    assert any("lies about −62.00 m from the points measured on the ground" in q and "every RL is in doubt" in q for q in R.urgent(zero))
+
+
 def test_a_full_dump_and_a_broken_plan_come_first(full):
     _p, rec, data = full
     bad, fits = copy.deepcopy(rec), copy.deepcopy(rec)

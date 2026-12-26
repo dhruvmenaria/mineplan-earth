@@ -30,7 +30,13 @@ A Qualified Person must confirm all of them.
 | MCDR 36 | topsoil removed and stored separately | topsoil is its own quantity |
 | MCDR 32(1)(b)(vi) | geological plan contours at most 10 m apart | the contour interval is chosen from 0.5 to 10 m |
 | MCDR 31(1) | mine, lease holder, purpose, true north, date of observation, a divided scale at least 25 cm long, 1:500, 1:1000 or 1:2000 | every sheet has a place for each; missing ones print as NOT STATED |
+| MCDR 34A(1) | leases with an annual excavation plan of 1 million tonnes or more, or of 50 ha or more: a drone survey of the lease and up to 100 m outside it every year in April or May; elevation model and orthomosaic to be submitted by 1 July | these leases have two surveys to compare every year (step 8) |
+| MCDR 34A(3) | every lessee: a drone survey within six months before a mining plan or its modification is submitted, unless the images of 34A(1) were submitted by the 1 July just before | the date of survey on the sheets matters |
+| IBM procedure under MCDR 34A(5), version 2, March 2023 | at least 5 ground control points per sq km (4 below 1 sq km), 3 of them permanent on undisturbed ground, control points better than 5 cm, elevation cells of 15 cm, a report with the RMSE | step 9 counts and quotes them; the procedure names NO limit for the height error, so none is assumed |
 | MCDR 32(1)(a) | surface plan with every surface feature, and the boundary pillars with latitude and longitude | the surface plan shows accepted features and lists marks with their position as drawn on the photo, and says that undrawn features are missing |
+
+Correction of 26 December 2026: rule 34A was in the text read on 25 December and was missed then; it is added above. It is a rule for major
+minerals. Whether the State asks for the same for a minor mineral was not read. No later version of IBM's procedure was found.
 
 A 7.5 m lease barrier was not found in any of these texts by searching for the figure; its source must be named before it
 is used as a check.
@@ -128,10 +134,28 @@ Checked on made-up ground only: a pit of 2,000 m3 and a heap of 900 m3 come out 
 with other cells or another coordinate system; a sideways offset of 1.5 m, a tilt of 20 cm in 100 m and changed "unchanged" ground are found;
 a pit dug as planned shows no difference, one a year behind or early shows that year's volume. 1 km x 1 km at 0.2 m cells takes about 4 s.
 
+## Built (step 9, Accuracy check)
+
+`survey/accuracy.py` reads a surveyor's list (CSV, TXT, XLSX) and compares it with the elevation file; `survey/accuracysheet.py` makes the PDF,
+the map layers and the CSV; `survey/accuracy_ui.py` is the page. Difference = file less measured. The levels are saved under the fingerprint of
+the elevation file; the result is worked out again each time, so another file, limit or left-out point never shows an old one.
+
+After the ASPRS Positional Accuracy Standards, edition 2, version 2 (2024): 30 checkpoints or a statement that there are fewer, points on open
+even ground and at least twice as exact as the file, RMSE that includes the points' own error, a mean above a quarter of the limit and single
+errors above three times the limit are called out, points left out are reported with the reason. Beyond that standard: with few points the true
+RMSE may be higher than the measured one, so the upper end (95 %) is printed beside it and a file is not called good on fewer than 5 points.
+
+Checked on made-up ground only: a wrong height reference (-62 m), a pole length of 2 m, a tilt, a bowl and one bad point of 1.2 m are each found
+and called what they are. Of 400 files with ordinary scatter, 6 had a point called bad, 1 a tilt, 1 a bowl, 2 a shift; the upper end covered the
+true error in 388.
+
+Not checked by it: the position sideways, ground much deeper or higher than the points, and areas outside them (the report says all three).
+
 ## Next, in order
 
-1. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
+1. A register of quantities: every comparison of two surveys kept by date, with the sum by month and year.
+2. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
 other way to compare with. So far it has only been checked against made-up terrain of known volume. The comparison
-needs two surveys of one site.
+needs two surveys of one site, and the accuracy check a surveyor's list of points on it.

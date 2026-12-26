@@ -90,7 +90,7 @@ def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
                                   "survey_export", "survey_score", "survey_terrain", "survey_setbacks",
-                                  "survey_plan", "survey_compare", "advanced"))
+                                  "survey_plan", "survey_compare", "survey_accuracy", "survey_register", "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
@@ -180,7 +180,7 @@ def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
         assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
         assert SS.folder_state(src) == before                    # nothing written beside the original
         for name in ("survey", "survey_map", "survey_export", "survey_score", "survey_terrain",
-                     "survey_setbacks", "survey_plan", "survey_compare"):   # primary and Cancel visible at the small size
+                     "survey_setbacks", "survey_plan", "survey_compare", "survey_accuracy", "survey_register"):   # primary and Cancel visible at the small size
             shell.show(name)
             for w, h in (tuple(app.wm_minsize()), (1366, 728)):
                 _resize(app, w, h)
@@ -1218,7 +1218,7 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
         shell.show("survey_plan")
         page = shell.pages["survey_plan"]
         _resize(app, *app.wm_minsize())
-        for name in ("survey_plan", "survey_compare", "advanced"):  # the longer menu still fits the smallest window
+        for name in ("survey_accuracy", "survey_register", "advanced"):  # the longer menu still fits the smallest window
             b = shell.nav_buttons[name]
             assert b.winfo_ismapped() and b.winfo_rooty() + b.winfo_height() <= app.winfo_rooty() + app.winfo_height() + 1, name
         def inside(w):                                              # every field and button within the page's width
@@ -1228,7 +1228,7 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
             return wide
         for size in (tuple(app.wm_minsize()), (1366, 728)):
             _resize(app, *size)
-            for other in ("survey_terrain", "survey_setbacks", "survey_compare", "survey_plan"):
+            for other in ("survey_terrain", "survey_setbacks", "survey_compare", "survey_accuracy", "survey_register", "survey_plan"):
                 shell.show(other)
                 app.update()
                 page = shell.pages[other]
@@ -1729,6 +1729,116 @@ def test_two_surveys_compared_in_the_app(shell, tmp_path, monkeypatch):
         assert not ss.comparison()["stale"] and ss.comparison()["record"]["typed_limit"] and "did change" in page.notes.cget("text")
         shell.pages["survey_compare"].refresh()
         assert [page.steady.get(i).split("  ")[0] for i in page.steady.curselection()] == ["Dump"]
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_accuracy_check_in_the_app(shell, tmp_path, monkeypatch):
+    """A made-up elevation file that is 4 cm too high, with one wrong point: the list is read, the wrong point is named and only left out with a reason,
+    the other pages and the two-survey file are kept apart, layers, PDF and CSV are saved, and everything is there when the project is opened again."""
+    from tkinter import filedialog, simpledialog
+    import numpy as np
+    import survey.accuracy_ui as AU
+    from test_survey_terrain import X0, Y0, dem, grid
+    monkeypatch.setattr(AU, "open_path", lambda *a: None)
+    app = shell.app
+    img = SS.geotiff(tmp_path / "a.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])       # 120 × 120 m
+    x, y = grid()
+    ground = lambda a, b: 300 + 0.03 * a + 0.01 * b
+    pick, said = {"path": ""}, {"why": ""}
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: pick["path"])
+    monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: said["why"])
+    rng = np.random.default_rng(6)
+    px, py = rng.uniform(5, 115, 31), rng.uniform(5, 115, 31)
+    e = 0.04 + rng.normal(0, 0.01, 31)
+    e[4] = 0.9
+    lst = tmp_path / "points.csv"
+    lst.write_text("Point,Easting,Northing,RL\n" + "\n".join(f"CP{i},{X0 + a:.3f},{Y0 - b:.3f},{ground(a, b) - v:.3f}" for i, (a, b, v) in enumerate(zip(px, py, e))), encoding="utf-8")
+    _show(app)
+    try:
+        proj = str(tmp_path / "ac" / "a.mpsurvey")
+        shell.open_survey_image(str(img), project_path=proj)
+        ss = shell.survey
+        pit = ss.project.add_feature("polygon", [[v / 0.05 for v in q] for q in ((10, 10), (110, 10), (110, 110), (10, 110))], name="Final pit", category="other")
+        ss.project.set_status(pit, "accepted")
+        shell.show("survey_accuracy")
+        page = shell.pages["survey_accuracy"]
+        assert shell.primary_btn.cget("text") == "Choose elevation file…" and "No elevation file" in page.head.cget("text")
+        page.choose()
+        assert "in step 5 first" in shell.boxes["error"][-1][1]
+        pick["path"] = str(dem(tmp_path / "a_dtm.tif", ground(x, y)))
+        heights = shell.pages["survey_terrain"]
+        shell.show("survey_terrain")
+        heights.kind.set("DTM")
+        heights.datum.set("EGM96")
+        heights.choose()
+        assert "NOT CHECKED against points" in heights.dem_lbl.cget("text")
+        shell.show("survey_accuracy")
+        assert shell.primary_btn.cget("text") == "Choose the list of points…" and "Not checked yet" in page.head.cget("text")
+        page.make_report()
+        assert "Choose the list of points first" in shell.boxes["error"][-1][1]
+        page.vars["limit"].set("5")                                                  # 5 cm typed as 5 m is still possible, 50 is not
+        page.vars["own"].set("50")
+        page.choose()
+        assert not app.busy and "5 cm is 0.05" in shell.boxes["error"][-1][1]
+        page.vars["own"].set("0.015")
+        page.vars["limit"].set("0.10")
+        page.vars["datum"].set("EGM96")
+        page.role.set(AU.A.INDEPENDENT)
+        pick["path"] = str(lst)
+        shell._primary()
+        _pump(app)
+        rec, j = ss.accuracy(ss.dem())
+        assert j["n"] == 31 and j["bad"] == ["CP4"] and j["verdict"] == AU.A.OUT and rec["list"]["name"] == "points.csv"
+        first = page.table.item(page.table.get_children()[0], "values")
+        assert first[0] == "CP4" and first[5] == "+90 cm" and first[6] == "DOES NOT FIT" and len(page.table.get_children()) == 31
+        assert "OUTSIDE the limit of 10 cm" in page.head.cget("text") and "CP4" in page.notes.cget("text") and shell._survey_marks()["survey_accuracy"] == "⚠"
+        page.table.selection_set("4")
+        page.toggle()                                                                # no reason given: it stays in
+        assert ss.accuracy(ss.dem())[1]["n"] == 31
+        said["why"] = "stood on a parked dumper"
+        page.toggle()
+        j = ss.accuracy(ss.dem())[1]
+        assert j["n"] == 30 and j["verdict"] == AU.A.OK and j["stats"]["mean"] == pytest.approx(0.04, abs=0.006) and shell._survey_marks()["survey_accuracy"] == "✓"
+        assert "stood on a parked dumper" in page.notes.cget("text") and "4." in page.head.cget("text") and "too high: not chance" in page.notes.cget("text")
+        v = page.volumes.item(page.volumes.get_children()[0], "values")
+        assert v[0] == "Final pit" and v[1] == "10,000" and v[2] == f"±{j['stats']['mean'] * 1e4:,.0f}"
+        for _ in range(2):
+            shell.show("survey_accuracy")
+            page.show_map()
+            app.update()
+        assert shell.current == "survey_map" and [o["name"].split(" (")[0] for o in ss.overlays()] == ["Height file too high", "Points not counted"]
+        assert shell.pages["survey_map"].view.find_withtag("overlay")
+        shell.show("survey_accuracy")
+        page.make_report()
+        _pump(app)
+        page.save_csv()
+        folder = tmp_path / "ac" / "reports"
+        assert next(folder.glob("accuracy_*.pdf")).read_bytes()[:5] == b"%PDF-" and "stood on a parked dumper" in next(folder.glob("accuracy_*.csv")).read_text(encoding="utf-8-sig")
+        shell.show("survey_terrain")
+        assert "at 30 independent points" in heights.dem_lbl.cget("text")
+        # the limit is changed: worked out again from the saved levels, without the list
+        lst.unlink()
+        shell.show("survey_accuracy")
+        page.vars["limit"].set("0.02")
+        page.apply()
+        assert ss.accuracy(ss.dem())[1]["verdict"] == AU.A.OUT and "OUTSIDE the limit of 2.0 cm" in page.head.cget("text")
+        page.vars["crs"].set("4326")
+        page.apply()
+        assert "Choose the list of points again" in shell.boxes["error"][-1][1]
+        # the other survey's file has its own check
+        page.which.set(AU.FILES["other_dem"])
+        page.refresh()
+        assert "choose it in step 8" in page.file_lbl.cget("text") and not page.table.get_children() and page.vars["limit"].get() == ""
+        page.which.set(AU.FILES["dem"])
+        page._key = None                                                             # as after a restart
+        shell.open_survey_image(str(img), project_path=proj)
+        shell.show("survey_accuracy")
+        assert page.vars["limit"].get() == "0.02" and page.role.get() == AU.A.INDEPENDENT and len(page.table.get_children()) == 31 and page.vars["crs"].get() == ""
+        page.table.selection_set("4")
+        page.toggle()                                                                # taken back in: no reason is asked for
+        assert ss.accuracy(ss.dem())[1]["n"] == 31
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)

@@ -83,6 +83,7 @@ class SurveyComparePage(Page):
         ttk.Label(r, text="scale of the map").pack(side="left", padx=(8, 4))
         self.scale = tk.StringVar(value="automatic")
         ttk.Combobox(r, textvariable=self.scale, values=("automatic", *(f"1:{v}" for v in SCALES)), state="readonly", width=10).pack(side="left")
+        ttk.Button(r, text="Keep it in the quantity register", command=lambda: shell.pages["survey_register"].add()).pack(side="left", padx=(10, 0))
         self.sheet_fields = SheetFields(b, self.ss)
         self.sheet_fields.pack(anchor="w", pady=(6, 0))
         self.head = tk.Label(b, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
