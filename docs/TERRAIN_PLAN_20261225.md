@@ -1,0 +1,42 @@
+# Heights, volumes and mine-plan drafts: what is built and what comes next
+
+Started 25 December 2026 after reviewing an outside tool's documentation (mp_tool stage 0.12; its code has not been
+seen). Its best ideas are kept; the points below are where this app does it differently, and why.
+
+## Built (step 5, Heights & volumes)
+
+* `survey/terrain.py` reads a measured DSM/DTM GeoTIFF. Pictures, degrees, feet and unpositioned files are refused.
+* Volume of a heap or pit against a level, a plane through the edge, or the edge surface. The other edge base is always
+  worked out too. Warnings: outline above the toe or below the rim (both bases agree there and both are wrong), uneven
+  edge, no data (never filled), averaged cells.
+* Digging to a floor RL with the cover kept apart from the mineral. No density, recovery, cover or swell is assumed.
+* Height profile along a line, as CSV. Results are kept in the project and marked out of date when the shape, the
+  elevation file or the positioning changes.
+
+## Rules read from the published text
+
+Read on 25 December 2026. RMMCR 2017 as first published (gazette, 1 March 2017); it has been amended since, and the
+amendments were not read. MCDR 2017 as updated to 31 January 2026 (IBM). A Qualified Person must confirm both.
+
+| Rule | What the text says | Consequence |
+|---|---|---|
+| RMMCR 28(1), the 45 m clause | 45 m from railway lines, ropeways, public roads, reservoirs, canals, **other public places or buildings and inhabited sites**, without written permission; buildings are measured from the plinth | 7.5 m round structures is not enough where this clause applies |
+| RMMCR 28(1), the 10 m clause | 10 m from the outer edge of a mines approach road or village road, tracks recorded as village roads included | the kind of road must be known |
+| RMMCR 29(19), MCDR 13(1) | separate benches in mineral and in overburden | cover and mineral are separate quantities, for minor minerals too |
+| RMMCR 29(23) | no dumping inside the ultimate pit limits, except simultaneous backfilling | the ultimate pit comes before the dumps |
+| MCDR 14(4) | dump ground proved for absence or presence of mineral before use | backfilling above unexplored ground is a finding |
+| MCDR 36 | topsoil removed and stored separately | topsoil is its own quantity |
+| MCDR 32(1)(b)(vi) | geological plan contours at most 10 m apart | |
+
+A 7.5 m lease barrier was not found in either text by searching for the figure; its source must be named before it
+is used as a check.
+
+## Next, in order
+
+1. Distance checks from drawn features, by the clauses above, each with its rule and "to be confirmed" status.
+2. Contours and section drawings from the elevation file (DXF, KMZ).
+3. Year-wise quantities: ultimate pit first, separate cover and mineral benches, dump room, stated limits.
+4. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
+
+Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
+other way to compare with. So far it has only been checked against made-up terrain of known volume.
