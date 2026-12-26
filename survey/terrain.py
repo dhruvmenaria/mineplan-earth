@@ -1,0 +1,343 @@
+"""Heights and volumes from a MEASURED elevation model (DSM or DTM GeoTIFF). Nothing here reads heights from colours.
+
+The elevation file is only read, in bounded windows: at its own cell size while the area holds at most MAX_CELLS
+cells, otherwise averaged to a coarser cell (the cell used is always reported). It must be a single band of real
+values in a projected CRS in metres; a picture of a DSM (8-bit colours) is refused. The height reference (datum) is
+what the user states: a GeoTIFF seldom says it, and levels from two references must not be mixed.
+
+* volume(): material above and below a base surface inside a polygon. Bases: a level (RL), the plane that best fits
+  the ground along the polygon's edge, or the edge surface (the edge levels joined by triangles). The choice of base
+  is often the largest difference between two volume figures, so both edge bases are worked out and their
+  difference is reported beside the answer.
+* cut(): digging down to a floor RL, with the cover (soil, kankar, overburden) kept APART from the mineral: the cover
+  is the first `cover_m` below the ground, except where the ground is already worked. One recovery applied to
+  everything dug would count soil as mineral.
+* profile(): ground levels along a line.
+
+Cells partly inside a polygon count by the share inside. Cells without data are never filled: their area is reported
+and their volume is left out. `m3_per_10cm` says how much the volume moves if the surface is 10 cm too high or low
+against the base; it is a sensitivity, not a statement of the survey's accuracy (that needs independent checkpoints).
+"""
+from __future__ import annotations
+
+import math
+import warnings
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+from survey.raster import READ_ENV, SurveyError
+
+MAX_CELLS = 4_000_000
+MISSING_WARN = 0.01             # share of the area without data that is worth a warning
+SENTINEL = -9000.0              # undeclared "no data" markers (-9999, -10000, -32767) lie below any real level
+OUTSIDE_SLOPE = 0.12            # mean slope across the outline above which it is not at the toe / rim (about 7°)
+EDGE_UNEVEN = 0.2               # edge unevenness × area above this share of the volume → warning
+BASES = ("level", "edge plane", "edge surface")
+
+
+@dataclass
+class DemInfo:
+    path: str
+    name: str
+    size: int
+    fingerprint: str
+    width: int
+    height: int
+    crs_wkt: str
+    crs_label: str
+    transform: tuple
+    cell: tuple                 # metres along x and y
+    nodata: float | None
+    kind: str                   # DSM | DTM | unknown, as stated by the user
+    datum: str                  # height reference as stated by the user ('' = not stated)
+
+    def to_dict(self):
+        return dict(asdict(self), transform=list(self.transform), cell=list(self.cell))
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(**dict(d, transform=tuple(d["transform"]), cell=tuple(d["cell"])))
+
+
+def inspect_dem(path, kind="unknown", datum=""):
+    """DemInfo of an elevation GeoTIFF. Raises SurveyError, in words, for anything that cannot give metres."""
+    import rasterio
+    from pyproj import CRS
+    from survey.geo import _crs_label
+    from survey.raster import fingerprint, open_read
+    p = Path(path)
+    if not p.is_file():
+        raise SurveyError(f"No file at {p}.")
+    try:
+        with rasterio.Env(**READ_ENV), open_read(p) as ds:
+            count, dtype, crs, t = ds.count, ds.dtypes[0], ds.crs, ds.transform
+            w, h, nodata, unit = ds.width, ds.height, ds.nodata, (ds.units[0] or "").strip().lower()
+    except rasterio.errors.RasterioIOError as exc:
+        raise SurveyError(f"{p.name} is not a raster GDAL can read: {str(exc).splitlines()[0]}") from exc
+    if count != 1 or dtype in ("uint8", "int8"):
+        raise SurveyError(f"{p.name} is a picture ({count} band(s), {dtype}), not an elevation model. Ask for the DSM or "
+                          "DTM GeoTIFF with real height values (one band, usually float32).")
+    if unit and unit not in ("m", "metre", "metres", "meter", "meters"):
+        raise SurveyError(f"{p.name} states its heights in '{unit}', not metres. Convert it first.")
+    if crs is None or t.is_identity:
+        raise SurveyError(f"{p.name} has no position (coordinate system or transform); it cannot be used.")
+    c = CRS.from_wkt(crs.to_wkt()).to_2d()
+    if not c.is_projected or c.axis_info[0].unit_name not in ("metre", "meter"):
+        raise SurveyError(f"{p.name} is in {c.name}, which is not in metres. Export it in the site's UTM zone.")
+    if t.b or t.d:
+        raise SurveyError(f"{p.name} is a rotated raster; export it north-up.")
+    return DemInfo(str(p.resolve()), p.name, p.stat().st_size, fingerprint(p), w, h, c.to_wkt(), _crs_label(c),
+                   tuple(t)[:6], (abs(t.a), abs(t.e)), nodata, kind, datum.strip())
+
+
+class Surface:
+    """Ground levels on a regular grid over a window of the elevation model."""
+
+    def __init__(self, z, x0, y0, dx, dy, native):
+        self.z, self.x0, self.y0, self.dx, self.dy, self.native = z, x0, y0, dx, dy, native
+
+    @property
+    def cell_area(self):
+        return self.dx * self.dy
+
+    def centres(self):
+        h, w = self.z.shape
+        return self.x0 + (np.arange(w) + 0.5) * self.dx, self.y0 - (np.arange(h) + 0.5) * self.dy
+
+    def share_inside(self, geom):
+        """Share (0..1) of every cell that lies inside the geometry."""
+        import rasterio.features as RF
+        from affine import Affine
+        h, w = self.z.shape
+        sub = 8 if h * w <= 250_000 else 4 if h * w <= 1_000_000 else 2
+        t = Affine(self.dx / sub, 0, self.x0, 0, -self.dy / sub, self.y0)
+        m = RF.rasterize([(geom, 1)], out_shape=(h * sub, w * sub), transform=t, fill=0, dtype="uint8")
+        return m.reshape(h, sub, w, sub).mean(axis=(1, 3), dtype=np.float32)
+
+    def sample(self, x, y):
+        """Bilinear levels at points; NaN where any of the four cells around has no data or lies outside."""
+        h, w = self.z.shape
+        c = (np.asarray(x, float) - self.x0) / self.dx - 0.5
+        r = (self.y0 - np.asarray(y, float)) / self.dy - 0.5
+        c0, r0 = np.floor(c).astype(int), np.floor(r).astype(int)
+        ok = (c0 >= 0) & (r0 >= 0) & (c0 + 1 < w) & (r0 + 1 < h)
+        out = np.full(c.shape, np.nan)
+        a, b, fc, fr = c0[ok], r0[ok], (c - c0)[ok], (r - r0)[ok]
+        z = self.z
+        out[ok] = ((z[b, a] * (1 - fc) + z[b, a + 1] * fc) * (1 - fr)
+                   + (z[b + 1, a] * (1 - fc) + z[b + 1, a + 1] * fc) * fr)
+        return out
+
+
+def read_surface(dem, bounds, margin=3, max_cells=MAX_CELLS):
+    """The Surface over bounds (minx, miny, maxx, maxy in the model's CRS) plus a few cells, NaN without data."""
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.windows import Window
+    from survey.raster import open_read
+    a, _b, c, _d, e, f = dem.transform
+    if a < 0 or e > 0:
+        raise SurveyError(f"{dem.name} is stored flipped; export it north-up.")
+    c0 = max(0, math.floor((bounds[0] - c) / a) - margin)
+    r0 = max(0, math.floor((bounds[3] - f) / e) - margin)
+    c1 = min(dem.width, math.ceil((bounds[2] - c) / a) + margin)
+    r1 = min(dem.height, math.ceil((bounds[1] - f) / e) + margin)
+    if c1 - c0 < 2 or r1 - r0 < 2:
+        raise SurveyError(f"This place is outside {dem.name}.")
+    w, h = c1 - c0, r1 - r0
+    k = max(1, math.ceil(math.sqrt(w * h / max_cells)))
+    ow, oh = max(2, w // k), max(2, h // k)
+    try:
+        with rasterio.Env(**READ_ENV), open_read(dem.path) as ds:
+            z = ds.read(1, window=Window(c0, r0, w, h), out_shape=(oh, ow), masked=True,
+                        resampling=Resampling.average if k > 1 else Resampling.nearest)
+    except rasterio.errors.RasterioError as exc:
+        raise SurveyError(f"{dem.name} could not be read here: {str(exc).splitlines()[0][:200]}") from exc
+    z = z.astype(np.float64).filled(np.nan)
+    z[~np.isfinite(z) | (z <= SENTINEL)] = np.nan
+    return Surface(z, c + c0 * a, f + r0 * e, a * w / ow, -e * h / oh, k == 1)
+
+
+def _edge(surf, geom):
+    """(x, y, z) along the outer edge, about one point per cell; points without data are left out."""
+    ring = geom.exterior
+    n = int(np.clip(math.ceil(ring.length / max(surf.dx, surf.dy)), 12, 1500))
+    pts = [ring.interpolate(i / n, normalized=True) for i in range(n)]
+    x, y = np.array([p.x for p in pts]), np.array([p.y for p in pts])
+    z = surf.sample(x, y)
+    ok = np.isfinite(z)
+    if ok.sum() < max(6, 0.8 * n):
+        raise SurveyError("The elevation model has no data along more than a fifth of this outline's edge, so a base "
+                          "cannot be taken from it. Give a base level, or redraw the edge.")
+    return x[ok], y[ok], z[ok]
+
+
+def _slope_outside(surf, geom):
+    """Mean slope of the ground just outside the outline, seen going outwards (+ rising, − falling). A site that
+    slopes one way cancels out round the outline; a heap outlined above its toe does not."""
+    step = max(1.0, 2 * surf.dx, 2 * surf.dy)
+    outer = geom.buffer(step, join_style="mitre").exterior
+    n = int(np.clip(math.ceil(outer.length / step), 24, 1000))
+    from shapely.ops import nearest_points
+    from shapely.geometry import Polygon
+    solid = Polygon(geom.exterior)
+    out = [outer.interpolate(i / n, normalized=True) for i in range(n)]
+    inn = [nearest_points(solid, q)[0] for q in out]
+    dist = np.array([a.distance(b) for a, b in zip(out, inn)])
+    dz = surf.sample([q.x for q in out], [q.y for q in out]) - surf.sample([q.x for q in inn], [q.y for q in inn])
+    ok = np.isfinite(dz) & (dist > 0)
+    return float(np.mean(dz[ok] / dist[ok])) if ok.sum() >= 0.5 * n else None
+
+
+def _base(surf, geom, base, level):
+    X, Y = np.meshgrid(*surf.centres())
+    if base == "level":
+        if level is None or not math.isfinite(level):
+            raise SurveyError("Give the base level (RL in metres).")
+        return np.full(surf.z.shape, float(level)), None
+    x, y, z = _edge(surf, geom)
+    mx, my = x.mean(), y.mean()
+    co, *_ = np.linalg.lstsq(np.column_stack([x - mx, y - my, np.ones(len(x))]), z, rcond=None)
+    plane = co[0] * (X - mx) + co[1] * (Y - my) + co[2]
+    rms = float(np.sqrt(np.mean((co[0] * (x - mx) + co[1] * (y - my) + co[2] - z) ** 2)))
+    if base == "edge plane":
+        return plane, rms
+    from matplotlib.tri import LinearTriInterpolator, Triangulation
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s = LinearTriInterpolator(Triangulation(x - mx, y - my), z)(X - mx, Y - my)
+    s = np.ma.filled(s, np.nan)
+    return np.where(np.isfinite(s), s, plane), rms          # half cells just outside the triangles: the plane
+
+
+def _polygon(geom):
+    if geom.geom_type != "Polygon" or geom.is_empty or not geom.is_valid:
+        raise SurveyError("Volumes need one valid polygon.")
+    return geom
+
+
+def _covered(surf, geom):
+    """(share of each cell counted, area with data, area without data, warnings)."""
+    share = surf.share_inside(geom)
+    valid = np.isfinite(surf.z)
+    have = float(share[valid].sum()) * surf.cell_area
+    missing = max(0.0, geom.area - have)
+    if have <= 0:
+        raise SurveyError("The elevation model has no data inside this outline.")
+    if missing < 0.002 * geom.area:                         # rasterising a sloping edge: not missing data
+        missing = 0.0
+    warn = []
+    if missing > MISSING_WARN * geom.area:
+        warn.append(f"No height data over {missing:,.0f} m² ({100 * missing / geom.area:.0f} %) of this area: its volume "
+                    "is NOT included.")
+    if not surf.native:
+        warn.append(f"Large area: worked out on {surf.dx:.2f} m cells averaged from the elevation model.")
+    return np.where(valid, share, 0.0), have, missing, warn
+
+
+def volume(dem, geom, base="edge surface", level=None, max_cells=MAX_CELLS):
+    """Material above and below a base surface inside a polygon (geometry in the elevation model's CRS)."""
+    if base not in BASES:
+        raise SurveyError(f"Unknown base {base!r}.")
+    _polygon(geom)
+    surf = read_surface(dem, geom.bounds, margin=3 + math.ceil(max(2.0, 1.0 / min(dem.cell))), max_cells=max_cells)
+    share, area, missing, warn = _covered(surf, geom)
+    z = np.nan_to_num(surf.z)
+
+    def against(b):
+        d = (z - b) * share * surf.cell_area
+        return float(d[d > 0].sum()), float(-d[d < 0].sum())
+    b, rms = _base(surf, geom, base, level)
+    above, below = against(b)
+    out = {"base": base, "level": level if base == "level" else None, "above_m3": above, "below_m3": below,
+           "net_m3": above - below, "area_m2": area, "missing_m2": missing, "cell_m": [surf.dx, surf.dy],
+           "min_rl": float(surf.z[share > 0].min()), "max_rl": float(surf.z[share > 0].max()),
+           "m3_per_10cm": 0.1 * area, "edge_rms_m": rms, "other_base": None}
+    if base != "level":
+        other = "edge plane" if base == "edge surface" else "edge surface"
+        oa, ob = against(_base(surf, geom, other, None)[0])
+        out["other_base"] = {"base": other, "above_m3": oa, "below_m3": ob}
+        main, alt = (above, oa) if above >= below else (below, ob)
+        if main > 0 and abs(main - alt) > 0.05 * main:
+            warn.append(f"The base matters here: {main:,.0f} m³ with the {base}, {alt:,.0f} m³ with the {other}. Check "
+                        "that the outline follows the toe (or the rim), or give a known base level.")
+        if main > 0 and rms * area > EDGE_UNEVEN * main:
+            warn.append(f"The ground along the outline is uneven (about {rms:.1f} m either way from a plane), which is much "
+                        "for this volume. Check that the outline does not run over another heap, wall or vehicle.")
+        s = _slope_outside(surf, geom)
+        out["slope_outside"] = s
+        if s is not None and above >= below and s < -OUTSIDE_SLOPE:
+            warn.append("The ground keeps FALLING outside this outline: it is drawn above the toe of the heap, so the volume "
+                        "is too small. Draw it at the foot of the slope.")
+        elif s is not None and below > above and s > OUTSIDE_SLOPE:
+            warn.append("The ground keeps RISING outside this outline: it is drawn below the rim of the pit, so the volume "
+                        "is too small. Draw it along the top edge.")
+    out["warnings"] = warn
+    return out
+
+
+def cut(dem, geom, floor_rl, cover_m=None, worked=(), density=None, recovery_pct=None, swell=None,
+        max_cells=MAX_CELLS):
+    """Digging a polygon down to floor_rl, cover and mineral kept apart. `worked`: polygons where the cover is already
+    gone (existing pits). cover_m must be stated (0 for none). Tonnes need density (t/m³) and recovery (%); dump
+    room needs the swell factor. Nothing is assumed when a value is not given: that figure is None."""
+    _polygon(geom)
+    if floor_rl is None or not math.isfinite(floor_rl):
+        raise SurveyError("Give the floor level (RL in metres).")
+    if cover_m is None or not (0 <= cover_m < 500):
+        raise SurveyError("State the thickness of the cover (soil, kankar, overburden) in metres; enter 0 if there is "
+                          "none. Without it, soil would be counted as mineral.")
+    for v, name, lo, hi in ((density, "Density", 0.5, 6), (recovery_pct, "Recovery", 0, 100), (swell, "Swell factor", 1, 3)):
+        if v is not None and not (lo <= v <= hi):
+            raise SurveyError(f"{name} {v:g} is outside {lo:g} to {hi:g}.")
+    surf = read_surface(dem, geom.bounds, max_cells=max_cells)
+    share, area, missing, warn = _covered(surf, geom)
+    depth = np.clip(np.nan_to_num(surf.z, nan=floor_rl) - floor_rl, 0, None)
+    fresh = np.ones(depth.shape, np.float32)
+    for g in worked:
+        if g.intersects(geom):
+            fresh = np.minimum(fresh, 1 - surf.share_inside(g))
+    cover = np.minimum(depth, cover_m) * fresh
+    A = share * surf.cell_area
+    total, cov = float((depth * A).sum()), float((cover * A).sum())
+    mineral = total - cov
+    out = {"floor_rl": floor_rl, "cover_m": cover_m, "total_m3": total, "cover_m3": cov, "mineral_ground_m3": mineral,
+           "area_m2": area, "missing_m2": missing, "max_depth_m": float((depth * (share > 0)).max()),
+           "cell_m": [surf.dx, surf.dy], "m3_per_10cm": 0.1 * float(A[depth > 0].sum()), "rom_t": None,
+           "saleable_t": None, "reject_m3": None, "dump_room_m3": None, "if_cover_ignored_t": None}
+    if total <= 0:
+        warn.append(f"The ground is already at or below RL {floor_rl:g}: nothing to dig.")
+    if density is not None:
+        out["rom_t"] = mineral * density
+    if recovery_pct is not None:
+        out["reject_m3"] = mineral * (1 - recovery_pct / 100)
+        if density is not None:
+            out["saleable_t"] = mineral * density * recovery_pct / 100
+            out["if_cover_ignored_t"] = total * density * recovery_pct / 100
+        if swell is not None:
+            out["dump_room_m3"] = (cov + out["reject_m3"]) * swell
+    out["warnings"] = warn
+    return out
+
+
+def profile(dem, line, max_points=2000):
+    """Ground levels along a line: {'chainage_m', 'rl', 'length_m', 'min_rl', 'max_rl', 'missing_points'}; None where
+    there is no data."""
+    if line.geom_type != "LineString" or line.length <= 0:
+        raise SurveyError("A height profile needs a line.")
+    surf = read_surface(dem, line.bounds)
+    n = int(np.clip(math.ceil(line.length / min(surf.dx, surf.dy)), 2, max_points))
+    d = np.linspace(0, line.length, n + 1)
+    pts = [line.interpolate(v) for v in d]
+    z = surf.sample([p.x for p in pts], [p.y for p in pts])
+    ok = np.isfinite(z)
+    if not ok.any():
+        raise SurveyError("The elevation model has no data along this line.")
+    return {"chainage_m": [float(v) for v in d], "rl": [float(v) if k else None for v, k in zip(z, ok)],
+            "length_m": float(line.length), "min_rl": float(z[ok].min()), "max_rl": float(z[ok].max()),
+            "missing_points": int((~ok).sum())}
+
+
+__all__ = ["BASES", "DemInfo", "inspect_dem", "read_surface", "volume", "cut", "profile"]
