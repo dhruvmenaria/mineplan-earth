@@ -10,6 +10,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from guided_ui import Page, open_path
+from survey.drawings import SCALES
+from survey.section_view import SectionView
 from survey.terrain import BASES
 from survey.ui import _scroll_body
 
@@ -48,6 +50,11 @@ def details(rec):
         if r["if_cover_ignored_t"] is not None and r["cover_m3"] > 0:
             out.append(f"Counting the cover as mineral would have claimed {_t(r['if_cover_ignored_t'])} saleable: "
                        f"{r['if_cover_ignored_t'] - r['saleable_t']:,.0f} t too much.")
+    elif rec["what"] == "section":
+        out.append(f"Sheet {r['sheet']} at 1:{r['scale']}. Crosses {r['crossings']} accepted feature(s).")
+        out += [f"{c['name']}: on this section, cover {c['cover_m2']:,.1f} m² and mineral ground {c['mineral_m2']:,.1f} m² to RL "
+                f"{c['floor_rl']:g}." for c in r["cuts"]]
+        out.append(f"Saved: {r['pdf']} and .dxf")
     if "m3_per_10cm" in r:
         out.append(f"If the ground surface is 10 cm out against the {'floor' if rec['what'] == 'cut' else 'base'}, this moves "
                    f"by about {r['m3_per_10cm']:,.0f} m³.")
@@ -121,6 +128,50 @@ class SurveyTerrainPage(Page):
             "The cover is already gone inside other accepted 'disturbed / excavated ground' polygons")).pack(anchor="w", pady=(4, 0))
         ttk.Button(c, text="Work out the cut", command=self.run_cut).pack(anchor="w", pady=(6, 0))
 
+        k = ttk.LabelFrame(b, text="Contours", padding=8)
+        k.pack(fill="x", pady=(10, 0))
+        r = ttk.Frame(k)
+        r.pack(anchor="w")
+        ttk.Label(r, text="One line every (m)").pack(side="left")
+        self.interval = tk.StringVar(value="1")
+        ttk.Combobox(r, textvariable=self.interval, values=("0.5", "1", "2", "5", "10"), width=6).pack(side="left", padx=6)
+        ttk.Label(r, text="smooth the ground by (m)").pack(side="left", padx=(8, 4))
+        self.smooth = tk.StringVar(value="0.5")
+        ttk.Entry(r, textvariable=self.smooth, width=6).pack(side="left")
+        self.where = tk.StringVar(value="image")
+        ttk.Radiobutton(r, text="whole image", value="image", variable=self.where).pack(side="left", padx=(14, 4))
+        ttk.Radiobutton(r, text="inside the chosen polygon", value="polygon", variable=self.where).pack(side="left")
+        r = ttk.Frame(k)
+        r.pack(anchor="w", pady=(6, 0))
+        ttk.Button(r, text="Draw contours on the map", command=self.run_contours).pack(side="left")
+        self.con_files = tk.BooleanVar(value=True)
+        ttk.Checkbutton(r, text="also save DXF and KMZ", variable=self.con_files).pack(side="left", padx=10)
+        self.con_lbl = ttk.Label(k, wraplength=830, justify="left", style="Muted.TLabel", text=(
+            "They appear as an overlay layer; hide or remove them under Survey image → Overlay layers."))
+        self.con_lbl.pack(anchor="w", pady=(4, 0))
+
+        k = ttk.LabelFrame(b, text="Section drawing (along the chosen line)", padding=8)
+        k.pack(fill="x", pady=(10, 0))
+        self.view = SectionView(k)
+        self.view.pack(fill="x")
+        self.view.show(None)
+        g = ttk.Frame(k)
+        g.pack(anchor="w", pady=(6, 0))
+        self.sheet_vars = {}
+        for i, (key, t) in enumerate((("mine", "Name of mine"), ("holder", "Lease holder"), ("purpose", "Purpose"),
+                                      ("survey_date", "Date of survey"))):
+            self.sheet_vars[key] = tk.StringVar()
+            ttk.Label(g, text=t).grid(row=i // 2, column=2 * (i % 2), sticky="w", padx=(0, 4), pady=2)
+            ttk.Entry(g, textvariable=self.sheet_vars[key], width=34).grid(row=i // 2, column=2 * (i % 2) + 1, padx=(0, 14))
+        r = ttk.Frame(k)
+        r.pack(anchor="w", pady=(6, 0))
+        ttk.Label(r, text="Scale").pack(side="left")
+        self.scale = tk.StringVar(value="automatic")
+        ttk.Combobox(r, textvariable=self.scale, values=("automatic", *(f"1:{v}" for v in SCALES)), state="readonly",
+                     width=11).pack(side="left", padx=6)
+        ttk.Button(r, text="Draw section (PDF and DXF)", command=self.run_section).pack(side="left", padx=6)
+        self.sections, self._proj = {}, None        # drawn in this session: result id → section
+
         self.tree = ttk.Treeview(b, columns=("when", "name", "result", "state"), show="headings", height=6, selectmode="browse")
         for k, t, w in (("when", "When", 120), ("name", "Feature", 160), ("result", "Result", 430), ("state", "State", 140)):
             self.tree.heading(k, text=t)
@@ -172,7 +223,7 @@ class SurveyTerrainPage(Page):
             self._error(exc)
             return None
 
-    def _run(self, uid, what, info, fn, text):
+    def _run(self, uid, what, info, fn, text, after=None):
         ss, path = self.ss, self.ss.project.path
 
         def work(token, log, progress):
@@ -182,6 +233,8 @@ class SurveyTerrainPage(Page):
         def done(result):
             if ss.active and ss.project.path == path:
                 rec = ss.add_terrain_result(uid, what, result, info)
+                if after:
+                    after(rec)
                 self.shell.refresh()
                 self.tree.selection_set(rec["id"])
                 self._show()
@@ -228,12 +281,14 @@ class SurveyTerrainPage(Page):
         try:
             v = {k: self._number(var, k.replace("_", " "), needed=k in ("floor_rl", "cover_m"))
                  for k, var in self.cut_vars.items()}
-            worked = self.ss.worked_ground(uid, info) if self.use_worked.get() else []
+            skip_cover = self.use_worked.get()
+            worked = self.ss.worked_ground(uid, info) if skip_cover else []
         except Exception as exc:
             self._error(exc)
             return
         from survey import terrain
-        self._run(uid, "cut", info, lambda: terrain.cut(info, geom, worked=worked, **v), "Heights: working out the cut…")
+        self._run(uid, "cut", info, lambda: dict(
+            terrain.cut(info, geom, worked=worked, **v), worked_used=bool(skip_cover)), "Heights: working out the cut…")
 
     def run_profile(self):
         got = self._ready("line")
@@ -248,6 +303,92 @@ class SurveyTerrainPage(Page):
             _write_csv(out, ["chainage_m", "rl_m"], zip(p.pop("chainage_m"), p.pop("rl")))
             return dict(p, csv=str(out))
         self._run(uid, "profile", info, fn, "Heights: reading the profile…")
+
+    def run_contours(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        try:
+            interval, smooth = self._number(self.interval, "distance between contours", needed=True), self._number(self.smooth, "Smoothing")
+            if self.where.get() == "polygon":
+                got = self._ready("polygon")
+                if not got:
+                    return
+                _uid, info, area = got
+            else:
+                info = ss.dem()
+                if info is None:
+                    raise ValueError("Choose the elevation file (DSM or DTM) first.")
+                from shapely.geometry import box
+                area = ss._to_dem(box(0, 0, ss.info.width, ss.info.height), info)
+        except Exception as exc:
+            self._error(exc)
+            return
+        files, path = self.con_files.get(), ss.project.path
+        out = self._folder() / f"contours_{interval:g}m_{time.strftime('%Y%m%d-%H%M%S')}"
+
+        def work(token, log, progress):
+            from survey import contours, drawings
+            progress(0.2, "Contours: reading the ground…")
+            c = contours.contours(info, area, interval, smooth_m=smooth or 0.0)
+            rec = contours.overlay_record(c, info, area)
+            token.check()
+            saved = []
+            if files:
+                progress(0.7, "Contours: writing DXF and KMZ…")
+                saved = [drawings.contours_dxf(c, info, out), drawings.contours_kmz(c, info, out)]
+            return c, rec, saved
+
+        def done(res):
+            c, rec, saved = res
+            if not (ss.active and ss.project.path == path):
+                return
+            note = ""
+            try:
+                ss.add_overlay_record(rec)
+            except Exception as exc:                       # the same contours are already a layer
+                note = f" {exc}"
+            fit = f" 95 % of the drawn line lies within {c['fit_p95_m']:.2f} m of the measured ground." if c["fit_p95_m"] is not None else ""
+            self.con_lbl.configure(text="\n".join(
+                [f"✓ {len(c['lines']):,} contour lines every {interval:g} m, RL {c['min_rl']:.1f} to {c['max_rl']:.1f}.{fit}{note}"]
+                + ([f"{c['left_out']:,} loop(s) smaller than 10 m² left out."] if c["left_out"] else [])
+                + ["⚠ " + w for w in c["warnings"]]
+                + (["⚠ This is a DSM: over trees, sheds and vehicles the lines follow their tops, not the ground."]
+                   if info.kind != "DTM" else [])
+                + ([f"Saved: {saved[0]} and .kmz"] if saved else [])))
+            self.app.status.set(f"Contours drawn: {len(c['lines']):,} lines. See Map & review.")
+            self.shell.refresh()
+        self.app._run(work, done, on_stop=lambda status, msg: self._error((msg or status).splitlines()[0]))
+
+    def run_section(self):
+        got = self._ready("line")
+        if not got:
+            return
+        uid, info, _line = got
+        ss = self.ss
+        try:
+            sheet = {k: v.get().strip() for k, v in self.sheet_vars.items()}
+            ss.save_sheet(**sheet)
+            line, feats, cuts, plan = ss.section_inputs(uid, info)
+        except Exception as exc:
+            self._error(exc)
+            return
+        name = ss.project.feature(uid).name
+        scale = None if self.scale.get() == "automatic" else int(self.scale.get()[2:])
+        out = self._folder() / f"section_{uid}_{time.strftime('%Y%m%d-%H%M%S')}"
+        drawn = {}
+
+        def fn():
+            from survey import contours, drawings
+            s = contours.section(info, line, name, feats, cuts)
+            pdf, sheets = drawings.sections_pdf([s], info, out, sheet, plan, scale)
+            drawings.sections_dxf([s], info, out)
+            drawn["s"] = s
+            return dict(sheets[0], length_m=s["length_m"], min_rl=s["min_rl"], max_rl=s["max_rl"], pdf=str(pdf),
+                        crossings=len(s["crossings"]), warnings=s["warnings"],
+                        cuts=[{k: c[k] for k in ("name", "cover_m2", "mineral_m2", "floor_rl")} for c in s["cuts"]])
+        self._run(uid, "section", info, fn, "Section: reading the ground and drawing the sheet…",
+                  after=lambda rec: self.sections.__setitem__(rec["id"], drawn["s"]))
 
     def save_csv(self):
         rows = self.ss.terrain_results()
@@ -267,12 +408,21 @@ class SurveyTerrainPage(Page):
     def _show(self):
         sel = self.tree.selection()
         rec = next((r for r in self.ss.terrain_results() if sel and r["id"] == sel[0]), None)
+        if rec and rec["what"] == "section":
+            self.view.show(self.sections.get(rec["id"]), "This section was drawn earlier: open its PDF, or draw it again to see it here.")
         bad = rec and (rec["stale"] or rec["result"].get("warnings") or not rec["datum"])
         self.out.configure(text="\n".join(details(rec)) if rec else "Choose a feature and measure it.",
                            bg="#fff4e5" if bad else "#eef5f6", fg="#7a3d00" if bad else "#18333b")
 
     def refresh(self):
         ss = self.ss
+        path = ss.project.path if ss.active else None
+        if path != self._proj:                          # another project: nothing carried over
+            self._proj, self.sections = path, {}
+            self.view.show(None)
+            sheet = ss.sheet() if ss.active else {}
+            for k, v in self.sheet_vars.items():
+                v.set(sheet.get(k, ""))
         names = {}
         if ss.active:
             for f in ss.project.features("accepted"):

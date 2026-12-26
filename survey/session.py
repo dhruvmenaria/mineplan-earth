@@ -282,17 +282,50 @@ class SurveySession:
         return [self._to_dem(f.geometry(), info) for f in self.project.features("accepted")
                 if f.kind == "polygon" and f.category == self.WORKED and f.uid != uid]
 
+    def _worked_shapes(self, uid):
+        return [[f.coords, f.holes] for f in self.project.features("accepted")
+                if f.kind == "polygon" and f.category == self.WORKED and f.uid != uid]
+
     def add_terrain_result(self, uid, what, result, info):
         import time
         f = self.project.feature(uid)
         rec = {"id": f"{time.time_ns():x}", "when": time.strftime("%Y-%m-%d %H:%M"), "uid": uid, "name": f.name, "what": what,
                "shape": [f.coords, f.holes], "positioning": str(self.positioning_key()), "dem": info.fingerprint,
-               "dem_name": info.name, "datum": info.datum, "result": result}
+               "dem_name": info.name, "datum": info.datum, "result": result,
+               "worked": self._worked_shapes(uid) if what == "cut" and result.get("worked_used") else None}
         with self.project._tx():
             self.project._set("terrain", ((self.project.get("terrain") or []) + [rec])[-self.MAX_TERRAIN:])
             self.project._log(uid, f"terrain-{what}", {"id": rec["id"], "dem": info.name})
         self.changed("terrain")
         return rec
+
+    def section_inputs(self, uid, info):
+        """(line, features it may cross, current cuts, key plan) for survey.contours.section, in the model's CRS."""
+        from shapely.geometry import box
+        from survey.contours import true_north
+        line = self.on_dem(uid, info)
+        others = [f for f in self.project.features("accepted") if f.uid != uid and f.kind != "point"]
+        geoms = {f.uid: self._to_dem(f.geometry(), info) for f in others}
+        cuts, seen = [], set()
+        for r in self.terrain_results():                         # the newest result of each polygon that still holds
+            if r["what"] != "cut" or r["stale"] or r["uid"] in seen or r["uid"] not in geoms:
+                continue
+            seen.add(r["uid"])
+            q = r["result"]
+            cuts.append(dict(name=r["name"], geom=geoms[r["uid"]], floor_rl=q["floor_rl"], cover_m=q["cover_m"],
+                             worked=self.worked_ground(r["uid"], info) if q.get("worked_used", True) else []))
+        x, y = line.coords[0]
+        plan = {"north": true_north(info.crs_wkt, x, y), "frame": self._to_dem(box(0, 0, self.info.width, self.info.height), info),
+                "polygons": [geoms[f.uid] for f in others if f.kind == "polygon"][:200]}
+        return line, [dict(name=f.name, category=f.category, geom=geoms[f.uid]) for f in others], cuts, plan
+
+    def sheet(self):
+        """What the drawing sheets print: mine, holder, purpose, survey_date."""
+        return dict({"mine": "", "holder": "", "purpose": "", "survey_date": ""}, **(self.project.get("sheet") or {}))
+
+    def save_sheet(self, **kw):
+        with self.project._tx():
+            self.project._set("sheet", dict(self.sheet(), **kw))
 
     def terrain_results(self):
         """Saved results, newest first, each with 'stale': why it no longer holds ('' when it does)."""
@@ -304,7 +337,9 @@ class SurveySession:
         for r in reversed(self.project.get("terrain") or []):
             f = now.get(r["uid"])
             why = ("feature deleted" if f is None else "shape changed" if [f.coords, f.holes] != r["shape"] else
-                   "elevation file changed" if r["dem"] != dem else "positioning changed" if r["positioning"] != pos else "")
+                   "elevation file changed" if r["dem"] != dem else "positioning changed" if r["positioning"] != pos else
+                   "excavated ground changed" if r.get("worked") is not None and r["worked"] != self._worked_shapes(r["uid"])
+                   else "")
             out.append(dict(r, stale=why))
         return out
 
@@ -461,7 +496,7 @@ class SurveySession:
                 full = self.overlay(o["id"])
                 cache[o["id"]] = [(f["kind"], c, h, f.get("name") or "", f["i"]) for f, c, h in O.place(full, g)]
             out.append({"id": o["id"], "name": o["name"], "colour": o.get("colour", OVERLAY_COLOURS[0]),
-                        "items": cache[o["id"]]})
+                        "thin": o.get("format") == "CONTOURS", "items": cache[o["id"]]})
         return out
 
     def import_overlay(self, oid, category=None):

@@ -1104,3 +1104,73 @@ def test_distance_checks_in_the_app(shell, tmp_path, monkeypatch):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_contours_and_sections_in_the_app(shell, tmp_path, monkeypatch):
+    """Contours become an overlay layer over the image and files; a section shows a worked-out cut with soil apart, reads
+    levels under the pointer, writes PDF and DXF, keeps the sheet's details, and goes out of date with its line."""
+    from tkinter import filedialog
+    from test_survey_terrain import dem, grid, heap
+    app = shell.app
+    img = SS.geotiff(tmp_path / "c.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])      # 120 × 120 m
+    x, y = grid()
+    dsm = dem(tmp_path / "c_dsm.tif", 300 + heap(x, y))
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(dsm))
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "kp" / "c.mpsurvey"))
+        ss = shell.survey
+        m = lambda *pts: [[a / 0.05, b / 0.05] for a, b in pts]
+        line = ss.project.add_feature("line", m((10, 60), (110, 60)), name="Section A", category="other")
+        pit = ss.project.add_feature("polygon", m((40, 40), (80, 40), (80, 80), (40, 80)), name="Year 1", category="other")
+        for u in (line, pit):
+            ss.project.set_status(u, "accepted")
+        shell.show("survey_terrain")
+        page = shell.pages["survey_terrain"]
+        page.datum.set("EGM96")
+        page.choose()
+        page.run_contours()
+        _pump(app)
+        o, = ss.overlays()
+        assert o["format"] == "CONTOURS" and o["coverage"]["outside"] == 0 and "95 %" in page.con_lbl.cget("text")
+        assert "tops, not the ground" in page.con_lbl.cget("text")                  # it is a DSM
+        assert len(list((tmp_path / "kp" / "heights").glob("contours_1m_*"))) == 3   # dxf, prj, kmz
+        three = next(q for q in ss.placed_overlays()[0]["items"] if q[1] and abs(q[1][0][0] * 0.05 - 60) < 45 and q[4] == 2)
+        r = [max(abs(a * 0.05 - 60), abs(b * 0.05 - 60)) for a, b in three[1]]       # a square of the heap, in image pixels
+        assert max(r) == pytest.approx(min(r), abs=1.0) and 18 < r[0] < 30
+        page.run_contours()                                                          # the same again: said, not doubled
+        _pump(app)
+        assert len(ss.overlays()) == 1 and "already" in page.con_lbl.cget("text")
+        pick = lambda n: page.feature.set(next(k for k in page._uids if k.startswith(n)))
+        pick("Year 1")
+        for k, v in dict(floor_rl="298", cover_m="2").items():
+            page.cut_vars[k].set(v)
+        page.run_cut()
+        _pump(app)
+        pick("Section A")
+        page.sheet_vars["mine"].set("Test mine")
+        page.run_section()
+        _pump(app)
+        rec = ss.terrain_results()[0]
+        r = rec["result"]
+        assert rec["what"] == "section" and Path(r["pdf"]).is_file() and Path(r["pdf"]).with_suffix(".dxf").is_file()
+        assert r["cuts"][0]["cover_m2"] == pytest.approx(80, abs=0.5) and r["crossings"] == 1
+        assert r["cuts"][0]["cover_m2"] + r["cuts"][0]["mineral_m2"] == pytest.approx(36 * 8 + 4 * 7.5, abs=0.5)
+        assert ss.sheet()["mine"] == "Test mine" and "no benches" in page.out.cget("text")
+        app.update()
+        view = page.view
+        assert view.sec and view.winfo_width() > 400
+        d, z = view.read(62 + 50 * view.map[0])                                       # the middle of the line: the heap's top
+        assert d == pytest.approx(50, abs=0.6) and z == pytest.approx(306)
+        view._hover(type("E", (), {"x": 62 + 50 * view.map[0], "y": 80})())
+        text = [view.itemcget(i, "text") for i in view.find_withtag("hover") if view.type(i) == "text"]
+        assert len(text) == 1 and "RL 306.00" in text[0] and "dig 8.0 m" in text[0]
+        ss.project.edit(line, coords=m((10, 50), (110, 50)))
+        shell.refresh()
+        assert ss.terrain_results()[0]["stale"] == "shape changed" and ss.terrain_results()[1]["stale"] == ""
+        old = ss.project.add_feature("polygon", m((70, 40), (80, 40), (80, 80), (70, 80)), name="Old", category=ss.WORKED)
+        ss.project.set_status(old, "accepted")                                       # soil is gone there: the cut must be redone
+        assert ss.terrain_results()[1]["stale"] == "excavated ground changed"
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)

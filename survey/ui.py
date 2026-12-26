@@ -455,7 +455,7 @@ class MapView(tk.Canvas):
                     self.create_rectangle(sx - 4, sy - 4, sx + 4, sy + 4, outline=col, width=2, tags=("overlay",))
                 elif kind == "line":
                     for part in getattr(sg, "geoms", [sg]):
-                        line(part.coords, col)
+                        line(part.coords, col, 1 if L.get("thin") and not name else 2)      # index contours stand out
                 else:
                     for part in getattr(sg, "geoms", [sg]):
                         if part.geom_type != "Polygon" or part.is_empty:

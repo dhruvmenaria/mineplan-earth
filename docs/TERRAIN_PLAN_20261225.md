@@ -28,7 +28,8 @@ A Qualified Person must confirm all of them.
 | RMMCR 29(23) | no dumping inside the ultimate pit limits, except simultaneous backfilling | the ultimate pit comes before the dumps |
 | MCDR 14(4) | dump ground proved for absence or presence of mineral before use | backfilling above unexplored ground is a finding |
 | MCDR 36 | topsoil removed and stored separately | topsoil is its own quantity |
-| MCDR 32(1)(b)(vi) | geological plan contours at most 10 m apart | |
+| MCDR 32(1)(b)(vi) | geological plan contours at most 10 m apart | the contour interval is chosen from 0.5 to 10 m |
+| MCDR 31(1) | mine, lease holder, purpose, true north, date of observation, a divided scale at least 25 cm long, 1:500, 1:1000 or 1:2000 | the section sheet has a place for each; missing ones print as NOT STATED |
 
 A 7.5 m lease barrier was not found in any of these texts by searching for the figure; its source must be named before it
 is used as a check.
@@ -38,10 +39,16 @@ is used as a check.
 `survey/setbacks.py` checks a working against drawn features by the clauses above. Unstated kinds, unknown road widths and
 buildings marked as points are questions, never passes. Lease containment; a barrier only with a stated source.
 
+## Built (contours and sections, in step 5)
+
+`survey/contours.py` makes the lines and the section, `survey/drawings.py` the DXF, KMZ and true-scale PDF sheets,
+`survey/section_view.py` the on-screen view. The distance between the drawn contours and the measured ground is worked
+out and reported. A cut is drawn straight down, as it was calculated.
+
 ## Next, in order
 
-1. Contours and section drawings from the elevation file (DXF, KMZ).
-2. Year-wise quantities: ultimate pit first, separate cover and mineral benches, dump room, stated limits.
+1. Year-wise plan: ultimate pit first, separate cover and mineral benches with berms, dump room, stated limits.
+2. Plan sheet (surface plan) with the same title block, contours and accepted features.
 3. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
