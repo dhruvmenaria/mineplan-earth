@@ -15,8 +15,9 @@ How a pit is laid out on the grid (bench():):
   that the sloping face stays inside the pit limit.
 
 How the years are cut (plan()): the working moves away from the old pit, or from one side, and each year ends where the
-year's tonnes are reached. A year never gets more than its target; the grid makes it slightly less. Mineral, cover,
-topsoil, waste and the dump room they need are measured year by year on the ground.
+year's tonnes are reached. A year never gets more than its target; the grid makes it slightly less. Without a target
+the pit is shared evenly: each year gets its part of what is still left. Mineral, cover, topsoil, waste and the dump
+room they need are measured year by year on the ground.
 
 Not in this draft, and said with every result: haul road ramps, ground water, grade, geology below the surface, blasting
 and slope stability. The floor and the thickness of the cover are what the user stated. It is a starting point for the
@@ -289,14 +290,14 @@ def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, wo
         raise SurveyError(f"This haul road leaves hardly anything to dig: {holds:,.0f} t of {without:,.0f} t. Try a steeper gradient, a tighter turn, a "
                           "narrower road or another place to enter, or leave the haul road blank.")
     share = target_t is None
-    want = holds / years if share else target_t
-    if max_t is not None:
-        want = min(want, max_t)
+    asked = want = min(holds / years if share else target_t, max_t or np.inf)
     rows, ends, done, r0 = [], [], 0.0, 0.0
     prev = (head, np.zeros(g.z.shape))
     r_max = float(reach[g.inside].max()) + g.cell
     for i, name in enumerate(names):
-        if holds - done <= want * (1 + 1e-9) or (share and i == years - 1 and holds - done <= (max_t or np.inf)):
+        if share:                                                 # what is left, over the years left: no year makes up for all the others
+            want = min((holds - done) / (years - i), max_t or np.inf)
+        if holds - done <= want * (1 + 1e-9):
             now, r1 = (last_rock, last_cover), r_max
         else:
             lo, hi, now = r0, r_max, None
@@ -330,7 +331,7 @@ def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, wo
     if way is not None:
         for r, e in zip(rows, ends):
             r["road_rl"], r["road_m"] = _road_at(g, d, way, *e)
-    out = {"years": rows, "holds_t": holds, "left_t": max(0.0, holds - done), "target_t": want, "max_t": max_t, "asked_years": years,
+    out = {"years": rows, "holds_t": holds, "left_t": max(0.0, holds - done), "target_t": asked, "max_t": max_t, "asked_years": years,
            "start": start, "cell_m": g.cell, "design": d.to_dict(), "total": _total(rows, d),
            "road": None if way is None else dict(width=road.width, grade=road.grade, radius=road.radius, way=way.way, length_m=way.length,
                                                  bottom=way.bottom, reached=way.reached, slid=way.slid, without_t=without,
@@ -471,8 +472,8 @@ def replan(dem, limit, worked, rec, dump=None):
         fill = Fill(**fill)
     p = plan(dem, limit, Design(**rec["design"]), rec["asked_years"], rec["start"], n("target_t"), n("max_t"), worked,
              typed.get("first_year", ""), road=road or None, fill=fill or None)
-    if [y["year"] for y in p["years"]] != [y["year"] for y in rec["years"]] or \
-            abs(p["total"]["rom_t"] - rec["total"]["rom_t"]) > 1 + 1e-6 * rec["total"]["rom_t"]:
+    if [y["year"] for y in p["years"]] != [y["year"] for y in rec["years"]] or any(
+            abs(a["rom_t"] - b["rom_t"]) > 1 + 1e-6 * b["rom_t"] for a, b in zip(p["years"], rec["years"])):
         raise SurveyError("The saved plan does not come out the same now. Work it out again in step 7.")
     if dump is not None and rec.get("dump_spec"):
         from survey.wastedump import Dump, add_dump

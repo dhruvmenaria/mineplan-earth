@@ -95,10 +95,43 @@ name MCDR 14(4), 36(2), 37(1), 37(2) and RMMCR 29(22). A separate check, written
 year end. Checked against frustums worked out by hand and on about 300 random made-up dumps on rough ground. No ramp up the dump, drain,
 wall, settling or stability.
 
+## Built (plan report)
+
+`survey/planreport.py` writes one PDF for the lease holder and the Qualified Person: a first page (names, main figures, what must be settled
+first, the photo with the outlines, contents), then what was stated, the years, waste and dump, the haul road, the distance checks, the open
+points with room for a decision, the rules named, and the drawings at their true scale (surface plan of the lease, year sheets, the sections
+made in step 5 that cross the pit or the dump). It works out nothing new: the saved figures are added up again and the report is refused when
+they disagree, or when the plan is out of date. The distance checks are run again when the report is made. A drawing that cannot be made is
+named with its reason. It is not a form that any rule prescribes.
+
+Faults found while building it, now corrected:
+
+* With the tonnes shared evenly, every year ended a little short and the last year got all of it (25 years: about 12,000 t a year, then
+  38,711 t). Each year now gets its part of what is left (last year 16,875 t). A saved plan that this changes must be worked out again; the
+  app says so, because it now compares every year and not only the total.
+* On the sheets a hole in a shape was filled in, so the top of a dump could be shown as its side.
+
+## Built (step 8, Two surveys)
+
+`survey/compare.py` compares two elevation models of one site; `survey/comparesheet.py` makes the PDF, the map layers and the CSV;
+`survey/compare_ui.py` is the page. Both files are read on one grid (the cells of the coarser one), also when they are in two coordinate
+systems. The height shift is the middle value of 10 m blocks on ground the user marks as unchanged. A place counts when its difference,
+averaged over about 2 m, is more than 1.96 times the scatter on that ground (or a typed limit) and it is at least 10 m2 large; its volume
+is the sum of its own differences. The +/- printed is the changed area times the scatter between the blocks. It is not the accuracy of the
+survey, which needs independent checkpoints. Files with different or unstated height references are refused without unchanged ground.
+
+Against the year plan, the later survey is set against the pit at the end of a chosen year: not dug yet, dug early, dug where the plan never
+digs. The plan has upright faces, so strips narrower than 3 m along them are not counted. Ground the plan has filled back by then is taken as
+dug as planned, and that is said.
+
+Checked on made-up ground only: a pit of 2,000 m3 and a heap of 900 m3 come out exactly, within 0.4 % with 4 to 5 cm of noise, and within 2 %
+with other cells or another coordinate system; a sideways offset of 1.5 m, a tilt of 20 cm in 100 m and changed "unchanged" ground are found;
+a pit dug as planned shows no difference, one a year behind or early shows that year's volume. 1 km x 1 km at 0.2 m cells takes about 4 s.
+
 ## Next, in order
 
-1. One plan report (PDF): year tables, waste, distance checks, drawings and open points in one file.
-2. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
+1. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
-other way to compare with. So far it has only been checked against made-up terrain of known volume.
+other way to compare with. So far it has only been checked against made-up terrain of known volume. The comparison
+needs two surveys of one site.

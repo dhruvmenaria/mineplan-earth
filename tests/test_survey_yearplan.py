@@ -129,6 +129,18 @@ def test_sharing_the_pit_a_limit_and_a_pit_that_runs_out(flat):
     assert xs == sorted(xs) and xs[0] < xs[-1]                                               # it moves from west to east
 
 
+def test_shared_years_do_not_leave_the_shortfalls_to_the_last(flat):
+    """Every year ends a little short, because the working moves in steps. Those tonnes are spread, not left for the last year."""
+    for n, start in ((20, "west"), (7, "north")):
+        p = Y.plan(flat, PIT, HARD, n, start=start)
+        t = [y["rom_t"] for y in p["years"]]
+        assert len(t) == n and sum(t) == pytest.approx(p["holds_t"]) and p["target_t"] == pytest.approx(p["holds_t"] / n)
+        step = max(p["target_t"] - y for y in t)                    # the most a year falls short
+        assert t[-1] < p["target_t"] + 2 * step + 1, (n, t)
+    most = p["holds_t"] / 7 * 1.02
+    assert all(y["rom_t"] <= most * (1 + 1e-9) for y in Y.plan(flat, PIT, HARD, 7, start="north", max_t=most)["years"])
+
+
 def test_missing_heights_are_left_standing(tmp_path):
     x, y = grid()
     z = np.full(x.shape, 300.0)
@@ -208,7 +220,7 @@ def test_opened_ground_year_ends_and_a_plan_worked_out_again(flat):
     again = Y.replan(flat, PIT, [], rec)
     assert again["total"] == p["total"]
     with pytest.raises(SurveyError, match="does not come out the same"):
-        Y.replan(flat, PIT, [], rec | {"total": {"rom_t": 1.0}})
+        Y.replan(flat, PIT, [], rec | {"years": [dict(y, rom_t=y["rom_t"] + (50 if i else -50)) for i, y in enumerate(rec["years"][:2])] + rec["years"][2:]})
 
 
 # ------------------------------------------------------------------------------------- haul road and backfilling

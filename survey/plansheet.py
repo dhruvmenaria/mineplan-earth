@@ -132,6 +132,8 @@ class _Map:
     def area(self, g, colour, share, hatch=None, lw=0.6, ls="-", z=2):
         from matplotlib.patches import PathPatch
         from matplotlib.path import Path as P
+        from shapely.geometry.polygon import orient
+        g = orient(g)                                   # a hole stays empty only when it runs the other way round than its outline
         verts, codes = [], []
         for ring in (g.exterior, *g.interiors):
             c = list(ring.coords)
@@ -511,7 +513,7 @@ def _write(out_path, pages, tick=None):
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp, info = _tmp(out), []
     try:
-        with rc_context({"pdf.fonttype": 42, "font.family": "DejaVu Sans", "hatch.linewidth": 0.3}), PdfPages(tmp) as pdf:
+        with rc_context({"pdf.fonttype": 42, "font.family": "DejaVu Sans", "hatch.linewidth": 0.3, "text.parse_math": False}), PdfPages(tmp) as pdf:
             for i, make in enumerate(pages):
                 if tick:
                     tick(i / len(pages))

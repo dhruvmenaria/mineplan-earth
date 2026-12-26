@@ -165,6 +165,24 @@ def check(working, neighbours, rules, frame=None, margin=1.0, barrier=None, barr
     return {"rows": rows, "warnings": warn, "counts": counts, "rules": rules}
 
 
+def plan_notes(c):
+    """What a plan of this working says about its distances. c: the result of check(), or None when no rules were chosen."""
+    if c is None:
+        return ["The distances to roads, buildings and the lease boundary are not checked: do step 6 for this pit limit."]
+    n = c["counts"]
+    out = [f"This pit limit is TOO CLOSE to {n[TOO_CLOSE]} feature(s): see step 6 before using the plan."] if n[TOO_CLOSE] else []
+    if n[CONFIRM] + n[NO_RULE]:
+        out.append(f"{n[CONFIRM] + n[NO_RULE]} distance(s) are still to be confirmed in step 6.")
+    if not any(q["kind"] == LEASE for q in c["rows"]):
+        out.append("No lease boundary is marked in step 6, so digging outside the lease is not checked.")
+    return out
+
+
+def is_plan_note(text):
+    """True for a line of plan_notes(): the plan keeps them as they were when it was worked out, a report checks again."""
+    return "step 6" in text
+
+
 def _lease(working, lease, margin, barrier, source):
     out = working.difference(lease)
     if out.area > 0.01:
@@ -187,5 +205,5 @@ def _points(geom):
     return list(points(get_coordinates(geom)))
 
 
-__all__ = ["RULES", "KINDS", "RAJASTHAN", "CENTRAL", "LEASE", "IGNORE", "TOO_CLOSE", "CONFIRM", "NO_RULE", "OK", "check",
+__all__ = ["RULES", "KINDS", "RAJASTHAN", "CENTRAL", "LEASE", "IGNORE", "TOO_CLOSE", "CONFIRM", "NO_RULE", "OK", "check", "plan_notes", "is_plan_note",
            "check_one", "longest"]

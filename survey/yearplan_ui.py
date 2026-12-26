@@ -3,6 +3,7 @@ app's worker, shown as a table and as map layers, and saved as CSV and DXF."""
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 import tkinter as tk
 import uuid
@@ -10,6 +11,7 @@ from tkinter import messagebox, ttk
 
 from guided_ui import Page, open_path
 from survey.drawings import SCALES
+from survey.setbacks import LEASE
 from survey.terrain_ui import _write_csv
 from survey.ui import SheetFields, _scroll_body
 from survey.wastedump import NEAR_PIT
@@ -50,6 +52,28 @@ def number(var, name, needed=False, whole=False):
     if whole and v != int(v):
         raise ValueError(f"{name} must be a whole number.")
     return int(v) if whole else v
+
+
+def stated(rec):
+    """The typed values of a saved plan with their full names, in the groups of the page: [(group, [(name, value)])]. '' = left blank."""
+    typed, out = rec["typed"], []
+    clean = lambda t: re.sub(r" \(\)", "", re.sub(r"[,;]? ?(optional|blank = [^)]*|0 = none|like 2027-28)", "", t))
+    for group, rows in FIELDS:
+        group, lines = group.split(" (")[0], [(clean(t), typed.get(k, "")) for k, t in rows]
+        if rows[0][0] == "road_width":
+            lines = lines + [("Enters the pit at", rec["entry_name"])] if rec.get("road_spec") else [("Haul road", "none in this plan")]
+        elif rows[0][0] == "fill_top" and not rec.get("fill_spec"):
+            lines = [("Backfilling", "none in this plan")]
+        elif rows[0][0] == "density":
+            lines = [(t, v or ("none: what the pit holds is shared evenly" if k == "target_t" else "")) for (k, _t), (t, v) in zip(rows, lines)]
+            lines.append(("The working starts from", rec["start"] if rec["start"] == OLD_PIT else f"{rec['start']} side"))
+        out.append((group, lines))
+    spec = rec.get("dump_spec")
+    units = {"dump_top": " (RL, m)", "dump_slope": " (degrees)", "dump_lift": " (m)", "dump_berm": " (m)"}
+    out.append(("Waste dump", [(NAMES[k] + u, typed.get(k, "")) for k, u in units.items()]
+                + [("Dumping starts at the", spec["start"] if spec["start"] == NEAR_PIT else f"{spec['start']} side")] if spec else
+                [("Waste dump", "its area only" if rec.get("dump") else "none in this plan")]))
+    return out
 
 
 class SurveyPlanPage(Page):
@@ -114,6 +138,12 @@ class SurveyPlanPage(Page):
         self.scale = tk.StringVar(value="automatic")
         ttk.Combobox(r, textvariable=self.scale, values=("automatic", *(f"1:{v}" for v in SCALES)), state="readonly", width=10).pack(side="left")
         ttk.Label(r, text="one page for all years, then one for each year end", style="Muted.TLabel").pack(side="left", padx=8)
+        r = ttk.Frame(b)
+        r.pack(anchor="w", pady=(6, 0))
+        ttk.Button(r, text="Make the plan report (PDF)", command=self.make_report).pack(side="left")
+        ttk.Label(r, text="tables, waste, distance checks, open points and all drawings in one file", style="Muted.TLabel").pack(side="left", padx=8)
+        self.sheet_fields = SheetFields(b, self.ss)                # the names printed on the sheets and the report
+        self.sheet_fields.pack(anchor="w", pady=(6, 0))
         self.head = tk.Label(b, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
         self.head.pack(fill="x", pady=(8, 4))
         cols = (("year", "Year", 74), ("rom", "ROM (t)", 84), ("sale", "Saleable (t)", 88), ("moves", "Moves out (m)", 94), ("cover", "Cover (m³)", 84),
@@ -138,6 +168,7 @@ class SurveyPlanPage(Page):
         from survey import yearplan as Y
         from survey.backfill import Fill
         from survey.haulroad import HaulRoad
+        from survey.setbacks import plan_notes
         from survey.wastedump import Dump, add_dump
         try:
             info = ss.dem()
@@ -173,7 +204,7 @@ class SurveyPlanPage(Page):
                 HaulRoad(**road).check()
             if fill:
                 Fill(**fill).check(design)
-            check = self._distance_inputs(pit)
+            check = self._distance_check(pit)
         except Exception as exc:
             self._error(exc)
             return
@@ -191,7 +222,7 @@ class SurveyPlanPage(Page):
             if area is not None:
                 progress(0.97, "Year-wise plan: building up the dump…")
                 room = {"room_m3": add_dump(p, info, area, Dump(**heap), limit, lease).rooms[-1]}
-            p["findings"] = check() + p["findings"]
+            p["findings"] = plan_notes(check()) + p["findings"]
             return p, room
 
         def done(res):
@@ -208,25 +239,14 @@ class SurveyPlanPage(Page):
             self.shell.refresh()
         self.app._run(work, done, on_stop=lambda status, msg: self._error((msg or status).splitlines()[0]))
 
-    def _distance_inputs(self, pit):
-        """A function giving the findings of the distance checks for this pit (step 6), with its inputs read now."""
+    def _distance_check(self, pit):
+        """A function giving the distance checks of step 6 for this pit, with its inputs read now; None when no rules are chosen there."""
         from survey import setbacks as S
         st = self.ss.setback_state()
         if st["rules"] not in S.RULES:
-            return lambda: ["The distances to roads, buildings and the lease boundary are not checked: do step 6 for this pit limit."]
+            return lambda: None
         working, near, frame, _back = self.ss.setback_inputs(pit)
-
-        def fn():
-            c = S.check(working, near, st["rules"], frame=frame, margin=st["margin"], barrier=st["barrier"],
-                        barrier_source=st["barrier_source"])
-            n = c["counts"]
-            out = [f"This pit limit is TOO CLOSE to {n[S.TOO_CLOSE]} feature(s): see step 6 before using the plan."] if n[S.TOO_CLOSE] else []
-            if n[S.CONFIRM] + n[S.NO_RULE]:
-                out.append(f"{n[S.CONFIRM] + n[S.NO_RULE]} distance(s) are still to be confirmed in step 6.")
-            if not any(q["kind"] == S.LEASE for q in c["rows"]):
-                out.append("No lease boundary is marked in step 6, so digging outside the lease is not checked.")
-            return out
-        return fn
+        return lambda: S.check(working, near, st["rules"], frame=frame, margin=st["margin"], barrier=st["barrier"], barrier_source=st["barrier_source"])
 
     def source(self):
         """A function giving the saved plan with its grids (worked out again from the typed values when it is not in memory), to
@@ -337,19 +357,18 @@ class SurveyPlanPage(Page):
             return
         ss, rec = self.ss, got.rec
         try:
-            self.shell.pages["survey_terrain"].sheet_fields.save()
-            sheet, ctx = ss.sheet(), ss.sheet_inputs(ss.dem())
+            sheet, ctx = self._sheet_context(rec)
         except Exception as exc:
             self._error(exc)
             return
-        scale = None if self.scale.get() == "automatic" else int(self.scale.get()[2:])
+        scale = self._scale()
         out = ss.project.folder / "plans" / f"year_plan_sheets_{time.strftime('%Y%m%d-%H%M%S')}"
 
         def work(token, log, progress):
             from survey import plansheet as S
             progress(0.1, "Plan sheets: reading the plan and the ground…")
             made = got()
-            ctx.update(pit=rec["pit"], dump=rec.get("dump"), limit=made["limit"], dump_geom=made["dump"], name=rec["name"], when=rec["when"])
+            ctx.update(limit=made["limit"], dump_geom=made["dump"])
             ctx["area"] = S.year_area(ctx, made["limit"], made["dump"], scale)
             S.choose(ctx["area"], scale)
             ctx["contours"], ctx["contour_note"] = S.ground_lines(made["info"], ctx["area"], scale=scale)
@@ -363,13 +382,78 @@ class SurveyPlanPage(Page):
             pdf, pages = res
             q = pages[0]
             self.app.status.set(f"Saved {pdf}: {len(pages)} pages, {q['sheet']} at 1:{q['scale']}. Print at 100 %. " + SheetFields.missing(sheet)
-                                + (" Fill them in under Section drawing in step 5." if SheetFields.missing(sheet) else ""))
+                                + (" Fill them in below the buttons." if SheetFields.missing(sheet) else ""))
+            open_path(pdf, self)
+        self.app._run(work, done, on_stop=lambda status, msg: self._error((msg or status).splitlines()[0]))
+
+    def _scale(self):
+        return None if self.scale.get() == "automatic" else int(self.scale.get()[2:])
+
+    def _sheet_context(self, rec):
+        """What the sheets print and show: the names, and survey.session.sheet_inputs with the plan's own names."""
+        self.sheet_fields.save()
+        return self.ss.sheet(), dict(self.ss.sheet_inputs(self.ss.dem()), pit=rec["pit"], dump=rec.get("dump"), name=rec["name"], when=rec["when"])
+
+    def make_report(self):
+        got = None if self.app.busy else self._current()
+        if not got:
+            return
+        ss, rec = self.ss, got.rec
+        try:
+            sheet, ctx = self._sheet_context(rec)
+            info, georef, image, pyramid = ss.dem(), ss.georef(), ss.read_info, ss.pyramid
+            check, lease = self._distance_check(rec["pit"]), ss.lease_area(info)
+            now = {f.uid: f for f in ss.project.features("accepted")}
+            drawn = [u for u in dict.fromkeys(r["uid"] for r in ss.terrain_results() if r["what"] == "section") if u in now and now[u].kind == "line"]
+            sections = sorted(((now[u].name, ss.section_inputs(u, info, without=(rec["pit"],))) for u in drawn), key=lambda q: q[0])
+            shapes = [("lease boundary", now[u].geometry()) for u, k in ss.setback_state()["kinds"].items()
+                      if k.get("kind") == LEASE and u in now and now[u].kind == "polygon"]
+            shapes += [(t, now[u].geometry()) for t, u in (("pit limit", rec["pit"]), ("waste dump", rec.get("dump"))) if u]
+            middle = georef.pixel_to_lonlat(*now[rec["pit"]].geometry().centroid.coords[0])
+            data = dict(rec=rec, sheet=sheet, names=SheetFields.FIELDS, dem=info, stated=stated(rec),
+                        sources=[("Survey image", f"{ss.info.name}, {ss.info.width:,} × {ss.info.height:,} pixels"),
+                                 ("Position of the image", f"{ss.positioning.origin}; {georef.crs_label}"),
+                                 ("Elevation file", f"{info.name}, {info.kind}, cells of {info.cell[0]:.2f} m"), ("Height reference", info.datum),
+                                 ("Grid of the drawings", info.crs_label), ("Cells the plan is worked out on", f"{rec['cell_m']:.2f} m")])
+        except Exception as exc:
+            self._error(exc)
+            return
+        scale, out = self._scale(), ss.project.folder / "reports" / f"plan_report_{time.strftime('%Y%m%d-%H%M%S')}"
+
+        def work(token, log, progress):
+            from survey import planreport as R
+            from survey.plansheet import _dms
+            progress(0.05, "Plan report: reading the plan and the ground…")
+            made = got()
+            p, limit, dump = made["plan"], made["limit"], made["dump"]
+            ctx.update(limit=limit, dump_geom=dump)
+            size = lambda g: f"{g.area:,.0f} m² ({g.area / 1e4:.2f} ha)"
+            data["sources"] += [("Area of the pit limit", size(limit)), *([("Area drawn for the dump", size(dump))] if dump is not None else []),
+                                *([("Area of the lease, as drawn", f"{size(lease)}; not the area in the lease deed")] if lease is not None else [])]
+            heap = p["grid"].get("dump")
+            data.update(road=p["road"], checks=check(), dump_foot=heap.foot if heap is not None else None,
+                        dump_out_m2=dump.difference(lease).area if dump is not None and lease is not None else 0.0,
+                        place=f"{_dms(middle[1], 'NS')}, {_dms(middle[0], 'EW')}", photo=R.site_picture(image, pyramid, georef, shapes))
+            progress(0.2, "Plan report: contours and sections…")
+            pages, data["left_out"] = R.drawings(made, rec, ctx, sheet, sections, lease, scale)
+
+            def tick(f):
+                token.check()
+                progress(0.3 + 0.7 * f, "Plan report: drawing the pages…")
+            return (*R.write(out, data, pages, tick), data["left_out"])
+
+        def done(res):
+            pdf, pages, points, first, left = res
+            self.app.status.set(f"Saved {pdf}: {len(pages)} pages, {points} open points"
+                                + (f", {len(first)} to be settled first. " if first else ". ") + SheetFields.missing(sheet)
+                                + (f" Not in it: {'; '.join(t.split(':')[0].lower() for t in left)} (the report says why)." if left else ""))
             open_path(pdf, self)
         self.app._run(work, done, on_stop=lambda status, msg: self._error((msg or status).splitlines()[0]))
 
     # ------------------------------------------------------------------ display
     def refresh(self):
         ss = self.ss
+        self.sheet_fields.load()
         path = ss.project.path if ss.active else None
         rec = ss.yearplan() if ss.active else None
         feats = ss.project.features("accepted") if ss.active else []

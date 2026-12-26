@@ -224,9 +224,12 @@ class SurveySession:
 
     def dem(self):
         """The project's DemInfo, or None. Raises SurveyError when the file is gone or is no longer the same."""
+        return self._dem_file(self.project.get("dem") if self.project else None)
+
+    @staticmethod
+    def _dem_file(d):
         from survey.raster import fingerprint
         from survey.terrain import DemInfo
-        d = self.project.get("dem") if self.project else None
         if not d:
             return None
         info = DemInfo.from_dict(d)
@@ -425,10 +428,45 @@ class SurveySession:
         now = json.loads(json.dumps(self._plan_basis(rec["pit"], rec.get("dump"), rec.get("road_from"))))
         return dict(rec, stale=rec["basis"] != now)
 
-    def show_plan_layers(self, records):
-        """Put the years on the map as overlay layers, in place of the layers of an earlier plan."""
+    # ------------------------------------------------------------------ two surveys (survey.compare)
+    def other_dem(self):
+        """The DemInfo of the survey the project's own is compared with, or None. Raises like dem()."""
+        return self._dem_file((self.project.get("other_dem") or None) if self.project else None)
+
+    def set_other_dem(self, info):
+        with self.project._tx():
+            self.project._set("other_dem", info.to_dict())
+            self.project._log(None, "other_dem", {"name": info.name, "fingerprint": info.fingerprint, "datum": info.datum})
+        self.changed("compare")
+
+    def _compare_basis(self, rec):
+        """What a comparison rests on besides the typed values: both files, the accepted polygons and their kinds, and the plan."""
+        kinds, plan = self.setback_state()["kinds"], self.yearplan() if rec.get("year") is not None else None
+        return [self.project.get("dem"), self.project.get("other_dem"), str(self.positioning_key()),
+                sorted([f.uid, f.coords, f.holes, kinds.get(f.uid, {}).get("kind", "")] for f in self.project.features("accepted") if f.kind == "polygon"),
+                [plan["when"], plan["stale"]] if plan else None]
+
+    def save_comparison(self, rec):
+        """Keep the latest comparison (figures and typed values, not the grids)."""
+        import json
+        rec = json.loads(json.dumps(dict(rec, basis=self._compare_basis(rec))))
+        with self.project._tx():
+            self.project._set("compare", rec)
+            self.project._log(None, "compare", {"when": rec["when"], "dug_m3": rec["record"]["whole"]["dug_m3"], "put_m3": rec["record"]["whole"]["put_m3"]})
+        self.changed("compare")
+
+    def comparison(self):
+        """The latest comparison with 'stale': whether something it rests on has changed. None when there is none."""
+        import json
+        rec = self.project.get("compare") if self.project else None
+        if not rec:
+            return None
+        return dict(rec, stale=rec["basis"] != json.loads(json.dumps(self._compare_basis(rec))))
+
+    def show_plan_layers(self, records, kind="PLAN"):
+        """Put the years (or, kind CHANGE, the differences of two surveys) on the map as overlay layers, in place of the earlier ones."""
         for o in self.overlays():
-            if o["format"] == "PLAN":
+            if o["format"] == kind:
                 self.remove_overlay(o["id"])
         for r in records:
             self.add_overlay_record(r)
@@ -542,7 +580,7 @@ class SurveySession:
             raise SurveyError(f"{rec['name']} (the same file content) is already an overlay of this project.")
         cov = overlay.coverage(rec, g, self.info.width, self.info.height)
         rec["coverage"] = cov
-        rec["colour"] = OVERLAY_COLOURS[len(self.overlays()) % len(OVERLAY_COLOURS)]
+        rec["colour"] = rec.get("colour") or OVERLAY_COLOURS[len(self.overlays()) % len(OVERLAY_COLOURS)]
         self.project.save_overlay(rec)
         self._overlay_cache = {}
         self.changed("overlays")

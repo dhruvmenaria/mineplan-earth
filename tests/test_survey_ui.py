@@ -90,7 +90,7 @@ def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
                                   "survey_export", "survey_score", "survey_terrain", "survey_setbacks",
-                                  "survey_plan", "advanced"))
+                                  "survey_plan", "survey_compare", "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
@@ -180,7 +180,7 @@ def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
         assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
         assert SS.folder_state(src) == before                    # nothing written beside the original
         for name in ("survey", "survey_map", "survey_export", "survey_score", "survey_terrain",
-                     "survey_setbacks", "survey_plan"):   # primary and Cancel visible at the small size
+                     "survey_setbacks", "survey_plan", "survey_compare"):   # primary and Cancel visible at the small size
             shell.show(name)
             for w, h in (tuple(app.wm_minsize()), (1366, 728)):
                 _resize(app, w, h)
@@ -1218,7 +1218,7 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
         shell.show("survey_plan")
         page = shell.pages["survey_plan"]
         _resize(app, *app.wm_minsize())
-        for name in ("survey_plan", "advanced"):                    # the longer menu still fits the smallest window
+        for name in ("survey_plan", "survey_compare", "advanced"):  # the longer menu still fits the smallest window
             b = shell.nav_buttons[name]
             assert b.winfo_ismapped() and b.winfo_rooty() + b.winfo_height() <= app.winfo_rooty() + app.winfo_height() + 1, name
         def inside(w):                                              # every field and button within the page's width
@@ -1228,7 +1228,7 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
             return wide
         for size in (tuple(app.wm_minsize()), (1366, 728)):
             _resize(app, *size)
-            for other in ("survey_terrain", "survey_setbacks", "survey_plan"):
+            for other in ("survey_terrain", "survey_setbacks", "survey_compare", "survey_plan"):
                 shell.show(other)
                 app.update()
                 page = shell.pages[other]
@@ -1441,6 +1441,7 @@ def test_years_on_sections_and_plan_sheets_in_the_app(shell, tmp_path, monkeypat
     import re
     from tkinter import filedialog
     import numpy as np
+    import survey.planreport as PR
     import survey.ui as SU
     import survey.yearplan_ui as YU
     from test_survey_terrain import dem, grid
@@ -1543,6 +1544,39 @@ def test_years_on_sections_and_plan_sheets_in_the_app(shell, tmp_path, monkeypat
                 if w.winfo_rootx() + w.winfo_width() > right + 1]
         assert wide == []
 
+        shell.show("survey_plan")                                   # the report: the same names, the section made above, the checks of today
+        assert page.sheet_fields.vars["mine"].get() == "Test mine"
+        page.sheet_fields.vars["holder"].set("A holder")
+        seen = {}
+        write = PR.write
+        monkeypatch.setattr(PR, "write", lambda out, data, drawings, tick: seen.update(data=data, drawings=drawings) or write(out, data, drawings, tick))
+        page.made = None
+        page.make_report()
+        _pump(app)
+        pdf, data = opened[-1], seen["data"]
+        assert pdf.parent == tmp_path / "sp" / "reports" and pdf.name.startswith("plan_report_") and ss.sheet()["holder"] == "A holder"
+        assert [t for t, _m in seen["drawings"]] == ["surface plan of the lease", "all years", "end of 2027-28", "end of 2028-29", "section A–A'"]
+        sheets = len(re.findall(rb"/Type /Page\b", pdf.read_bytes()))
+        assert f"{sheets} pages" in app.status.get() and "purpose, date of survey" in app.status.get() and "Not in it" not in app.status.get()
+        assert data["checks"] is None and "have not been checked" in " ".join(PR.urgent(data))
+        assert dict(data["stated"][0][1])["Deepest floor (RL, m)"] == "291" and data["photo"]["rgba"] is not None
+        assert {w for w, _g in data["photo"]["shapes"]} == {"pit limit", "lease boundary"} and data["photo"]["m_per_px"] == pytest.approx(0.05, rel=0.01)
+        assert dict(data["sources"])["Area of the pit limit"].startswith("4,900 m²") and "°" in data["place"]
+        ss.save_setbacks(rules="Rajasthan minor mineral (RMMCR 2017)")      # chosen after the plan: the report checks now, the plan is not made again
+        page.scale.set("1:2000")
+        page.make_report()
+        _pump(app)
+        data = seen["data"]
+        assert data["checks"]["counts"]["OK"] == 1 and PR.urgent(data) == [] and not any("not checked: do step 6" in q for q in PR.open_points(data))
+        assert opened[-1].read_bytes()[:5] == b"%PDF-"
+        for size in (tuple(app.wm_minsize()), (1366, 728)):
+            _resize(app, *size)
+            app.update()
+            right = page._scroll_canvas.winfo_rootx() + page._scroll_canvas.winfo_width()
+            assert page.sheet_fields.winfo_rootx() + page.sheet_fields.winfo_width() <= right + 1
+            assert all(w.winfo_rootx() + w.winfo_width() <= right + 1 for q in page.sheet_fields.master.winfo_children() if q.winfo_class() == "TFrame"
+                       for w in q.winfo_children())
+
         ss.project.edit(pit, coords=m((10, 10), (75, 10), (75, 80), (10, 80)))
         shell.refresh()
         assert [r["stale"] for r in ss.terrain_results()] == ["year-wise plan changed", "", "year-wise plan changed"]
@@ -1550,7 +1584,151 @@ def test_years_on_sections_and_plan_sheets_in_the_app(shell, tmp_path, monkeypat
         assert late["years"] == [] and late["plan_when"] is None    # nothing is drawn from a plan that no longer holds
         n = len(shell.boxes["info"])
         page.make_sheets()
-        assert len(shell.boxes["info"]) == n + 1 and not app.busy
+        page.make_report()
+        assert len(shell.boxes["info"]) == n + 2 and not app.busy
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_two_surveys_compared_in_the_app(shell, tmp_path, monkeypatch):
+    """A year of the plan is dug and a heap is put down between two made-up surveys: what is missing is asked for, the figures are the ones
+    that were made, layers replace each other and keep their colours, the PDF and the CSV are saved, a changed shape makes the comparison
+    out of date, and everything typed is there when the project is opened again."""
+    from tkinter import filedialog
+    import numpy as np
+    import survey.compare_ui as CU
+    from survey import yearplan as Y
+    from test_survey_terrain import X0, Y0, dem, grid
+    monkeypatch.setattr(CU, "open_path", lambda *a: None)
+    app = shell.app
+    img = SS.geotiff(tmp_path / "t.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])       # 120 × 120 m
+    x, y = grid()
+    base = np.full(x.shape, 300.0)
+    pick = {"path": str(dem(tmp_path / "old.tif", base))}
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: pick["path"])
+    _show(app)
+    try:
+        proj = str(tmp_path / "tw" / "t.mpsurvey")
+        shell.open_survey_image(str(img), project_path=proj)
+        ss = shell.survey
+        m = lambda *pts: [[a / 0.05, b / 0.05] for a, b in pts]
+        rect = lambda a, b, c, d: m((a, b), (c, b), (c, d), (a, d))
+        uid = {}
+        for name, shape in (("Final pit", rect(10, 10, 80, 80)), ("Dump", rect(85, 10, 118, 80)), ("Road", rect(2, 100, 118, 118)), ("Lease", rect(1, 1, 119, 119))):
+            uid[name] = ss.project.add_feature("polygon", shape, name=name, category="other")
+            ss.project.set_status(uid[name], "accepted")
+        ss.set_setback_kind(uid["Lease"], "lease boundary")
+        shell.show("survey_compare")
+        page = shell.pages["survey_compare"]
+        assert shell.primary_btn.cget("text") == "Compare the two surveys" and "Nothing compared yet" in page.head.cget("text")
+        page.choose()
+        assert "step 5 first" in shell.boxes["error"][-1][1]
+        heights = shell.pages["survey_terrain"]
+        shell.show("survey_terrain")
+        heights.kind.set("DTM")
+        heights.datum.set("EGM96")
+        heights.choose()
+        shell.show("survey_plan")
+        plan = shell.pages["survey_plan"]
+        plan.pit.set(next(k for k in plan._uids if k.startswith("Final pit")))
+        plan.start.set("north")
+        for k, v in dict(floor_rl="291", bench_h="3", berm_w="5", face_deg="90", cover_m="3", topsoil_m="0.5", cover_bench_h="3", cover_berm_w="3", cover_face_deg="90",
+                         ahead_m="5", density="2.5", recovery_pct="80", swell="1.25", years="2", first_year="2027-28").items():
+            plan.vars[k].set(v)
+        shell._primary()
+        _pump(app)
+        made = plan.made["plan"]
+        first = made["years"][0]
+        dug = first["mineral_m3"] + first["cover_m3"]
+        g, z = made["grid"]["ground"], base.copy()
+        X, Yy = g.surf.centres()
+        r0, c0 = int(round((Y0 - Yy[0]) / 0.5 - 0.5)), int(round((X[0] - X0) / 0.5 - 0.5))
+        z[r0:r0 + g.z.shape[0], c0:c0 + g.z.shape[1]][g.inside] = Y.surface(g, Y.Design(**made["design"]), *made["grid"]["ends"][0])[g.inside]
+        z[(x > 90) & (x < 110) & (y > 20) & (y < 60)] += 2                          # 1,600 m³
+        shell.show("survey_compare")
+        page.kind.set("DTM")
+        page.datum.set("EGM96")
+        page.choose()                                                               # the same file again
+        assert "file of step 5" in shell.boxes["error"][-1][1] and ss.other_dem() is None
+        shell._primary()
+        assert not app.busy and "day-month-year" in shell.boxes["error"][-1][1]
+        page.vars["date"].set("01-01-2026")
+        page.vars["other_date"].set("01-12-2026")
+        shell._primary()
+        assert not app.busy and "of the other survey first" in shell.boxes["error"][-1][1]
+        pick["path"] = str(dem(tmp_path / "new.tif", z + 0.3))
+        page.choose()
+        assert ss.other_dem().name == "new.tif" and "new.tif" in page.other_lbl.cget("text") and ss.dem().name == "old.tif"
+        page.save_csv()                                                             # nothing compared: nothing saved
+        assert "Compare the two surveys' first" in shell.boxes["info"][-1][1] and not (tmp_path / "tw" / "reports").exists()
+        shell._primary()
+        _pump(app)
+        assert "Mark some ground" in shell.boxes["error"][-1][1] and ss.comparison() is None
+        lines = page.steady.get(0, "end")
+        assert [q.split("  ")[0] for q in lines] == ["Final pit", "Dump", "Road"]   # the lease is not a piece of ground to choose
+        page.steady.selection_set(2)
+        page.year.set("2027-28")
+        shell._primary()
+        _pump(app)
+        rec = ss.comparison()
+        r = rec["record"]
+        assert not rec["stale"] and r["shift_m"] == pytest.approx(0.3, abs=1e-3) and [q["name"] for q in r["rows"]] == ["Final pit", "Dump"]
+        assert r["rows"][0]["dug_m3"] == pytest.approx(dug, rel=2e-3) and r["rows"][1]["put_m3"] == pytest.approx(1600, rel=2e-3)
+        assert r["plan"]["behind_m3"] == r["plan"]["early_m3"] == r["plan"]["never_m3"] == 0 and "as the plan has it" in page.notes.cget("text")
+        cells = [page.table.item(q, "values") for q in page.table.get_children()]
+        assert [q[0] for q in cells] == ["Final pit", "Dump", "Outside these areas", "All the ground in both files"] and cells[1][2] == f"{r['rows'][1]['put_m3']:,.0f}"
+        assert "shift of +0.30 m was taken out" in page.head.cget("text") and shell._survey_marks()["survey_compare"] == "✓"
+        for _ in range(2):                                                          # shown twice: in place of the earlier ones
+            shell.show("survey_compare")
+            page.show_map()
+            _pump(app)
+        from survey.comparesheet import ON_PHOTO
+        assert shell.current == "survey_map" and [(o["name"].split(" 01")[0], o["colour"]) for o in ss.overlays()] == [("Dug", ON_PHOTO[1]), ("Put down", ON_PHOTO[2])]
+        assert shell.pages["survey_map"].view.find_withtag("overlay")
+        shell.show("survey_compare")
+        page.sheet_fields.vars["mine"].set("Made-up mine")
+        page.make_report()
+        _pump(app)
+        folder = tmp_path / "tw" / "reports"
+        pdfs = list(folder.glob("two_surveys_*.pdf"))
+        assert len(pdfs) == 1 and pdfs[0].read_bytes()[:5] == b"%PDF-" and "pages" in app.status.get() and ss.sheet()["mine"] == "Made-up mine"
+        page.save_csv()
+        text = next(folder.glob("two_surveys_*.csv")).read_text(encoding="utf-8-sig")
+        assert "Final pit" in text and "Shift taken out: +0.300 m" in text and "2027-28" in text
+        # opened again: the typed values, the ground chosen and the figures are there, and the grids are worked out again when needed
+        page.made = plan.made = page._proj = None                                   # as after a restart of the app
+        for v in (*page.vars.values(), page.year, page.kind, page.datum):
+            v.set("")
+        page.steady.selection_clear(0, "end")
+        shell.open_survey_image(str(img), project_path=proj)
+        shell.show("survey_compare")
+        assert page.made is None and page.vars["other_date"].get() == "01-12-2026" and page.year.get() == "2027-28" and page.kind.get() == "DTM"
+        assert [page.steady.get(i).split("  ")[0] for i in page.steady.curselection()] == ["Road"] and len(page.table.get_children()) == 4
+        page.show_map()
+        _pump(app)
+        assert page.made and len(ss.overlays()) == 2
+        ss.project.edit(uid["Dump"], coords=rect(85, 10, 100, 80))
+        shell.show("survey_compare")
+        assert ss.comparison()["stale"] and "OUT OF DATE" in page.head.cget("text")
+        n = len(shell.boxes["info"])
+        page.make_report()
+        assert len(shell.boxes["info"]) == n + 1 and not app.busy and len(list(folder.glob("*.pdf"))) == 1
+        assert uid["Dump"] not in page._uids                                        # an edited shape goes back to review first
+        ss.project.set_status(uid["Dump"], "accepted")
+        shell.refresh()
+        page.steady.selection_clear(0, "end")
+        page.steady.selection_set(page._uids.index(uid["Dump"]))                    # the dump did change: said, not hidden
+        page.year.set(CU.NO_PLAN)
+        page.vars["limit"].set("0,2")
+        shell._primary()
+        assert not app.busy and "dot for decimals" in shell.boxes["error"][-1][1]
+        page.vars["limit"].set("0.2")
+        shell._primary()
+        _pump(app)
+        assert not ss.comparison()["stale"] and ss.comparison()["record"]["typed_limit"] and "did change" in page.notes.cget("text")
+        shell.pages["survey_compare"].refresh()
+        assert [page.steady.get(i).split("  ")[0] for i in page.steady.curselection()] == ["Dump"]
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)

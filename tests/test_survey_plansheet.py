@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("rasterio")
-from shapely.geometry import LineString, Point, box  # noqa: E402
+from shapely.geometry import LineString, Point, Polygon, box  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))
 from survey import plansheet as P  # noqa: E402
@@ -94,6 +94,21 @@ def test_names_that_do_not_fit_are_counted_and_long_notes_say_so():
     t = words(P.surface_plan(context(many, at(0, 0, 120, 120).bounds, markers=marks), {}))
     left = next(int(q.split("; ")[-1].split()[0]) for q in t if "not listed" in q)
     assert left + sum(q == "24°00'00.00\"N" for q in t) == 200
+
+
+def test_holes_stay_empty_whichever_way_they_are_drawn():
+    """The top of a dump lies in the hole of its sides: filled by mistake, it would be shown as a side."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    outer, hole = [(0, 0), (90, 0), (90, 90), (0, 90)], [(30, 30), (60, 30), (60, 60), (30, 60)]
+    for a in (outer, outer[::-1]):
+        for b in (hole, hole[::-1]):
+            m = P._Map("t", (0, 0, 90, 90), {}, context([], None), 1000, [])
+            m.area(Polygon(a, [b]), "#ff0000", 1.0, z=5)
+            canvas = FigureCanvasAgg(m.fig)
+            canvas.draw()
+            img = np.asarray(canvas.buffer_rgba())
+            see = lambda x, y: tuple(img[img.shape[0] - 1 - int(q[1]), int(q[0])][:3]) if (q := m.ax.transData.transform((x, y))) is not None else None
+            assert see(15, 45) == (255, 0, 0) and see(47, 43) == (255, 255, 255)
 
 
 def test_seconds_never_reach_sixty():

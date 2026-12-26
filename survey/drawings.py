@@ -571,7 +571,7 @@ def sections_pdf(secs, dem, out_path, sheet, plan, scale=None):
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp, infos = _tmp(out), []
     try:
-        with rc_context({"pdf.fonttype": 42, "font.family": "DejaVu Sans"}), PdfPages(tmp) as pdf:
+        with rc_context({"pdf.fonttype": 42, "font.family": "DejaVu Sans", "text.parse_math": False}), PdfPages(tmp) as pdf:
             for s in secs:
                 fig, _ax, info = _figure(s, dem, sheet, plan, scale)
                 pdf.savefig(fig)
