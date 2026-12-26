@@ -1,0 +1,324 @@
+"""The 'Heights & volumes' step: choose a measured elevation file (DSM or DTM), measure heaps and pits, work out a cut
+with the cover kept apart from the mineral, and save height profiles. The reading runs on the app's worker."""
+from __future__ import annotations
+
+import csv
+import os
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from guided_ui import Page, open_path
+from survey.terrain import BASES
+from survey.ui import _scroll_body
+
+
+def _m3(v):
+    return "—" if v is None else f"{v:,.0f} m³"
+
+
+def _t(v):
+    return "—" if v is None else f"{v:,.0f} t"
+
+
+def headline(rec):
+    r = rec["result"]
+    if rec["what"] == "volume":
+        base = f"RL {r['level']:g}" if r["base"] == "level" else r["base"]
+        return f"{_m3(r['above_m3'])} above, {_m3(r['below_m3'])} below ({base})"
+    if rec["what"] == "cut":
+        return f"mineral {_m3(r['mineral_ground_m3'])}, cover {_m3(r['cover_m3'])} to RL {r['floor_rl']:g}"
+    return f"{r['length_m']:,.1f} m long, RL {r['min_rl']:.2f} to {r['max_rl']:.2f}"
+
+
+def details(rec):
+    """The whole result in plain lines."""
+    r = rec["result"]
+    out = [f"{rec['name']}: {headline(rec)}"]
+    if rec["what"] == "volume":
+        out.append(f"Area {r['area_m2']:,.0f} m²; levels RL {r['min_rl']:.2f} to {r['max_rl']:.2f}; net {r['net_m3']:,.0f} m³.")
+        if r["other_base"]:
+            o = r["other_base"]
+            out.append(f"With the {o['base']} instead: {_m3(o['above_m3'])} above, {_m3(o['below_m3'])} below.")
+    elif rec["what"] == "cut":
+        out.append(f"Dug in all {_m3(r['total_m3'])}: cover {_m3(r['cover_m3'])} ({r['cover_m']:g} m thick) and mineral ground "
+                   f"{_m3(r['mineral_ground_m3'])}; deepest {r['max_depth_m']:.1f} m.")
+        out.append(f"ROM {_t(r['rom_t'])}; saleable {_t(r['saleable_t'])}; dump room needed {_m3(r['dump_room_m3'])}.")
+        if r["if_cover_ignored_t"] is not None and r["cover_m3"] > 0:
+            out.append(f"Counting the cover as mineral would have claimed {_t(r['if_cover_ignored_t'])} saleable: "
+                       f"{r['if_cover_ignored_t'] - r['saleable_t']:,.0f} t too much.")
+    if "m3_per_10cm" in r:
+        out.append(f"If the ground surface is 10 cm out against the {'floor' if rec['what'] == 'cut' else 'base'}, this moves "
+                   f"by about {r['m3_per_10cm']:,.0f} m³.")
+    if r.get("csv"):
+        out.append(f"Saved: {r['csv']}")
+    if r.get("missing_points"):
+        out.append(f"No height data at {r['missing_points']} point(s) along the line.")
+    out += ["⚠ " + w for w in r.get("warnings", [])]
+    if not rec["datum"]:
+        out.append("⚠ The height reference of this file was not stated: do not mix these levels with levels from elsewhere.")
+    if rec.get("stale"):
+        out.append(f"⚠ OUT OF DATE ({rec['stale']}): measure it again.")
+    return out
+
+
+class SurveyTerrainPage(Page):
+    title = "Heights & volumes"
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.ss = shell.survey
+        b = _scroll_body(self)
+        ttk.Label(b, wraplength=860, style="Muted.TLabel", text=(
+            "Heights come only from a measured elevation file made from the same drone survey: a DSM (top of everything) or a "
+            "DTM (bare ground) GeoTIFF. They are never guessed from the photo. A DSM includes trees, vehicles and "
+            "sheds. Only accepted features are measured.")).pack(anchor="w", pady=(2, 8))
+        r = ttk.Frame(b)
+        r.pack(anchor="w")
+        ttk.Button(r, text="Choose elevation file…", command=self.choose).pack(side="left")
+        ttk.Label(r, text="It is a").pack(side="left", padx=(10, 4))
+        self.kind = tk.StringVar(value="DSM")
+        ttk.Combobox(r, textvariable=self.kind, values=("DSM", "DTM", "unknown"), state="readonly", width=9).pack(side="left")
+        ttk.Label(r, text="Height reference").pack(side="left", padx=(10, 4))
+        self.datum = tk.StringVar()
+        ttk.Entry(r, textvariable=self.datum, width=24).pack(side="left")
+        self.dem_lbl = ttk.Label(b, wraplength=860, justify="left")
+        self.dem_lbl.pack(anchor="w", pady=(6, 8))
+
+        r = ttk.Frame(b)
+        r.pack(anchor="w", pady=(2, 0))
+        ttk.Label(r, text="Feature").pack(side="left")
+        self.feature = tk.StringVar()
+        self.feature_box = ttk.Combobox(r, textvariable=self.feature, state="readonly", width=52)
+        self.feature_box.pack(side="left", padx=6)
+        self._uids = {}
+
+        v = ttk.LabelFrame(b, text="Volume of a heap or a pit", padding=8)
+        v.pack(fill="x", pady=(10, 0))
+        ttk.Label(v, text="Measured from").pack(side="left")
+        self.base = tk.StringVar(value="edge surface")
+        ttk.Combobox(v, textvariable=self.base, values=BASES, state="readonly", width=13).pack(side="left", padx=6)
+        ttk.Label(v, text="Base RL (for 'level')").pack(side="left", padx=(8, 4))
+        self.level = tk.StringVar()
+        ttk.Entry(v, textvariable=self.level, width=9).pack(side="left")
+        ttk.Button(v, text="Measure volume", command=self.run_volume).pack(side="left", padx=10)
+        ttk.Button(v, text="Save height profile (line)", command=self.run_profile).pack(side="left")
+
+        c = ttk.LabelFrame(b, text="Dig down to a floor, with soil and mineral kept apart", padding=8)
+        c.pack(fill="x", pady=(10, 0))
+        self.cut_vars = {}
+        g = ttk.Frame(c)
+        g.pack(anchor="w")
+        for i, (k, t) in enumerate((("floor_rl", "Floor RL (m)"), ("cover_m", "Cover thickness (m, 0 = none)"),
+                                    ("density", "Density (t/m³)"), ("recovery_pct", "Recovery (%)"),
+                                    ("swell", "Swell factor"))):
+            self.cut_vars[k] = tk.StringVar()
+            ttk.Label(g, text=t).grid(row=i // 3, column=2 * (i % 3), sticky="w", padx=(0, 4), pady=2)
+            ttk.Entry(g, textvariable=self.cut_vars[k], width=9).grid(row=i // 3, column=2 * (i % 3) + 1, padx=(0, 14))
+        self.use_worked = tk.BooleanVar(value=True)
+        ttk.Checkbutton(c, variable=self.use_worked, text=(
+            "The cover is already gone inside other accepted 'disturbed / excavated ground' polygons")).pack(anchor="w", pady=(4, 0))
+        ttk.Button(c, text="Work out the cut", command=self.run_cut).pack(anchor="w", pady=(6, 0))
+
+        self.tree = ttk.Treeview(b, columns=("when", "name", "result", "state"), show="headings", height=6, selectmode="browse")
+        for k, t, w in (("when", "When", 120), ("name", "Feature", 160), ("result", "Result", 430), ("state", "State", 140)):
+            self.tree.heading(k, text=t)
+            self.tree.column(k, width=w, stretch=k == "result")
+        self.tree.pack(fill="x", pady=(12, 4))
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._show())
+        self.out = tk.Label(b, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
+        self.out.pack(fill="x")
+        r = ttk.Frame(b)
+        r.pack(anchor="w", pady=(6, 0))
+        ttk.Button(r, text="Save results as CSV", command=self.save_csv).pack(side="left")
+        ttk.Button(r, text="Open folder", command=lambda: self.ss.active and open_path(self._folder(), self)).pack(side="left", padx=6)
+        self._sig = None
+
+    # ------------------------------------------------------------------ helpers
+    def _folder(self):
+        p = self.ss.project.folder / "heights"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def _error(self, text):
+        messagebox.showerror("Heights & volumes", str(text), parent=self)
+
+    def _number(self, var, name, needed=False):
+        t = var.get().strip().replace(" ", "")
+        if not t:
+            if needed:
+                raise ValueError(f"Enter the {name}.")
+            return None
+        try:
+            return float(t)
+        except ValueError:
+            raise ValueError(f"{name}: '{var.get()}' is not a number (use a dot for decimals).") from None
+
+    def _ready(self, kind):
+        """(uid, DemInfo, geometry) of the chosen feature, or None after saying what is missing."""
+        if self.app.busy or not self.ss.active:
+            return None
+        try:
+            info = self.ss.dem()
+            if info is None:
+                raise ValueError("Choose the elevation file (DSM or DTM) first.")
+            uid = self._uids.get(self.feature.get())
+            if uid is None or self.ss.project.feature(uid).kind != kind:
+                raise ValueError(f"Choose an accepted {kind} in the Feature list. Draw and accept one in Map & review if there "
+                                 "is none.")
+            return uid, info, self.ss.on_dem(uid, info)
+        except Exception as exc:
+            self._error(exc)
+            return None
+
+    def _run(self, uid, what, info, fn, text):
+        ss, path = self.ss, self.ss.project.path
+
+        def work(token, log, progress):
+            progress(0.2, text)
+            return fn()
+
+        def done(result):
+            if ss.active and ss.project.path == path:
+                rec = ss.add_terrain_result(uid, what, result, info)
+                self.shell.refresh()
+                self.tree.selection_set(rec["id"])
+                self._show()
+                self.app.status.set(f"{rec['name']}: {headline(rec)}")
+        self.app._run(work, done, on_stop=lambda status, msg: self._error((msg or status).splitlines()[0]))
+
+    # ------------------------------------------------------------------ actions
+    def choose(self):
+        if self.app.busy or not self.ss.active:
+            return
+        path = filedialog.askopenfilename(parent=self, title="Choose the DSM or DTM GeoTIFF",
+                                          filetypes=[("GeoTIFF", "*.tif *.tiff"), ("All files", "*.*")])
+        if not path:
+            return
+        from survey.terrain import inspect_dem
+        try:
+            info = inspect_dem(path, self.kind.get(), self.datum.get())
+            share = self.ss.set_dem(info)
+        except Exception as exc:
+            self._error(exc)
+            return
+        self.app.status.set(f"{info.name}: covers {share * 100:.0f} % of the image.")
+        self.shell.refresh()
+
+    def run_volume(self):
+        got = self._ready("polygon")
+        if not got:
+            return
+        uid, info, geom = got
+        base = self.base.get()
+        try:
+            level = self._number(self.level, "base RL", needed=True) if base == "level" else None
+        except ValueError as exc:
+            self._error(exc)
+            return
+        from survey import terrain
+        self._run(uid, "volume", info, lambda: terrain.volume(info, geom, base, level), "Heights: measuring the volume…")
+
+    def run_cut(self):
+        got = self._ready("polygon")
+        if not got:
+            return
+        uid, info, geom = got
+        try:
+            v = {k: self._number(var, k.replace("_", " "), needed=k in ("floor_rl", "cover_m"))
+                 for k, var in self.cut_vars.items()}
+            worked = self.ss.worked_ground(uid, info) if self.use_worked.get() else []
+        except Exception as exc:
+            self._error(exc)
+            return
+        from survey import terrain
+        self._run(uid, "cut", info, lambda: terrain.cut(info, geom, worked=worked, **v), "Heights: working out the cut…")
+
+    def run_profile(self):
+        got = self._ready("line")
+        if not got:
+            return
+        uid, info, geom = got
+        out = self._folder() / f"profile_{uid}_{time.strftime('%Y%m%d-%H%M%S')}.csv"
+
+        def fn():
+            from survey import terrain
+            p = terrain.profile(info, geom)
+            _write_csv(out, ["chainage_m", "rl_m"], zip(p.pop("chainage_m"), p.pop("rl")))
+            return dict(p, csv=str(out))
+        self._run(uid, "profile", info, fn, "Heights: reading the profile…")
+
+    def save_csv(self):
+        rows = self.ss.terrain_results()
+        if not rows:
+            messagebox.showinfo("Heights & volumes", "There are no results to save yet.", parent=self)
+            return
+        out = self._folder() / f"results_{time.strftime('%Y%m%d-%H%M%S')}.csv"
+        keys = ["base", "level", "above_m3", "below_m3", "net_m3", "floor_rl", "cover_m", "total_m3", "cover_m3",
+                "mineral_ground_m3", "rom_t", "saleable_t", "reject_m3", "dump_room_m3", "area_m2", "missing_m2", "min_rl",
+                "max_rl", "length_m", "m3_per_10cm"]
+        _write_csv(out, ["when", "feature", "what", *keys, "elevation_file", "height_reference", "out_of_date", "warnings"],
+                   ([r["when"], r["name"], r["what"], *(r["result"].get(k) for k in keys), r["dem_name"],
+                     r["datum"] or "not stated", r["stale"], " | ".join(r["result"].get("warnings", []))] for r in rows))
+        self.app.status.set(f"Saved {out}")
+
+    # ------------------------------------------------------------------ display
+    def _show(self):
+        sel = self.tree.selection()
+        rec = next((r for r in self.ss.terrain_results() if sel and r["id"] == sel[0]), None)
+        bad = rec and (rec["stale"] or rec["result"].get("warnings") or not rec["datum"])
+        self.out.configure(text="\n".join(details(rec)) if rec else "Choose a feature and measure it.",
+                           bg="#fff4e5" if bad else "#eef5f6", fg="#7a3d00" if bad else "#18333b")
+
+    def refresh(self):
+        ss = self.ss
+        names = {}
+        if ss.active:
+            for f in ss.project.features("accepted"):
+                if f.kind != "point":
+                    names[f"{f.name}  ({f.kind}, {f.category or 'no category'})  {f.uid[:4]}"] = f.uid
+        self._uids = names
+        self.feature_box.configure(values=list(names))
+        if self.feature.get() not in names:
+            self.feature.set(next(iter(names), ""))
+        if not ss.active:
+            text = "Add a survey image first."
+        else:
+            try:
+                d = ss.dem()
+                text = ("No elevation file chosen yet. Your drone software usually saves it as …_dsm.tif or …_dtm.tif." if d is None
+                        else f"✓ {d.name}: {d.kind}, cells {d.cell[0]:.3g} m, {d.crs_label}. Height reference: "
+                        + (d.datum or "NOT STATED — ask the survey team (for example EGM96 or ellipsoidal)") + ".")
+            except Exception as exc:
+                text = f"⚠ {exc}"
+        self.dem_lbl.configure(text=text)
+        rows = ss.terrain_results()
+        sig = (ss.project.path if ss.active else None, [(r["id"], r["stale"], r["name"]) for r in rows])
+        if sig != self._sig:
+            self._sig = sig
+            keep = self.tree.selection()
+            self.tree.delete(*self.tree.get_children())
+            for r in rows:
+                self.tree.insert("", "end", iid=r["id"], values=(r["when"], r["name"], headline(r),
+                                                                 f"OUT OF DATE: {r['stale']}" if r["stale"] else "current"))
+            if keep and self.tree.exists(keep[0]):
+                self.tree.selection_set(keep[0])
+            self._show()
+
+    def primary(self):
+        if not self.ss.active:
+            return "Add survey image…", self.shell.pages["survey"].choose
+        if not self.ss.project.get("dem"):
+            return "Choose elevation file…", self.choose
+        return "Measure volume", self.run_volume
+
+
+def _write_csv(path, head, rows):
+    tmp = Path(path).with_name(Path(path).name + ".partial")
+    with open(tmp, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(head)
+        for r in rows:
+            w.writerow(["" if v is None else round(v, 3) if isinstance(v, float) else v for v in r])
+    os.replace(tmp, path)

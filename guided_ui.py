@@ -27,7 +27,7 @@ STEPS = (("drawing", "1  Drawing"), ("checks", "2  Checks"), ("review", "3  Revi
          ("results", "5  Results"))
 # The second workflow: drone survey image -> reviewed geographic layer -> KML/KMZ (package survey/)
 SURVEY_STEPS = (("survey", "1  Survey image"), ("survey_map", "2  Map & review"), ("survey_export", "3  Survey export"),
-                ("survey_score", "4  Assist scorecard"))
+                ("survey_score", "4  Assist scorecard"), ("survey_terrain", "5  Heights & volumes"))
 AUTO_CHECK_MB = 150.0          # the check starts by itself below this size; above it the user starts it (it is long)
 
 
@@ -746,8 +746,10 @@ class GuidedShell(ttk.Frame):
         self.pages = {"drawing": DrawingPage(self), "checks": ChecksPage(self), "review": ReviewPage(self),
                       "export": ExportPage(self), "results": ResultsPage(self)}
         from survey.ui import SurveyExportPage, SurveyMapPage, SurveyPage, SurveyScorePage
+        from survey.terrain_ui import SurveyTerrainPage
         self.pages.update({"survey": SurveyPage(self), "survey_map": SurveyMapPage(self),
-                           "survey_export": SurveyExportPage(self), "survey_score": SurveyScorePage(self)})
+                           "survey_export": SurveyExportPage(self), "survey_score": SurveyScorePage(self),
+                           "survey_terrain": SurveyTerrainPage(self)})
         self.legacy_page = ttk.Frame(self.content, style="Panel.TFrame")
         self.pages["advanced"] = self.legacy_page
         # the persistent bar: the step's one primary action, what runs (stage, elapsed, last update) and Cancel
@@ -829,7 +831,8 @@ class GuidedShell(ttk.Frame):
                 "survey_map": (f"✎ {c['draft']}" if c["draft"] else "") + (f"  ✓ {c['accepted']}" if c["accepted"] else ""),
                 "survey_export": "✓" if ss.last_export else "",
                 "survey_score": (f"★ {len(ss.project.references())}"
-                                 if ss.project.get("reference_uids") else "")}
+                                 if ss.project.get("reference_uids") else ""),
+                "survey_terrain": "✓" if ss.project.get("dem") else ""}
 
     def refresh(self):
         if not hasattr(self, "pages"):

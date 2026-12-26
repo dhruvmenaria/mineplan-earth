@@ -218,6 +218,96 @@ class SurveySession:
         self.source_state = ("ok", "")
         self.changed("positioning")
 
+    # ------------------------------------------------------------------ heights and volumes (survey.terrain)
+    MAX_TERRAIN = 200
+    WORKED = "disturbed / excavated ground"
+
+    def dem(self):
+        """The project's DemInfo, or None. Raises SurveyError when the file is gone or is no longer the same."""
+        from survey.raster import fingerprint
+        from survey.terrain import DemInfo
+        d = self.project.get("dem") if self.project else None
+        if not d:
+            return None
+        info = DemInfo.from_dict(d)
+        p = Path(info.path)
+        if not p.is_file():
+            raise SurveyError(f"The elevation file is not at {info.path}. Choose it again.")
+        if p.stat().st_size != info.size or fingerprint(p) != info.fingerprint:
+            raise SurveyError(f"{info.name} has changed since it was chosen. Choose it again.")
+        return info
+
+    def set_dem(self, info):
+        """Use an inspected elevation model (survey.terrain.inspect_dem) in this project. Refused when it does not
+        overlap the image at all: it would be another site's, or in the wrong coordinate system."""
+        from shapely.geometry import box
+        g = self.georef()
+        if g is None:
+            raise SurveyError("Position the image first: heights are looked up by position.")
+        a, _b, c, _d, e, f = info.transform
+        ground = box(c, f + info.height * e, c + info.width * a, f)
+        frame = self._to_dem(box(0, 0, self.info.width, self.info.height), info)
+        share = ground.intersection(frame).area / frame.area
+        if share <= 0:
+            raise SurveyError(f"{info.name} does not overlap this image. It belongs to another site, or one of the two is in "
+                              "the wrong coordinate system.")
+        with self.project._tx():
+            self.project._set("dem", info.to_dict())
+            self.project._log(None, "dem", {"name": info.name, "fingerprint": info.fingerprint, "datum": info.datum})
+        self.changed("dem")
+        return share
+
+    def _to_dem(self, geom, info):
+        import numpy as np
+        import shapely
+        from pyproj import CRS, Transformer
+        g = self.georef()
+        if g is None:
+            raise SurveyError("Position the image first: heights are looked up by position.")
+        planar, dst = g.to_crs(geom), CRS.from_wkt(info.crs_wkt)
+        if g.crs.to_2d().equals(dst):
+            return planar
+        tr = Transformer.from_crs(g.crs, dst, always_xy=True)
+        return shapely.transform(planar, lambda c: np.column_stack(tr.transform(c[:, 0], c[:, 1])))
+
+    def on_dem(self, uid, info):
+        """An ACCEPTED feature's geometry in the elevation model's CRS."""
+        f = self.project.feature(uid)
+        if f.status != "accepted":
+            raise SurveyError(f"{f.name} is {f.status}: accept it in Map & review before measuring it.")
+        return self._to_dem(f.geometry(), info)
+
+    def worked_ground(self, uid, info):
+        """Accepted polygons of excavated ground other than `uid`: the cover is already gone there."""
+        return [self._to_dem(f.geometry(), info) for f in self.project.features("accepted")
+                if f.kind == "polygon" and f.category == self.WORKED and f.uid != uid]
+
+    def add_terrain_result(self, uid, what, result, info):
+        import time
+        f = self.project.feature(uid)
+        rec = {"id": f"{time.time_ns():x}", "when": time.strftime("%Y-%m-%d %H:%M"), "uid": uid, "name": f.name, "what": what,
+               "shape": [f.coords, f.holes], "positioning": str(self.positioning_key()), "dem": info.fingerprint,
+               "dem_name": info.name, "datum": info.datum, "result": result}
+        with self.project._tx():
+            self.project._set("terrain", ((self.project.get("terrain") or []) + [rec])[-self.MAX_TERRAIN:])
+            self.project._log(uid, f"terrain-{what}", {"id": rec["id"], "dem": info.name})
+        self.changed("terrain")
+        return rec
+
+    def terrain_results(self):
+        """Saved results, newest first, each with 'stale': why it no longer holds ('' when it does)."""
+        if not self.project:
+            return []
+        dem, pos = (self.project.get("dem") or {}).get("fingerprint"), str(self.positioning_key())
+        now = {f.uid: f for f in self.project.features()}
+        out = []
+        for r in reversed(self.project.get("terrain") or []):
+            f = now.get(r["uid"])
+            why = ("feature deleted" if f is None else "shape changed" if [f.coords, f.holes] != r["shape"] else
+                   "elevation file changed" if r["dem"] != dem else "positioning changed" if r["positioning"] != pos else "")
+            out.append(dict(r, stale=why))
+        return out
+
     # ------------------------------------------------------------------ control points (survey.gcp)
     def gcp_state(self):
         """(points, crs text, model) of the project's control-point work."""

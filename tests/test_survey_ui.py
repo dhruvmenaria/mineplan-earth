@@ -84,7 +84,7 @@ def _show(app):
 def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
-                                  "survey_export", "survey_score", "advanced"))
+                                  "survey_export", "survey_score", "survey_terrain", "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
@@ -173,7 +173,7 @@ def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
         from survey.export import read_kml_features
         assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
         assert SS.folder_state(src) == before                    # nothing written beside the original
-        for name in ("survey", "survey_map", "survey_export", "survey_score"):   # primary and Cancel visible at the small size
+        for name in ("survey", "survey_map", "survey_export", "survey_score", "survey_terrain"):   # primary and Cancel visible at the small size
             shell.show(name)
             for w, h in (tuple(app.wm_minsize()), (1366, 728)):
                 _resize(app, w, h)
@@ -957,6 +957,82 @@ def test_measure_tool_and_undo_redo_on_the_map(shell, tmp_path):
         assert len(ss.project.features()) == 1 and "import from demo.kml" in mp.status.cget("text")
         mp.redo()
         assert len(ss.project.features()) == n
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_heights_and_volumes_in_the_app(shell, tmp_path, monkeypatch):
+    """Choose a made-up DSM, measure a heap of known volume, work out a cut with the cover kept apart, save a profile and
+    the CSV; an edited shape makes its result out of date; a photo and another site's file are refused."""
+    from tkinter import filedialog
+    from test_survey_terrain import HEAP_M3, dem, grid, heap
+    app = shell.app
+    src = tmp_path / "img"
+    src.mkdir()
+    img = SS.geotiff(src / "site.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])   # 120 × 120 m at 5 cm
+    x, y = grid()
+    good = dem(tmp_path / "site_dsm.tif", 300 + heap(x, y))
+    pick = {"path": str(img)}
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: pick["path"])
+    _show(app)
+    try:
+        shell.open_survey_image(str(img), project_path=str(tmp_path / "tp" / "site.mpsurvey"))
+        ss = shell.survey
+        px = lambda *m: [v / 0.05 for v in m]
+        toe = [px(29, 29), px(91, 29), px(91, 91), px(29, 91)]
+        u = ss.project.add_feature("polygon", toe, name="Heap", category="stockpile (candidate)")
+        ln = ss.project.add_feature("line", [px(20, 60), px(100, 60)], name="Section A")
+        for f in (u, ln):
+            ss.project.set_status(f, "accepted")
+        shell.show("survey_terrain")
+        page = shell.pages["survey_terrain"]
+        assert shell.primary_btn.cget("text") == "Choose elevation file…"
+        page.choose()                                              # the photo itself: refused
+        assert "picture" in shell.boxes["error"][-1][1] and ss.dem() is None
+        pick["path"] = str(good)
+        page.choose()
+        assert ss.dem().name == "site_dsm.tif" and "NOT STATED" in page.dem_lbl.cget("text")
+        page.datum.set("EGM96")
+        page.choose()
+        assert "EGM96" in page.dem_lbl.cget("text") and shell.primary_btn.cget("text") == "Measure volume"
+        choose = lambda n: page.feature.set(next(k for k in page._uids if k.startswith(n)))
+        choose("Heap")
+        shell._primary()
+        _pump(app)
+        r = ss.terrain_results()[0]
+        assert r["what"] == "volume" and r["result"]["above_m3"] == pytest.approx(HEAP_M3, rel=5e-3) and not r["stale"]
+        assert "10 cm" in page.out.cget("text") and "⚠" not in page.out.cget("text")
+        for k, v in dict(floor_rl="298", density="2.5", recovery_pct="80", swell="1.25").items():
+            page.cut_vars[k].set(v)
+        page.run_cut()                                             # the cover thickness must be stated
+        assert not app.busy and "cover" in shell.boxes["error"][-1][1]
+        page.cut_vars["cover_m"].set("1.0")
+        page.run_cut()
+        _pump(app)
+        c = ss.terrain_results()[0]["result"]
+        assert c["cover_m3"] == pytest.approx(62 * 62, rel=5e-3) and "too much" in page.out.cget("text")
+        choose("Section A")
+        page.run_profile()
+        _pump(app)
+        p = ss.terrain_results()[0]["result"]
+        assert p["max_rl"] == pytest.approx(306, abs=0.01) and Path(p["csv"]).read_text(encoding="utf-8-sig").startswith("chainage_m,rl_m")
+        page.save_csv()
+        saved = list((tmp_path / "tp" / "heights").glob("results_*.csv"))
+        assert len(saved) == 1 and saved[0].read_text(encoding="utf-8-sig").count("\n") == 4
+        ss.project.edit(u, coords=[px(35, 35), *toe[1:]])
+        shell.refresh()
+        assert [q["stale"] for q in ss.terrain_results()] == ["", "shape changed", "shape changed"]
+        with open(good, "r+b") as fh:                              # the elevation file changed on disk
+            fh.seek(good.stat().st_size - 8)
+            fh.write(b"\x01" * 8)
+        shell.refresh()
+        assert "has changed" in page.dem_lbl.cget("text")
+        import test_survey_terrain as TT
+        monkeypatch.setattr(TT, "X0", 600000.0)                    # another site
+        pick["path"] = str(dem(tmp_path / "other.tif", 300 + heap(x, y)))
+        page.choose()
+        assert "does not overlap" in shell.boxes["error"][-1][1]
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
