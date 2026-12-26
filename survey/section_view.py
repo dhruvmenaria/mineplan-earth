@@ -5,18 +5,12 @@ from __future__ import annotations
 import bisect
 import tkinter as tk
 
-from survey.drawings import COVER, GRID, INK, MINERAL, MUTED, _rl_range, _runs, ends, nice_step
+from survey.drawings import COVER, GRID, INK, MINERAL, MUTED, _mix, _rl_range, _runs, ends, nice_step, year_colours
 
 LEFT, RIGHT, TOP, BOTTOM = 62, 16, 44, 40
 
 
-def _tint(colour, share):
-    """The colour mixed with white, as the PDF's see-through fills look (Tk has no transparency)."""
-    v = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
-    return "#" + "".join(f"{round(255 - (255 - c) * share):02x}" for c in v)
-
-
-COVER_FILL, MINERAL_FILL = _tint(COVER, 0.75), _tint(MINERAL, 0.55)
+COVER_FILL, MINERAL_FILL = _mix(COVER, 0.75), _mix(MINERAL, 0.55)       # Tk has no transparency: tints of the PDF's colours
 
 
 class SectionView(tk.Canvas):
@@ -74,18 +68,27 @@ class SectionView(tk.Canvas):
             self.create_line([v for a, b in zip(d, c["mid"]) for v in (X(a), Y(b))], fill="white", width=2)
             edge = [(d[0], c["top"][0]), *zip(d, c["bottom"]), (d[-1], c["top"][-1])]
             self.create_line([v for a, b in edge for v in (X(a), Y(b))], fill=INK, dash=(5, 3))
+        years = s.get("years", [])
+        cols = year_colours(len(years))
+        for yr, col in zip(years, cols):
+            for q in yr["pieces"]:
+                pts = [(X(a), Y(b)) for a, b in zip(q["chainage"], q["top"])] + \
+                      [(X(a), Y(b)) for a, b in zip(q["chainage"][::-1], q["bottom"][::-1])]
+                self.create_polygon([v for p in pts for v in p], fill=_mix(col, {"cover": 0.3, "fill": 0.12}.get(q["kind"], 0.75)),
+                                    outline=col if q["kind"] == "fill" else "white")
         for run in _runs(s["chainage"], s["rl"]):
             self.create_line([v for a, b in run for v in (X(a), Y(b))], fill=INK, width=2)
-        last = -1e9
+        placed = []
         for q in s["crossings"]:
             for m in {q["from"], q["to"]}:
                 self.create_line(X(m), TOP - 8, X(m), TOP - 2, fill=MUTED)
             if q["to"] > q["from"]:
                 self.create_line(X(q["from"]), TOP - 8, X(q["to"]), TOP - 8, fill=MUTED)
             x = X((q["from"] + q["to"]) / 2)
-            if x - last > 6 * min(len(q["name"]), 18) + 10:
+            wide = 6 * min(len(q["name"]), 18) + 10
+            if all(abs(x - a) > (wide + b) / 2 for a, b in placed):
                 self.create_text(x, TOP - 10, text=q["name"][:18], anchor="s", fill=INK, font=small)
-                last = x
+                placed.append((x, wide))
         a, b = ends(s["name"])
         self.create_text(LEFT, 10, text=a, fill=INK, font=("Segoe UI", 10, "bold"))
         self.create_text(X(s["length_m"]), 10, text=b, fill=INK, font=("Segoe UI", 10, "bold"))
@@ -96,6 +99,15 @@ class SectionView(tk.Canvas):
             self.create_rectangle(x, H - 13, x + 14, H - 5, fill=col, outline="")
             self.create_text(x + 18, H - 9, text=t, anchor="w", fill=INK, font=small)
             x += 26 + 7 * len(t)
+
+        for yr, col in zip(years, cols) if len(years) <= 8 else ((years[0], cols[0]), (years[-1], cols[-1])):
+            self.create_rectangle(x, H - 13, x + 14, H - 5, fill=_mix(col, 0.75), outline="")
+            self.create_text(x + 18, H - 9, text=yr["year"], anchor="w", fill=INK, font=small)
+            x += 26 + 7 * len(yr["year"])
+        if years:
+            back = any(q["kind"] == "fill" for y in years for q in y["pieces"])
+            self.create_text(x, H - 9, text=("" if len(years) <= 8 else "(first and last year)  ") + "paler: cover"
+                             + (";  outlined: waste filled back" if back else ""), anchor="w", fill=MUTED, font=small)
 
     def read(self, x):
         """(chainage, level or None) under canvas position x, or None outside the section."""
@@ -122,6 +134,11 @@ class SectionView(tk.Canvas):
         for c in self.sec["cuts"]:
             if z is not None and c["chainage"][0] <= d <= c["chainage"][-1]:
                 text += f"   dig {max(0.0, z - c['floor_rl']):.1f} m to RL {c['floor_rl']:g}"
+        dug = [(yr["year"], min(b for a, b in zip(q["chainage"], q["bottom"]) if abs(a - d) < 0.5 + 1e-9))
+               for yr in self.sec.get("years", []) for q in yr["pieces"] if q["kind"] != "fill" and q["chainage"][0] - 1e-9 <= d <= q["chainage"][-1] + 1e-9
+               and any(abs(a - d) < 0.5 + 1e-9 for a in q["chainage"])]
+        if dug:
+            text += f"   dug {dug[0][0]}" + (f" to {dug[-1][0]}" if dug[-1][0] != dug[0][0] else "") + f", down to RL {min(b for _n, b in dug):.1f}"
         if z is not None:
             y = base - (z - lo) * sy
             self.create_oval(x - 4, y - 4, x + 4, y + 4, fill=INK, outline="white", width=2, tags="hover")

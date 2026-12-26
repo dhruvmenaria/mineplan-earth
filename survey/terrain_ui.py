@@ -13,7 +13,7 @@ from guided_ui import Page, open_path
 from survey.drawings import SCALES
 from survey.section_view import SectionView
 from survey.terrain import BASES
-from survey.ui import _scroll_body
+from survey.ui import SheetFields, _scroll_body
 
 
 def _m3(v):
@@ -54,6 +54,12 @@ def details(rec):
         out.append(f"Sheet {r['sheet']} at 1:{r['scale']}. Crosses {r['crossings']} accepted feature(s).")
         out += [f"{c['name']}: on this section, cover {c['cover_m2']:,.1f} m² and mineral ground {c['mineral_m2']:,.1f} m² to RL "
                 f"{c['floor_rl']:g}." for c in r["cuts"]]
+        if r.get("years"):
+            out.append("Dug on this section (m² cover / m² mineral): " + ", ".join(
+                f"{y['year']} {y['cover_m2']:,.0f} / {y['mineral_m2']:,.0f}" for y in r["years"]) + ".")
+            back = [y for y in r["years"] if y.get("fill_m2")]
+            if back:
+                out.append("Filled back on this section (m²): " + ", ".join(f"{y['year']} {y['fill_m2']:,.0f}" for y in back) + ".")
         out.append(f"Saved: {r['pdf']} and .dxf")
     if "m3_per_10cm" in r:
         out.append(f"If the ground surface is 10 cm out against the {'floor' if rec['what'] == 'cut' else 'base'}, this moves "
@@ -155,14 +161,9 @@ class SurveyTerrainPage(Page):
         self.view = SectionView(k)
         self.view.pack(fill="x")
         self.view.show(None)
-        g = ttk.Frame(k)
-        g.pack(anchor="w", pady=(6, 0))
-        self.sheet_vars = {}
-        for i, (key, t) in enumerate((("mine", "Name of mine"), ("holder", "Lease holder"), ("purpose", "Purpose"),
-                                      ("survey_date", "Date of survey"))):
-            self.sheet_vars[key] = tk.StringVar()
-            ttk.Label(g, text=t).grid(row=i // 2, column=2 * (i % 2), sticky="w", padx=(0, 4), pady=2)
-            ttk.Entry(g, textvariable=self.sheet_vars[key], width=34).grid(row=i // 2, column=2 * (i % 2) + 1, padx=(0, 14))
+        self.sheet_fields = SheetFields(k, self.ss)
+        self.sheet_fields.pack(anchor="w", pady=(6, 0))
+        self.sheet_vars = self.sheet_fields.vars
         r = ttk.Frame(k)
         r.pack(anchor="w", pady=(6, 0))
         ttk.Label(r, text="Scale").pack(side="left")
@@ -170,6 +171,8 @@ class SurveyTerrainPage(Page):
         ttk.Combobox(r, textvariable=self.scale, values=("automatic", *(f"1:{v}" for v in SCALES)), state="readonly",
                      width=11).pack(side="left", padx=6)
         ttk.Button(r, text="Draw section (PDF and DXF)", command=self.run_section).pack(side="left", padx=6)
+        self.with_plan = tk.BooleanVar(value=True)
+        ttk.Checkbutton(r, text="with the years of step 7", variable=self.with_plan).pack(side="left", padx=6)
         self.sections, self._proj = {}, None        # drawn in this session: result id → section
 
         self.tree = ttk.Treeview(b, columns=("when", "name", "result", "state"), show="headings", height=6, selectmode="browse")
@@ -367,9 +370,9 @@ class SurveyTerrainPage(Page):
         uid, info, _line = got
         ss = self.ss
         try:
-            sheet = {k: v.get().strip() for k, v in self.sheet_vars.items()}
-            ss.save_sheet(**sheet)
-            line, feats, cuts, plan = ss.section_inputs(uid, info)
+            sheet = self.sheet_fields.save()
+            years = self.shell.pages["survey_plan"].source() if self.with_plan.get() else None
+            line, feats, cuts, plan = ss.section_inputs(uid, info, without=(years.rec["pit"],) if years else ())
         except Exception as exc:
             self._error(exc)
             return
@@ -379,13 +382,17 @@ class SurveyTerrainPage(Page):
         drawn = {}
 
         def fn():
-            from survey import contours, drawings
-            s = contours.section(info, line, name, feats, cuts)
+            from survey import contours, drawings, yearplan
+            made = years() if years else None
+            s = contours.section(info, line, name, feats, cuts,
+                                 (lambda *a: yearplan.section_years(made["plan"], *a)) if made else None)
             pdf, sheets = drawings.sections_pdf([s], info, out, sheet, plan, scale)
             drawings.sections_dxf([s], info, out)
             drawn["s"] = s
             return dict(sheets[0], length_m=s["length_m"], min_rl=s["min_rl"], max_rl=s["max_rl"], pdf=str(pdf),
                         crossings=len(s["crossings"]), warnings=s["warnings"],
+                        plan_when=years.rec["when"] if s["years"] else None,
+                        years=[{k: y[k] for k in ("year", "cover_m2", "mineral_m2", "fill_m2")} for y in s["years"]],
                         cuts=[{k: c[k] for k in ("name", "cover_m2", "mineral_m2", "floor_rl")} for c in s["cuts"]])
         self._run(uid, "section", info, fn, "Section: reading the ground and drawing the sheet…",
                   after=lambda rec: self.sections.__setitem__(rec["id"], drawn["s"]))
@@ -420,9 +427,12 @@ class SurveyTerrainPage(Page):
         if path != self._proj:                          # another project: nothing carried over
             self._proj, self.sections = path, {}
             self.view.show(None)
-            sheet = ss.sheet() if ss.active else {}
-            for k, v in self.sheet_vars.items():
-                v.set(sheet.get(k, ""))
+            own = (ss.project.get("dem") if path else None) or {}     # above all not the height reference of another site
+            self.kind.set(own.get("kind", "DSM"))
+            self.datum.set(own.get("datum", ""))
+            for v in (self.level, *self.cut_vars.values()):
+                v.set("")
+        self.sheet_fields.load()
         names = {}
         if ss.active:
             for f in ss.project.features("accepted"):

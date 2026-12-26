@@ -4,6 +4,7 @@ check of every year-end face, dump room, and refusals when something is not stat
 from __future__ import annotations
 
 import dataclasses
+import json
 import sys
 from pathlib import Path
 
@@ -15,6 +16,8 @@ pytest.importorskip("cv2")
 sys.path.insert(0, str(Path(__file__).parent))
 from survey import terrain as T  # noqa: E402
 from survey import yearplan as Y  # noqa: E402
+from survey.backfill import Fill  # noqa: E402
+from survey.haulroad import HaulRoad  # noqa: E402
 from survey.raster import SurveyError  # noqa: E402
 from test_survey_terrain import HEAP_M3, at, dem, grid  # noqa: E402
 
@@ -180,3 +183,163 @@ def test_the_years_as_polygons(flat):
         assert all(PIT.buffer(0.6).covers(q["geom"]) for q in s)
         total += len(s)
     assert total >= 8
+
+
+def test_the_years_along_a_section_match_the_pit(flat, tmp_path):
+    from shapely.geometry import LineString
+    from survey import contours as C
+    from survey import drawings as D
+    from test_survey_terrain import X0, Y0
+    d = dataclasses.replace(HARD, cover_m=3, cover_bench_h=3, cover_berm_w=3, cover_face_deg=90, ahead_m=4)
+    p = Y.plan(flat, PIT, d, 3, start="west", first_year="2027")
+    line = LineString([(X0 + 2, Y0 - 60), (X0 + 118, Y0 - 60)])
+    s = C.section(flat, line, "Section A", years_of=lambda *a: Y.section_years(p, *a))
+    assert [y["year"] for y in s["years"]] == ["2027-28", "2028-29", "2029-30"]
+    assert sum(y["cover_m2"] for y in s["years"]) == pytest.approx(3 * 100, abs=2)           # the whole width, 3 m deep
+    assert sum(y["mineral_m2"] for y in s["years"]) == pytest.approx(3 * (92 + 82 + 72), abs=6)  # benches from RL 297
+    assert min(min(q["bottom"]) for y in s["years"] for q in y["pieces"]) == 288
+    first = [q["chainage"][0] for q in s["years"][0]["pieces"]]
+    last = [q["chainage"][-1] for q in s["years"][2]["pieces"]]
+    assert min(first) == pytest.approx(8, abs=0.6) and max(last) == pytest.approx(108, abs=0.6)
+    pdf, info = D.sections_pdf([s], flat, tmp_path / "s", {}, {"north": 0.0, "frame": None, "polygons": []})
+    assert pdf.is_file() and info[0]["scale"] == 500
+    import ezdxf
+    doc = ezdxf.readfile(str(D.sections_dxf([s], flat, tmp_path / "s")))
+    assert {"MP_SECTION_2027-28", "MP_SECTION_2029-30_COVER"} <= {q.dxf.layer for q in doc.modelspace().query("LWPOLYLINE")}
+    far = C.section(flat, LineString([(X0 + 2, Y0 - 3), (X0 + 118, Y0 - 3)]), "B", years_of=lambda *a: Y.section_years(p, *a))
+    assert far["years"] == [] and any("digs nothing" in w for w in far["warnings"])
+
+
+def test_opened_ground_year_ends_and_a_plan_worked_out_again(flat):
+    p = Y.plan(flat, PIT, HARD, 3, start="north")
+    got = Y.opened(p)
+    assert {i for i, _q in got} == {0, 1, 2} and sum(q.area for _i, q in got) == pytest.approx(100 ** 2, rel=0.01)
+    assert not any(a.intersection(b).area > 0.01 for n, (_i, a) in enumerate(got) for _j, b in got[n + 1:])
+    end = Y.end_shapes(p, 2)
+    assert {q["rl"] for q in end} == {288, 291, 294, 297} and sum(q["geom"].area for q in end) == pytest.approx(100 ** 2, rel=0.01)
+    assert next(q["geom"].area for q in end if q["rl"] == 288) == pytest.approx(70 ** 2, rel=0.01)
+    rec = {k: p[k] for k in ("design", "asked_years", "start", "years", "total")} | {"typed": {"target_t": "", "first_year": ""}}
+    again = Y.replan(flat, PIT, [], rec)
+    assert again["total"] == p["total"]
+    with pytest.raises(SurveyError, match="does not come out the same"):
+        Y.replan(flat, PIT, [], rec | {"total": {"rom_t": 1.0}})
+
+
+# ------------------------------------------------------------------------------------- haul road and backfilling
+ROAD = HaulRoad(width=8, grade=10, radius=8, side="north")
+TWO = dataclasses.replace(HARD, floor_rl=294)                       # two benches: 100 and 90 m square
+
+
+def test_a_haul_road_keeps_its_gradient_width_and_benches(flat):
+    p = Y.plan(flat, PIT, TWO, 2, start="north", road=ROAD)
+    r, g, way = p["road"], p["grid"]["ground"], p["grid"]["road"]
+    x, y, rl, along = np.array(r["line"]).T
+    assert rl[0] == pytest.approx(300, abs=0.01) and rl[-1] == 294 and r["reached"] and r["bottom"] == 294
+    step, down = np.diff(along), -np.diff(rl)
+    assert (down >= -1e-9).all() and (down <= step / 10 + 1e-6).all()                       # never steeper than 1 in 10, never up again
+    assert np.hypot(np.diff(x), np.diff(y)) == pytest.approx(step, abs=0.02)
+    assert r["length_m"] == pytest.approx(along[-1], abs=0.001) and 60 <= r["length_m"] <= 60 + 40                    # 6 m down, and level across the berm
+    assert y[0] == pytest.approx(PIT.bounds[3], abs=0.6) and x[0] == pytest.approx(PIT.centroid.x, abs=0.6)       # in from the north
+    end = Y.surface(g, Y.Design(**p["design"]), *p["grid"]["ends"][-1])
+    turn = np.gradient(np.unwrap(np.arctan2(np.gradient(y), np.gradient(x))), along)
+    assert abs(turn[2:-2]).max() <= 1 / 8 * 1.15
+    for i in range(5, len(x) - 5, 5):                                                       # clear over its full width
+        nx, ny = -(y[i + 1] - y[i - 1]), x[i + 1] - x[i - 1]
+        for k in np.linspace(-3.5, 3.5, 8) / np.hypot(nx, ny):
+            c, q = int((x[i] + k * nx - g.surf.x0) / g.surf.dx), int((g.surf.y0 - y[i] - k * ny) / g.surf.dy)
+            assert end[q, c] == pytest.approx(rl[i], abs=0.35), (i, k)
+    for rock, _cov in p["grid"]["ends"]:
+        assert Y.faces_ok(g, TWO, p["grid"]["head"], rock)
+    bare = Y.plan(flat, PIT, TWO, 2, start="north")
+    assert bare["total"]["rom_t"] == pytest.approx(r["without_t"], rel=1e-6) and p["total"]["rom_t"] < bare["total"]["rom_t"]
+    assert p["years"][-1]["road_rl"] == 294 and p["years"][0]["road_rl"] <= 300
+    said = " ".join(p["findings"])
+    assert "Haul road 8 m wide at 1 in 10" in said and "Metalliferous Mines Regulations" in said and "No haul road ramp" not in said
+    shape = Y.road_shape(p)
+    assert shape["geom"].area == pytest.approx(8 * r["length_m"], rel=0.03) and shape["rl"] == 294
+    assert "road" in {q["what"] for q in Y.end_shapes(p, 1)} and all(q["rl"] is None for q in Y.end_shapes(p, 1) if q["what"] == "road")
+    cells = way.on.sum() * g.area                                                           # with every cell it touches and a round end
+    assert shape["geom"].area <= cells <= shape["geom"].area + r["length_m"] * g.cell + 4 ** 2 * np.pi / 2 + 10
+
+
+def test_haul_road_where_asked_and_refused_where_it_cannot_be(flat):
+    x0, y0, x1, y1 = PIT.bounds
+    p = Y.plan(flat, PIT, TWO, 1, start="north", road=HaulRoad(8, 10, 8, at=(x1 + 3, y0 + 40)))
+    assert p["road"]["line"][0][:2] == pytest.approx((x1, y0 + 40), abs=0.6)
+    for bad, why in ((dict(width=None), "State the width"), (dict(grade=None), "State the gradient"), (dict(grade=2), "between 5 and 40"),
+                     (dict(radius=4), "cannot turn"), (dict(side=""), "Choose where")):
+        with pytest.raises(SurveyError, match=why):
+            Y.plan(flat, PIT, TWO, 1, road=dataclasses.replace(ROAD, **bad))
+    with pytest.raises(SurveyError, match="room to turn|hardly anything"):                  # 24 m pit, 8 m road
+        Y.plan(flat, at(40, 40, 64, 64), TWO, 1, start="north", road=ROAD)
+    steep = Y.plan(flat, at(20, 20, 70, 70), HARD, 1, start="north", road=dataclasses.replace(ROAD, grade=12))      # too small to go down 12 m
+    assert not steep["road"]["reached"] and steep["years"][-1]["deepest_rl"] == steep["road"]["bottom"] > 288
+    assert any("no floor below" in f for f in steep["findings"])
+
+
+ONE = dataclasses.replace(HARD, floor_rl=294, bench_h=6, recovery_pct=20, swell=1.25)
+FILL = Fill(top_rl=305, slope_deg=45, keep_m=10)
+
+
+def test_backfilling_by_hand(flat, tmp_path):
+    """One 6 m bench over 100 × 100 m, dug from the west in two equal years. In the second year the first 50 m are worked out; 10 m are
+    kept free, so 40 m can be filled: level at the old ground, and a 45° slope of 6 m towards the digging."""
+    from shapely.geometry import LineString
+    from survey import contours as C
+    from survey import drawings as D
+    from test_survey_terrain import X0, Y0
+    p = Y.plan(flat, PIT, ONE, 2, start="west", fill=FILL)
+    a, b = p["years"]
+    room = 100 * (34 * 6 + 6 * 6 / 2)
+    assert a["backfill_m3"] == 0 and a["dump_room_m3"] == a["waste_loose_m3"] == pytest.approx(30_000 * 0.8 * 1.25, rel=0.01)
+    assert b["backfill_m3"] == pytest.approx(room, rel=0.03) and b["dump_room_m3"] == pytest.approx(b["waste_loose_m3"] - b["backfill_m3"])
+    assert p["total"]["backfill_m3"] == b["backfill_m3"]
+    assert any("goes back into the worked-out pit" in f for f in p["findings"]) and any("14(4)" in f for f in p["findings"])
+    assert Y.fill_shapes(p, 0) == []
+    q, = Y.fill_shapes(p, 1)
+    assert q["rl"] == pytest.approx(300, abs=0.01) and q["geom"].area == pytest.approx(40 * 100, rel=0.03)      # never above the old ground
+    assert q["geom"].bounds[2] <= PIT.bounds[0] + 40 + 0.6
+    line = LineString([(X0 + 2, Y0 - 60), (X0 + 118, Y0 - 60)])
+    s = C.section(flat, line, "Section A", years_of=lambda *v: Y.section_years(p, *v))
+    assert [y["fill_m2"] for y in s["years"]] == pytest.approx([0, room / 100], abs=6)
+    pdf, _info = D.sections_pdf([s], flat, tmp_path / "s", {}, {"north": 0.0, "frame": None, "polygons": []})
+    import ezdxf
+    doc = ezdxf.readfile(str(D.sections_dxf([s], flat, tmp_path / "s")))
+    on = {e.dxf.layer for e in doc.modelspace().query("LWPOLYLINE")}
+    assert pdf.is_file() and f"MP_SECTION_{b['year']}_FILL".replace(" ", "_") in on
+    little = Y.plan(flat, PIT, dataclasses.replace(ONE, recovery_pct=90), 2, start="west", fill=FILL)["years"][1]
+    assert little["backfill_m3"] == pytest.approx(little["waste_loose_m3"], rel=1e-3) and little["dump_room_m3"] == pytest.approx(0, abs=5)
+    for bad, why in ((dict(top_rl=None), "State the top of the fill"), (dict(slope_deg=60), "between 10 and 45"), (dict(top_rl=290), "not above")):
+        with pytest.raises(SurveyError, match=why):
+            Y.plan(flat, PIT, ONE, 2, fill=dataclasses.replace(FILL, **bad))
+    with pytest.raises(SurveyError, match="swell factor"):
+        Y.plan(flat, PIT, dataclasses.replace(ONE, swell=None), 2, fill=FILL)
+
+
+def test_fill_keeps_off_the_road_and_the_plan_comes_out_the_same_again(flat, tmp_path):
+    d = dataclasses.replace(ONE, floor_rl=294, bench_h=3)
+    road = dataclasses.replace(ROAD, side="east")
+    p = Y.plan(flat, PIT, d, 3, start="west", road=road, fill=FILL)
+    fills, way = p["grid"]["fills"], p["grid"]["road"]
+    assert p["total"]["backfill_m3"] > 1000 and all((now >= was).all() for was, now in zip(fills, fills[1:]))
+    assert all((t[way.on] == 0).all() for t in fills)
+    assert all(y["backfill_m3"] + y["dump_room_m3"] == pytest.approx(y["waste_loose_m3"]) for y in p["years"])
+    rec = {k: p[k] for k in ("design", "asked_years", "start", "years", "total")} | {
+        "typed": {"target_t": "", "first_year": ""}, "road_spec": dataclasses.asdict(road), "fill_spec": dataclasses.asdict(FILL)}
+    again = Y.replan(flat, PIT, [], json.loads(json.dumps(rec)))
+    assert again["total"] == p["total"] and again["road"]["line"] == p["road"]["line"]
+    import ezdxf
+    from survey import drawings as D
+    out = D.plan_dxf([(y["year"], Y.year_shapes(p, i)) for i, y in enumerate(p["years"])], PIT, None, flat, tmp_path / "p", "t",
+                     Y.road_shape(p), [(y["year"], Y.fill_shapes(p, i)) for i, y in enumerate(p["years"])])
+    m = ezdxf.readfile(str(out)).modelspace()
+    centre, = m.query('POLYLINE[layer=="MP_HAUL_ROAD"]')
+    assert [v.dxf.location.z for v in centre.vertices] == pytest.approx([q[2] for q in p["road"]["line"]])
+    assert len(m.query('LWPOLYLINE[layer=="MP_HAUL_ROAD_EDGE"]')) == 1
+    assert {round(e.dxf.elevation) for e in m.query("LWPOLYLINE") if e.dxf.layer.startswith("MP_FILL_")} == {300}
+
+
+def test_year_colours_are_never_used_twice():
+    from survey.drawings import year_colours
+    for n in (1, 5, 8, 9, 30):
+        assert len(set(year_colours(n))) == n

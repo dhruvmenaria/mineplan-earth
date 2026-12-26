@@ -9,8 +9,9 @@ import uuid
 from tkinter import messagebox, ttk
 
 from guided_ui import Page, open_path
+from survey.drawings import SCALES
 from survey.terrain_ui import _write_csv
-from survey.ui import _scroll_body
+from survey.ui import SheetFields, _scroll_body
 from survey.yearplan import OLD_PIT, SIDES
 
 NO_DUMP = "(no dump chosen)"
@@ -22,8 +23,15 @@ FIELDS = (
                                              ("cover_face_deg", "Face slope (degrees)"), ("ahead_m", "Kept ahead of the mineral (m)"))),
     ("Mineral, years and production", (("density", "Density (t/m³)"), ("recovery_pct", "Recovery (%)"), ("swell", "Swell factor (optional)"),
                                        ("years", "Number of years"), ("first_year", "First year (like 2027-28)"),
-                                       ("target_t", "Target (ROM t a year; blank = share evenly)"), ("max_t", "Limit (ROM t a year, optional)"))))
-NAMES = {k: t.split(" (")[0] for _g, rows in FIELDS for k, t in rows}
+                                       ("target_t", "Target (ROM t a year; blank = share evenly)"), ("max_t", "Limit (ROM t a year, optional)"))),
+    ("Haul road into the pit (leave blank for none)", (("road_width", "Full width with drain and bund (m)"), ("road_grade", "Gradient, 1 in …"),
+                                                       ("road_radius", "Tightest turn, on the centre line (m)"))),
+    ("Backfilling the worked-out part (leave blank for none)", (("fill_top", "Top of the fill (RL, m)"), ("fill_slope", "Its side slope (degrees)"),
+                                                                ("fill_keep", "Kept behind the digging (m)"))))
+NAMES = {k: t.split(" (")[0] for _g, rows in FIELDS for k, t in rows} | {
+    "road_width": "Haul road width", "road_grade": "Haul road gradient, 1 in", "road_radius": "Haul road tightest turn", "fill_top": "Top of the fill",
+    "fill_slope": "Side slope of the fill", "fill_keep": "Fill kept behind the digging"}
+ENTRY = tuple(f"{s} side" for s in SIDES)
 
 
 def number(var, name, needed=False, whole=False):
@@ -73,7 +81,7 @@ class SurveyPlanPage(Page):
             self.vars[k] = tk.StringVar()
             ttk.Label(q, text=t).pack(side="left", padx=(0, 4))
             ttk.Entry(q, textvariable=self.vars[k], width=8).pack(side="left", padx=(0, 12))
-        self._uids = {}
+        self._uids, self._entries = {}, {}
         for title, rows in FIELDS:
             f = ttk.LabelFrame(b, text=title, padding=8)
             f.pack(fill="x", pady=(8, 0))
@@ -81,15 +89,27 @@ class SurveyPlanPage(Page):
                 self.vars[k] = tk.StringVar()
                 ttk.Label(f, text=t).grid(row=i // 2, column=2 * (i % 2), sticky="w", padx=(0, 4), pady=2)
                 ttk.Entry(f, textvariable=self.vars[k], width=10).grid(row=i // 2, column=2 * (i % 2) + 1, sticky="w", padx=(0, 18))
+            if rows[0][0] == "road_width":
+                self.entry = tk.StringVar(value=ENTRY[0])
+                ttk.Label(f, text="Enters the pit at").grid(row=1, column=2, sticky="w", padx=(0, 4))
+                self.entry_box = ttk.Combobox(f, textvariable=self.entry, state="readonly", width=30)
+                self.entry_box.grid(row=1, column=3, sticky="w")
         r = ttk.Frame(b)
         r.pack(anchor="w", pady=(10, 0))
         ttk.Button(r, text="Work out the plan", command=self.run).pack(side="left")
         ttk.Button(r, text="Show the years on the map", command=self.show_years).pack(side="left", padx=6)
         ttk.Button(r, text="Save CSV and DXF", command=self.save).pack(side="left")
+        r = ttk.Frame(b)
+        r.pack(anchor="w", pady=(6, 0))
+        ttk.Button(r, text="Make the plan sheets (PDF)", command=self.make_sheets).pack(side="left")
+        ttk.Label(r, text="scale").pack(side="left", padx=(8, 4))
+        self.scale = tk.StringVar(value="automatic")
+        ttk.Combobox(r, textvariable=self.scale, values=("automatic", *(f"1:{v}" for v in SCALES)), state="readonly", width=10).pack(side="left")
+        ttk.Label(r, text="one page for all years, then one for each year end", style="Muted.TLabel").pack(side="left", padx=8)
         self.head = tk.Label(b, anchor="w", justify="left", wraplength=860, padx=8, pady=6, bg="#eef5f6", fg="#18333b")
         self.head.pack(fill="x", pady=(8, 4))
-        cols = (("year", "Year", 80), ("rom", "ROM (t)", 90), ("sale", "Saleable (t)", 95), ("moves", "Moves out (m)", 100),
-                ("cover", "Cover (m³)", 90), ("waste", "Rejects (m³)", 90), ("room", "Dump room, total (m³)", 145), ("deep", "Deepest RL", 85))
+        cols = (("year", "Year", 74), ("rom", "ROM (t)", 84), ("sale", "Saleable (t)", 88), ("moves", "Moves out (m)", 94), ("cover", "Cover (m³)", 84),
+                ("waste", "Rejects (m³)", 84), ("back", "Filled back (m³)", 104), ("room", "Dump room, total (m³)", 140), ("deep", "Deepest RL", 78))
         self.table = ttk.Treeview(b, columns=[c for c, _t, _w in cols], show="headings", height=7, selectmode="none")
         for c, t, w in cols:
             self.table.heading(c, text=t)
@@ -108,6 +128,8 @@ class SurveyPlanPage(Page):
         if self.app.busy or not ss.active:
             return
         from survey import yearplan as Y
+        from survey.backfill import Fill
+        from survey.haulroad import HaulRoad
         try:
             info = ss.dem()
             if info is None:
@@ -120,6 +142,9 @@ class SurveyPlanPage(Page):
                 raise ValueError("The dump cannot be the pit limit itself.")
             v = {k: number(var, NAMES.get(k, k)) for k, var in self.vars.items()
                  if k not in ("years", "first_year", "dump_top", "dump_slope")}
+            road = {k: v.pop("road_" + k) for k in ("width", "grade", "radius")}
+            fill = {k: v.pop("fill_" + t) for k, t in (("top_rl", "top"), ("slope_deg", "slope"), ("keep_m", "keep"))}
+            road, fill = (q if any(x is not None for x in q.values()) else None for q in (road, fill))
             target, most = v.pop("target_t"), v.pop("max_t")
             v["topsoil_m"], v["min_width"] = v["topsoil_m"] or 0.0, v["min_width"] or 0.0
             design = Y.Design(**v).check()
@@ -130,19 +155,26 @@ class SurveyPlanPage(Page):
             slope = number(self.vars["dump_slope"], "Side slope of the dump", needed=dump is not None)
             limit, worked = ss.on_dem(pit, info), ss.worked_ground(pit, info)
             area = ss.on_dem(dump, info) if dump else None
+            entry = self._entries.get(self.entry.get()) if road else None
+            if road:
+                road.update(side="" if entry else self.entry.get().removesuffix(" side"), at=ss.road_entry(entry, limit, info) if entry else None)
+                HaulRoad(**road).check()
+            if fill:
+                Fill(**fill).check(design)
             check = self._distance_inputs(pit)
         except Exception as exc:
             self._error(exc)
             return
         start, path, when = self.start.get(), ss.project.path, time.strftime("%Y-%m-%d %H:%M:%S")
         typed = {k: var.get().strip() for k, var in self.vars.items()}
-        name = ss.project.feature(pit).name
+        name, where = ss.project.feature(pit).name, ss.project.feature(entry).name if entry else self.entry.get()
 
         def work(token, log, progress):
             def tick(f):
                 token.check()
-                progress(f, "Year-wise plan: laying out benches and years…")
-            p = Y.plan(info, limit, design, years, start, target, most, worked, first, tick=tick)
+                progress(f, "Year-wise plan: laying out " + ("the haul road, " if road else "") + "benches and years…")
+            p = Y.plan(info, limit, design, years, start, target, most, worked, first, tick=tick, road=HaulRoad(**road) if road else None,
+                       fill=Fill(**fill) if fill else None)
             room = None
             if area is not None:
                 room = Y.dump_room(info, area, top, slope)
@@ -156,7 +188,7 @@ class SurveyPlanPage(Page):
                 return
             keys = ("years", "total", "findings", "holds_t", "left_t", "target_t", "max_t", "asked_years", "start", "cell_m", "design")
             ss.save_yearplan(dict({k: p[k] for k in keys}, when=when, pit=pit, name=name, dump=dump, room=room, typed=typed,
-                                  dem_name=info.name, datum=info.datum))
+                                  road_spec=road, road_from=entry, entry_name=where, fill_spec=fill, dem_name=info.name, datum=info.datum))
             self.made = {"when": when, "plan": p, "info": info, "limit": limit, "dump": area}
             t = p["total"]
             self.app.status.set(f"Plan for {name}: {t['rom_t']:,.0f} t ROM in {len(p['years'])} year(s).")
@@ -183,25 +215,58 @@ class SurveyPlanPage(Page):
             return out
         return fn
 
+    def source(self):
+        """A function giving the saved plan with its grids (worked out again from the typed values when it is not in memory), to
+        be called on the worker; its .rec is the saved record. None when there is no plan that still holds."""
+        ss = self.ss
+        rec = ss.yearplan() if ss.active else None
+        if not rec or rec["stale"]:
+            return None
+        if not (self.made and self.made["when"] == rec["when"]):
+            info = ss.dem()
+            limit, worked = ss.on_dem(rec["pit"], info), ss.worked_ground(rec["pit"], info)
+            area = ss.on_dem(rec["dump"], info) if rec.get("dump") else None
+
+        def give():
+            if not (self.made and self.made["when"] == rec["when"]):
+                from survey.yearplan import replan
+                p = replan(info, limit, worked, rec)
+                for y, old in zip(p["years"], rec["years"]):
+                    y.update(old)
+                p["findings"] = rec["findings"]
+                self.made = {"when": rec["when"], "plan": p, "info": info, "limit": limit, "dump": area}
+            return self.made
+        give.rec = rec
+        return give
+
     def _current(self):
-        """This session's plan with its grids, when it is the saved one and still holds; else says what to do."""
-        rec = self.ss.yearplan() if self.ss.active else None
-        if rec and self.made and self.made["when"] == rec["when"] and not rec["stale"]:
-            return rec, self.made
-        messagebox.showinfo("Year-wise plan", "Press 'Work out the plan' first: the drawings are made from a fresh plan.", parent=self)
-        return None
+        try:
+            got = self.source()
+        except Exception as exc:
+            self._error(exc)
+            return None
+        if got is None:
+            messagebox.showinfo("Year-wise plan", "Press 'Work out the plan' first: the drawings are made from a plan that still holds.",
+                                parent=self)
+        return got
 
     def show_years(self):
         got = None if self.app.busy else self._current()
         if not got:
             return
-        rec, made = got
-        p, info = made["plan"], made["info"]
+        rec = got.rec
 
         def work(token, log, progress):
-            from survey.yearplan import year_shapes
+            from survey.yearplan import fill_shapes, road_shape, year_shapes
             progress(0.3, "Year-wise plan: outlining the years…")
-            return [_layer(rec, info, y["year"], year_shapes(p, i), i) for i, y in enumerate(p["years"])]
+            made = got()
+            p, info = made["plan"], made["info"]
+            n, road = len(p["years"]), road_shape(p)
+            out = [_layer(rec, info, y["year"], year_shapes(p, i), i) for i, y in enumerate(p["years"])]
+            out.append(_layer(rec, info, "fill", [dict(q, what="fill") for q in fill_shapes(p, n - 1)], n))
+            out.append(_layer(rec, info, "haul road", [{"what": "road", "geom": g} for g in getattr(road["geom"], "geoms", [road["geom"]])]
+                              if road else [], n + 1, road and road["line"]))
+            return out
 
         def done(records):
             self.ss.show_plan_layers([r for r in records if r])
@@ -217,33 +282,71 @@ class SurveyPlanPage(Page):
         got = None if self.app.busy else self._current()
         if not got:
             return
-        rec, made = got
+        rec = got.rec
         folder = self.ss.project.folder / "plans"
         folder.mkdir(parents=True, exist_ok=True)
         out = folder / f"year_plan_{time.strftime('%Y%m%d-%H%M%S')}"
 
         def work(token, log, progress):
             from survey.drawings import plan_dxf
-            from survey.yearplan import year_shapes
+            from survey.yearplan import fill_shapes, road_shape, year_shapes
             progress(0.3, "Year-wise plan: writing the files…")
+            made = got()
             p = made["plan"]
             keys = ["rom_t", "saleable_t", "mineral_m3", "cover_m3", "topsoil_m3", "waste_m3", "dump_room_m3", "topsoil_room_m3", "area_m2",
-                    "deepest_rl", "advance_m"]
+                    "deepest_rl", "advance_m", "waste_loose_m3", "backfill_m3", "road_rl", "road_m"]
             rows = [[y["year"], *(y.get(k) for k in keys)] for y in p["years"]]
             rows.append(["TOTAL", *(p["total"].get(k) for k in keys)])
             rows += [["NOTE", f] for f in p["findings"]]
             rows += [["VALUE", f"{NAMES.get(k, k)}: {v}"] for k, v in rec["typed"].items() if v]
             rows += [["VALUE", f"Heights: {rec['dem_name']}, reference {rec['datum'] or 'NOT STATED'}; starts from the {rec['start']}"],
+                     *([["VALUE", f"Haul road enters at: {rec['entry_name']}"]] if rec.get("road_spec") else []),
                      ["NOTE", "DRAFT for the mining engineer, not a mine plan. Rejects and cover without topsoil go to the dump; topsoil is "
                               "stored apart."]]
             _write_csv(out.with_suffix(".csv"), ["year", *keys], rows)
             plan_dxf([(y["year"], year_shapes(p, i)) for i, y in enumerate(p["years"])], made["limit"], made["dump"], made["info"], out,
-                     f"Year-wise draft of {rec['name']}")
+                     f"Year-wise draft of {rec['name']}", road_shape(p), [(y["year"], fill_shapes(p, i)) for i, y in enumerate(p["years"])])
             return out
 
         def done(res):
             self.app.status.set(f"Saved {res}.csv and .dxf")
             open_path(folder, self)
+        self.app._run(work, done, on_stop=lambda status, msg: self._error((msg or status).splitlines()[0]))
+
+    def make_sheets(self):
+        got = None if self.app.busy else self._current()
+        if not got:
+            return
+        ss, rec = self.ss, got.rec
+        try:
+            self.shell.pages["survey_terrain"].sheet_fields.save()
+            sheet, ctx = ss.sheet(), ss.sheet_inputs(ss.dem())
+        except Exception as exc:
+            self._error(exc)
+            return
+        scale = None if self.scale.get() == "automatic" else int(self.scale.get()[2:])
+        out = ss.project.folder / "plans" / f"year_plan_sheets_{time.strftime('%Y%m%d-%H%M%S')}"
+
+        def work(token, log, progress):
+            from survey import plansheet as S
+            progress(0.1, "Plan sheets: reading the plan and the ground…")
+            made = got()
+            ctx.update(pit=rec["pit"], dump=rec.get("dump"), limit=made["limit"], dump_geom=made["dump"], name=rec["name"], when=rec["when"])
+            ctx["area"] = S.year_area(ctx, made["limit"], made["dump"], scale)
+            S.choose(ctx["area"], scale)
+            ctx["contours"], ctx["contour_note"] = S.ground_lines(made["info"], ctx["area"], scale=scale)
+
+            def tick(f):
+                token.check()
+                progress(0.3 + 0.7 * f, "Plan sheets: drawing the pages…")
+            return S.year_plan_pdf(ctx, out, sheet, made["plan"], scale, tick)
+
+        def done(res):
+            pdf, pages = res
+            q = pages[0]
+            self.app.status.set(f"Saved {pdf}: {len(pages)} pages, {q['sheet']} at 1:{q['scale']}. Print at 100 %. " + SheetFields.missing(sheet)
+                                + (" Fill them in under Section drawing in step 5." if SheetFields.missing(sheet) else ""))
+            open_path(pdf, self)
         self.app._run(work, done, on_stop=lambda status, msg: self._error((msg or status).splitlines()[0]))
 
     # ------------------------------------------------------------------ display
@@ -256,6 +359,8 @@ class SurveyPlanPage(Page):
         label = {u: t for t, u in self._uids.items()}
         self.pit_box.configure(values=list(self._uids))
         self.dump_box.configure(values=[NO_DUMP, *self._uids])
+        self._entries = {f"{f.name}  ({f.category or 'no category'})  {f.uid[:4]}": f.uid for f in feats if f.kind != "polygon"}
+        self.entry_box.configure(values=[*ENTRY, *self._entries])
         if path != self._proj:                          # another project: its own values, nothing carried over
             self._proj, self.made, self._shown = path, None, None
             for k, v in self.vars.items():
@@ -263,10 +368,14 @@ class SurveyPlanPage(Page):
             self.pit.set(label.get((rec or {}).get("pit"), ""))
             self.dump.set(label.get((rec or {}).get("dump"), NO_DUMP))
             self.start.set((rec or {}).get("start", OLD_PIT))
+            spec, came = (rec or {}).get("road_spec") or {}, (rec or {}).get("road_from")
+            self.entry.set(next((t for t, u in self._entries.items() if u == came), f"{spec.get('side') or 'north'} side"))
         if self.pit.get() not in self._uids:
             self.pit.set(next(iter(self._uids), ""))
         if self.dump.get() not in self._uids:
             self.dump.set(NO_DUMP)
+        if self.entry.get() not in (*ENTRY, *self._entries):
+            self.entry.set(ENTRY[0])
         sig = (rec["when"], rec["stale"]) if rec else None
         if sig == self._shown and self.head.cget("text"):
             return
@@ -281,10 +390,10 @@ class SurveyPlanPage(Page):
         for y in rec["years"]:
             total = None if y["dump_room_m3"] is None or total is None else total + y["dump_room_m3"]
             self.table.insert("", "end", values=(y["year"], n(y["rom_t"]), n(y["saleable_t"]), n(y["advance_m"], "{:.1f}"), n(y["cover_m3"]),
-                                                 n(y["waste_m3"]), n(total), n(y["deepest_rl"], "{:g}")))
+                                                 n(y["waste_m3"]), n(y.get("backfill_m3")), n(total), n(y["deepest_rl"], "{:g}")))
         t = rec["total"]
         self.table.insert("", "end", values=("TOTAL", n(t["rom_t"]), n(t["saleable_t"]), "", n(t["cover_m3"]), n(t["waste_m3"]),
-                                             n(t.get("dump_room_m3")), ""))
+                                             n(t.get("backfill_m3")), n(t.get("dump_room_m3")), ""))
         room = f" The dump holds {rec['room']['room_m3']:,.0f} m³." if rec.get("room") else ""
         self.head.configure(bg="#fff4e5" if rec["stale"] else "#eef5f6", fg="#7a3d00" if rec["stale"] else "#18333b", text=(
             ("⚠ OUT OF DATE: a shape, the heights or the positioning changed. Work it out again.\n" if rec["stale"] else "")
@@ -298,16 +407,19 @@ class SurveyPlanPage(Page):
         return "Work out the plan", self.run
 
 
-def _layer(rec, info, year, shapes, i):
-    """One year as an overlay record, or None when nothing is dug."""
+def _layer(rec, info, year, shapes, i, line=None):
+    """One year (or the fill, or the haul road with its centre line) as an overlay record, or None when there is nothing."""
     if not shapes:
         return None
     feats = [{"kind": "polygon", "coords": [list(c) for c in q["geom"].exterior.coords[:-1]],
               "holes": [[list(c) for c in h.coords[:-1]] for h in q["geom"].interiors],
-              "name": f"{year} RL {q['rl']:g}" if q["rl"] is not None else f"{year} cover", "layer": f"plan {year}", "description": "",
+              "name": (f"filled to RL {q['rl']:.1f}" if q["what"] == "fill" else f"{year} RL {q['rl']:g}" if q["what"] == "floor" else
+                       year if year == "haul road" else f"{year} {'haul road' if q['what'] == 'road' else 'cover'}"), "layer": f"plan {year}", "description": "",
               "category": "", "note": f"year-wise draft of {rec['when']}", "i": k} for k, q in enumerate(shapes)]
+    if line:
+        feats.append(dict(feats[0], kind="line", coords=[[x, y] for x, y, _rl in line], holes=[], name="haul road centre line", i=len(feats)))
     key = f"plan|{rec['pit']}|{rec['when']}|{i}"
     return {"id": uuid.uuid4().hex[:10], "name": f"Plan {year} ({rec['name']})", "path": info.path, "format": "PLAN", "shown": True,
             "sha256": hashlib.sha256(key.encode()).hexdigest(), "crs": info.crs_wkt, "crs_label": info.crs_label, "features": feats,
             "added": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "report": {"features": len(feats), "vertices": sum(len(f["coords"]) for f in feats), "kinds": {"polygon": len(feats)}}}
+            "report": {"features": len(feats), "vertices": sum(len(f["coords"]) for f in feats), "kinds": {"polygon": len(shapes), **({"line": 1} if line else {})}}}

@@ -1295,3 +1295,245 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)
+
+
+def test_haul_road_and_backfilling_in_the_app(shell, tmp_path, monkeypatch):
+    """Both are off while their fields are blank and ask for the rest when half filled in; the road enters where a drawn line meets the
+    pit limit, the figures reach the table, the map, the CSV, the DXF and a section, and everything comes back when the project is opened
+    again. Moving that line makes the plan out of date."""
+    from tkinter import filedialog
+    import ezdxf
+    import numpy as np
+    import survey.yearplan_ui as YU
+    from test_survey_terrain import dem, grid
+    opened = []
+    monkeypatch.setattr(YU, "open_path", lambda p, *a: opened.append(Path(p)))
+    app = shell.app
+    img = SS.geotiff(tmp_path / "h.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])       # 120 × 120 m
+    x, _y = grid()
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(dem(tmp_path / "h_dtm.tif", np.full(x.shape, 300.0))))
+    _show(app)
+    try:
+        proj = str(tmp_path / "hr" / "h.mpsurvey")
+        shell.open_survey_image(str(img), project_path=proj)
+        ss = shell.survey
+        m = lambda *pts: [[a / 0.05, b / 0.05] for a, b in pts]
+        add = ss.project.add_feature
+        pit = add("polygon", m((10, 10), (110, 10), (110, 110), (10, 110)), name="Final pit", category="other")
+        way = add("line", m((118, 40), (104, 40)), name="Village track", category="road / track")          # crosses the east edge
+        far = add("point", m((50, 50)), name="Middle", category="other")
+        cut = add("line", m((2, 60), (118, 60)), name="Section A", category="other")
+        for u in (pit, way, far, cut):
+            ss.project.set_status(u, "accepted")
+        shell.show("survey_terrain")
+        ter = shell.pages["survey_terrain"]
+        ter.kind.set("DTM")
+        ter.choose()
+        shell.show("survey_plan")
+        page = shell.pages["survey_plan"]
+        assert "north side" in page.entry_box.cget("values") and any("Village track" in v for v in page.entry_box.cget("values"))
+        page.start.set("west")
+        for k, v in dict(floor_rl="294", bench_h="3", berm_w="5", face_deg="90", cover_m="0", density="2.5", recovery_pct="40", swell="1.25",
+                         years="3", first_year="2027-28", road_width="6").items():
+            page.vars[k].set(v)
+
+        def refused(text):
+            n = len(shell.boxes["error"])
+            page.run()
+            assert not app.busy and len(shell.boxes["error"]) == n + 1 and text in shell.boxes["error"][-1][1], shell.boxes["error"][-1]
+        refused("State the gradient of the haul road")
+        page.vars["road_grade"].set("10")
+        page.vars["road_radius"].set("6")
+        page.entry.set(next(v for v in page._entries if v.startswith("Middle")))
+        refused("comes to the edge of the pit")
+        page.entry.set("east side")
+        page.vars["fill_top"].set("300")
+        refused("State the side slope of the fill")
+        page.vars["fill_slope"].set("35")
+        page.vars["fill_keep"].set("8")
+        page.entry.set(next(v for v in page._entries if v.startswith("Village track")))
+        page.run()
+        _pump(app)
+        rec = ss.yearplan()
+        assert rec["road_from"] == way and rec["entry_name"] == "Village track" and rec["total"]["backfill_m3"] > 1000
+        minx, miny = 500000.0 + 110, 2700000.0 - 40
+        assert rec["road_spec"]["at"] == pytest.approx([minx, miny], abs=0.2)
+        row = page.table.item(page.table.get_children()[-1], "values")
+        back = list(page.table.cget("columns")).index("back")
+        assert row[back] == f"{rec['total']['backfill_m3']:,.0f}"
+        said = page.notes.cget("text")
+        assert "Haul road 6 m wide at 1 in 10" in said and "goes back into the worked-out pit" in said
+        page.show_years()
+        _pump(app)
+        names = [o["name"] for o in ss.overlays()]
+        assert names[-2:] == ["Plan fill (Final pit)", "Plan haul road (Final pit)"] and len(names) == 5
+        assert {f["kind"] for f in ss.overlay(ss.overlays()[-1]["id"])["features"]} == {"polygon", "line"}
+
+        page.made = None                                            # as after a restart: worked out again from what was typed
+        shell.open_survey_image(str(img), project_path=proj)
+        ss = shell.survey
+        shell.show("survey_plan")
+        assert page.vars["road_width"].get() == "6" and page.vars["fill_keep"].get() == "8" and page.entry.get().startswith("Village track")
+        page.save()
+        _pump(app)
+        folder = tmp_path / "hr" / "plans"
+        text = next(folder.glob("*.csv")).read_text(encoding="utf-8-sig")
+        assert "backfill_m3" in text and "Haul road width: 6" in text and "Haul road enters at: Village track" in text
+        layers = {e.dxf.layer for e in ezdxf.readfile(str(next(folder.glob("*.dxf")))).modelspace()}
+        assert {"MP_HAUL_ROAD", "MP_HAUL_ROAD_EDGE", "MP_FILL_2029-30"} <= layers
+        page.make_sheets()
+        _pump(app)
+        assert opened[-1].read_bytes()[:5] == b"%PDF-" and "4 pages" in app.status.get()
+        shell.show("survey_terrain")
+        ter.feature.set(next(k for k in ter._uids if k.startswith("Section A")))
+        ter.run_section()
+        _pump(app)
+        years = ss.terrain_results()[0]["result"]["years"]
+        assert years[0]["fill_m2"] == 0 and years[-1]["fill_m2"] > 0 and "Filled back on this section" in ter.out.cget("text")
+        assert any("waste filled back" in ter.view.itemcget(i, "text") for i in ter.view.find_all() if ter.view.type(i) == "text")
+
+        shell.show("survey_plan")
+        for size in (tuple(app.wm_minsize()), (1366, 728)):
+            _resize(app, *size)
+            app.update()
+            right = page._scroll_canvas.winfo_rootx() + page._scroll_canvas.winfo_width()
+            assert page.entry_box.winfo_rootx() + page.entry_box.winfo_width() <= right + 1
+            assert page.table.winfo_rootx() + sum(page.table.column(c, "width") for c in page.table.cget("columns")) <= right + 1
+        ss.project.edit(way, coords=m((118, 80), (104, 80)))
+        shell.refresh()
+        assert ss.yearplan()["stale"]
+        for k in ("road_width", "road_grade", "road_radius", "fill_top", "fill_slope", "fill_keep"):       # blank again: both are off
+            page.vars[k].set("")
+        page.run()
+        _pump(app)
+        rec = ss.yearplan()
+        assert not rec["stale"] and rec["road_spec"] is None and rec["fill_spec"] is None and "No haul road ramp" in page.notes.cget("text")
+        assert page.table.item(page.table.get_children()[-1], "values")[back] == "—"
+        page.show_years()
+        _pump(app)
+        assert len(ss.overlays()) == 3
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_years_on_sections_and_plan_sheets_in_the_app(shell, tmp_path, monkeypatch):
+    """The plan's years appear on a section, also after the project is opened again (the plan is worked out anew from what was
+    typed) and go out of date with the plan; the year sheets and the surface plan are made from the same project, share the names
+    typed once, and say what is missing."""
+    import re
+    from tkinter import filedialog
+    import numpy as np
+    import survey.ui as SU
+    import survey.yearplan_ui as YU
+    from test_survey_terrain import dem, grid
+    opened = []
+    monkeypatch.setattr(YU, "open_path", lambda p, *a: opened.append(Path(p)))
+    app = shell.app
+    img = SS.geotiff(tmp_path / "s.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])       # 120 × 120 m
+    x, _y = grid()
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(dem(tmp_path / "s_dtm.tif", np.full(x.shape, 300.0))))
+    _show(app)
+    try:
+        shell.pages["survey_terrain"].datum.set("EGM96")            # typed for another site
+        proj = str(tmp_path / "sp" / "s.mpsurvey")
+        shell.open_survey_image(str(img), project_path=proj)
+        ss = shell.survey
+        m = lambda *pts: [[a / 0.05, b / 0.05] for a, b in pts]
+        add = ss.project.add_feature
+        pit = add("polygon", m((10, 10), (80, 10), (80, 80), (10, 80)), name="Final pit", category="other")
+        line = add("line", m((45, 2), (45, 118)), name="Section A", category="other")
+        lease = add("polygon", m((3, 3), (117, 3), (117, 117), (3, 117)), name="Lease", category="other")
+        mark = add("point", m((3, 3)), name="Pillar 1", category="marker / reference (unverified)")
+        for u in (pit, line, lease, mark):
+            ss.project.set_status(u, "accepted")
+        shell.show("survey_export")                                 # a surface plan needs no heights
+        exp = shell.pages["survey_export"]
+        assert exp.plan_area.get() == SU.WHOLE_IMAGE
+        exp.sheet_fields.vars["mine"].set("Test mine")
+        exp.sheet_fields._typed()
+        exp.run_plan()
+        assert ss.sheet()["mine"] == "Test mine"
+        _pump(app)
+        text = exp.plan_lbl.cget("text")
+        assert "A3 sheet at 1:1000" in text and "No lease boundary" in text and "lease holder, purpose, date of survey" in text
+        assert Path(exp.last_plan["path"]).read_bytes()[:5] == b"%PDF-" and str(exp.plan_open.cget("state")) == "normal"
+        ss.set_setback_kind(lease, "lease boundary")
+        shell.refresh()
+        assert exp.plan_area.get().startswith("Lease (lease boundary)")          # offered first once it is marked
+        shell.show("survey_terrain")
+        ter = shell.pages["survey_terrain"]
+        assert ter.sheet_vars["mine"].get() == "Test mine"                       # typed once, there on both pages
+        assert ter.datum.get() == "" and ter.kind.get() == "DSM"                 # nothing left from the project open before
+        ter.kind.set("DTM")
+        ter.choose()
+        shell.show("survey_plan")
+        page = shell.pages["survey_plan"]
+        n = len(shell.boxes["info"])
+        page.make_sheets()                                          # no plan yet: said, nothing made
+        assert len(shell.boxes["info"]) == n + 1 and not app.busy
+        pick = lambda q, name: next(k for k in q._uids if k.startswith(name))
+        page.pit.set(pick(page, "Final pit"))
+        page.start.set("north")
+        for k, v in dict(floor_rl="291", bench_h="3", berm_w="5", face_deg="90", cover_m="3", cover_bench_h="3", cover_berm_w="3",
+                         cover_face_deg="90", ahead_m="5", density="2.5", recovery_pct="80", swell="1.25", years="2",
+                         first_year="2027-28").items():
+            page.vars[k].set(v)
+        page.run()
+        _pump(app)
+        assert len(ss.yearplan()["years"]) == 2
+
+        def section():
+            shell.show("survey_terrain")
+            ter.feature.set(pick(ter, "Section A"))
+            ter.run_section()
+            _pump(app)
+            return ss.terrain_results()[0]
+        rec = section()
+        years = rec["result"]["years"]
+        assert [y["year"] for y in years] == ["2027-28", "2028-29"] and rec["stale"] == ""
+        assert sum(y["cover_m2"] for y in years) == pytest.approx(3 * 70, abs=1.5)                    # down the middle: 3 m over 70 m
+        assert sum(y["mineral_m2"] for y in years) == pytest.approx(3 * (60 + 50), abs=1.5)
+        assert "2028-29" in ter.out.cget("text")
+        texts = [ter.view.itemcget(i, "text") for i in ter.view.find_all() if ter.view.type(i) == "text"]
+        assert any("2027-28" in q for q in texts)
+        ter.with_plan.set(False)
+        assert section()["result"]["years"] == []
+        ter.with_plan.set(True)
+
+        page.made = None                                            # as after a restart: the grids are gone, the plan is not
+        shell.open_survey_image(str(img), project_path=proj)
+        ss = shell.survey
+        again = section()["result"]["years"]
+        assert again == years and page.made is not None
+        page.made = None
+        shell.show("survey_plan")
+        page.make_sheets()
+        _pump(app)
+        pdf = opened[-1]
+        assert pdf.parent == tmp_path / "sp" / "plans" and len(re.findall(rb"/Type /Page\b", pdf.read_bytes())) == 3
+        assert "3 pages, A3 at 1:500" in app.status.get() and "lease holder" in app.status.get()
+        shell.show("survey_export")
+        exp.plan_scale.set("1:2000")
+        exp.run_plan()
+        _pump(app)
+        assert "1:2000" in exp.plan_lbl.cget("text") and "No contour falls" in exp.plan_lbl.cget("text")        # the ground is flat
+        assert "No lease boundary" not in exp.plan_lbl.cget("text")
+        _resize(app, *app.wm_minsize())
+        app.update()
+        right = exp._scroll_canvas.winfo_rootx() + exp._scroll_canvas.winfo_width()
+        wide = [w for w in (exp.plan_area_box, exp.plan_btn, exp.plan_open, exp.sheet_fields, *exp.plan_area_box.master.winfo_children())
+                if w.winfo_rootx() + w.winfo_width() > right + 1]
+        assert wide == []
+
+        ss.project.edit(pit, coords=m((10, 10), (75, 10), (75, 80), (10, 80)))
+        shell.refresh()
+        assert [r["stale"] for r in ss.terrain_results()] == ["year-wise plan changed", "", "year-wise plan changed"]
+        late = section()["result"]
+        assert late["years"] == [] and late["plan_when"] is None    # nothing is drawn from a plan that no longer holds
+        n = len(shell.boxes["info"])
+        page.make_sheets()
+        assert len(shell.boxes["info"]) == n + 1 and not app.busy
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)

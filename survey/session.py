@@ -299,8 +299,9 @@ class SurveySession:
         self.changed("terrain")
         return rec
 
-    def section_inputs(self, uid, info):
-        """(line, features it may cross, current cuts, key plan) for survey.contours.section, in the model's CRS."""
+    def section_inputs(self, uid, info, without=()):
+        """(line, features it may cross, current cuts, key plan) for survey.contours.section, in the model's CRS.
+        without: polygons whose own cut is left out (the pit whose years are drawn instead)."""
         from shapely.geometry import box
         from survey.contours import true_north
         line = self.on_dem(uid, info)
@@ -308,7 +309,7 @@ class SurveySession:
         geoms = {f.uid: self._to_dem(f.geometry(), info) for f in others}
         cuts, seen = [], set()
         for r in self.terrain_results():                         # the newest result of each polygon that still holds
-            if r["what"] != "cut" or r["stale"] or r["uid"] in seen or r["uid"] not in geoms:
+            if r["what"] != "cut" or r["stale"] or r["uid"] in seen or r["uid"] not in geoms or r["uid"] in without:
                 continue
             seen.add(r["uid"])
             q = r["result"]
@@ -318,6 +319,38 @@ class SurveySession:
         plan = {"north": true_north(info.crs_wkt, x, y), "frame": self._to_dem(box(0, 0, self.info.width, self.info.height), info),
                 "polygons": [geoms[f.uid] for f in others if f.kind == "polygon"][:200]}
         return line, [dict(name=f.name, category=f.category, geom=geoms[f.uid]) for f in others], cuts, plan
+
+    def sheet_inputs(self, info=None, area=None):
+        """What a plan sheet shows (survey.plansheet), in metres: the accepted features with the kind stated for the distance
+        checks, true north, the marks with latitude and longitude, and the bounds of `area` (a polygon's uid; None: the whole image).
+        In the elevation file's grid when one is given, else in the image's own (or UTM when that is in degrees)."""
+        from shapely.geometry import box
+        from survey.contours import true_north
+        from survey.export_dxf import _crs_for
+        from survey.plansheet import MARKER
+        g = self.georef()
+        if g is None:
+            raise SurveyError("Position the image first: a plan needs it for its scale and grid.")
+        feats = self.project.features("accepted")
+        if not feats:
+            raise SurveyError("There are no accepted features to draw yet.")
+        if info is not None:
+            wkt, label, put = info.crs_wkt, info.crs_label, lambda q: self._to_dem(q, info)
+        else:
+            crs, put, label, _note = _crs_for(g, feats)
+            if (crs.axis_info[0].unit_name if crs.axis_info else "") not in ("metre", "meter"):
+                raise SurveyError(f"The image is positioned in {g.crs_label}, which is not in metres.")
+            wkt = crs.to_wkt()
+        kinds, out, marks = self.setback_state()["kinds"], [], []
+        for f in feats:
+            out.append(dict(uid=f.uid, name=f.name, category=f.category, kind=kinds.get(f.uid, {}).get("kind", ""), geom=put(f.geometry())))
+            if f.kind == "point" and f.category == MARKER:
+                lon, lat = g.pixel_to_lonlat(*f.coords[0])
+                marks.append(dict(name=f.name, lat=float(lat), lon=float(lon)))
+        frame = put(box(0, 0, self.info.width, self.info.height))
+        x0, y0, x1, y1 = b = frame.bounds if area is None else next(q["geom"] for q in out if q["uid"] == area).bounds
+        return dict(dem=info, crs_label=label, north=true_north(wkt, (x0 + x1) / 2, (y0 + y1) / 2), area=b, features=out,
+                    markers=sorted(marks, key=lambda q: q["name"]))
 
     def sheet(self):
         """What the drawing sheets print: mine, holder, purpose, survey_date."""
@@ -338,22 +371,37 @@ class SurveySession:
             f = now.get(r["uid"])
             why = ("feature deleted" if f is None else "shape changed" if [f.coords, f.holes] != r["shape"] else
                    "elevation file changed" if r["dem"] != dem else "positioning changed" if r["positioning"] != pos else
+                   "year-wise plan changed" if r["result"].get("plan_when") and (
+                       (self.project.get("yearplan") or {}).get("when") != r["result"]["plan_when"] or self.yearplan()["stale"]) else
                    "excavated ground changed" if r.get("worked") is not None and r["worked"] != self._worked_shapes(r["uid"])
                    else "")
             out.append(dict(r, stale=why))
         return out
 
     # ------------------------------------------------------------------ year-wise plan (survey.yearplan)
-    def _plan_basis(self, pit, dump):
-        """Everything outside the typed values that a plan rests on; when it changes, the plan no longer holds."""
+    def _plan_basis(self, pit, dump, entry=None):
+        """Everything outside the typed values that a plan rests on; when it changes, the plan no longer holds. entry: the feature
+        where the haul road comes in."""
         shapes = {f.uid: [f.coords, f.holes, f.status] for f in self.project.features()}
         return [shapes.get(pit), shapes.get(dump) if dump else None, self._worked_shapes(pit),
-                (self.project.get("dem") or {}).get("fingerprint"), str(self.positioning_key())]
+                (self.project.get("dem") or {}).get("fingerprint"), str(self.positioning_key())] + ([shapes.get(entry)] if entry else [])
+
+    def road_entry(self, uid, limit, info):
+        """(x, y) on the pit limit where the haul road enters, from an accepted point or line: where a line crosses the limit, else the
+        place on the limit nearest to it."""
+        from shapely.ops import nearest_points
+        g, ring = self.on_dem(uid, info), limit.exterior
+        hit = g.intersection(ring)
+        q = nearest_points(ring, g if hit.is_empty else hit)[0]
+        if q.distance(g) > 25:
+            raise SurveyError(f"{self.project.feature(uid).name} lies {q.distance(g):,.0f} m from the pit limit: choose a point or a road that "
+                              "comes to the edge of the pit.")
+        return q.x, q.y
 
     def save_yearplan(self, rec):
         """Keep the latest plan (figures and typed values, not the grids)."""
         import json
-        rec = json.loads(json.dumps(dict(rec, basis=self._plan_basis(rec["pit"], rec.get("dump")))))
+        rec = json.loads(json.dumps(dict(rec, basis=self._plan_basis(rec["pit"], rec.get("dump"), rec.get("road_from")))))
         with self.project._tx():
             self.project._set("yearplan", rec)
             self.project._log(rec["pit"], "yearplan", {"when": rec["when"], "years": len(rec["years"]), "total": rec["total"]})
@@ -365,7 +413,7 @@ class SurveySession:
         rec = self.project.get("yearplan") if self.project else None
         if not rec:
             return None
-        now = json.loads(json.dumps(self._plan_basis(rec["pit"], rec.get("dump"))))
+        now = json.loads(json.dumps(self._plan_basis(rec["pit"], rec.get("dump"), rec.get("road_from"))))
         return dict(rec, stale=rec["basis"] != now)
 
     def show_plan_layers(self, records):

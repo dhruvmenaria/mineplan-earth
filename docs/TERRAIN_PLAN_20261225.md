@@ -29,7 +29,8 @@ A Qualified Person must confirm all of them.
 | MCDR 14(4) | dump ground proved for absence or presence of mineral before use | backfilling above unexplored ground is a finding |
 | MCDR 36 | topsoil removed and stored separately | topsoil is its own quantity |
 | MCDR 32(1)(b)(vi) | geological plan contours at most 10 m apart | the contour interval is chosen from 0.5 to 10 m |
-| MCDR 31(1) | mine, lease holder, purpose, true north, date of observation, a divided scale at least 25 cm long, 1:500, 1:1000 or 1:2000 | the section sheet has a place for each; missing ones print as NOT STATED |
+| MCDR 31(1) | mine, lease holder, purpose, true north, date of observation, a divided scale at least 25 cm long, 1:500, 1:1000 or 1:2000 | every sheet has a place for each; missing ones print as NOT STATED |
+| MCDR 32(1)(a) | surface plan with every surface feature, and the boundary pillars with latitude and longitude | the surface plan shows accepted features and lists marks with their position as drawn on the photo, and says that undrawn features are missing |
 
 A 7.5 m lease barrier was not found in any of these texts by searching for the figure; its source must be named before it
 is used as a check.
@@ -56,11 +57,35 @@ inside the pit limit is reported (RMMCR 29(23)). Checked against pits worked out
 RMMCR 34(2)(viii) asks for bench height and slope as in the Metalliferous Mines Regulations 1961. Their text was not found, so no limit
 from them is checked; the page only notes a bench that is narrower than it is high.
 
+## Built (years on sections, plan sheets)
+
+Sections take the years from the plan's own grid (`yearplan.section_years`), so their areas agree with the plan. After a restart the
+plan is worked out again from the typed values and refused if the figures differ. `survey/plansheet.py` makes the
+surface plan (Survey export) and the year-wise sheets (step 7) in the frame of the section sheets. The scale is chosen from the rule's
+three on the smallest sheet from A3 to A0; names that do not fit are counted on the sheet. Marks are traced on the photo, not surveyed, so
+the surface plan is a draft and not the plan rule 32 asks for.
+
+## Built (haul road, backfilling)
+
+`survey/haulroad.py` walks the road's centre line down the wall of the benched pit at the stated width, gradient and tightest turn,
+level across a berm where the next bench starts further in. Both ways round are tried, and entrances a little along the edge
+when the stated one gets stuck; the road that leaves the most mineral is kept. The pit is then laid out again round it. No floor below the
+road's end is dug. The page says what the road leaves standing, and in which years it is not yet down to the floor (a temporary ramp is
+needed then, and is not in the figures). A road that leaves less than 5 % of the pit is refused. Passing places, drains, bunds and
+superelevation are not designed. None of the rule texts read gives a road width or gradient, so none is checked.
+
+`survey/backfill.py` puts each year's rejects and cover, without the topsoil, into ground that had its final shape before that year began
+(MCDR 37(4), RMMCR 29(23)): a stated distance behind the digging, sloping to every open floor and to the road, level on top, never
+above the old ground, no strips narrower than 4 m. What does not fit goes to the dump. Settling, compaction, water and stability are not
+worked out, and the page says that the ground below must first be proved free of mineral (MCDR 14(4)).
+
+Checked against a pit filled by hand calculation and on 95 random made-up pits: bench faces beside the road, gradient, clear width, and
+fill that is never moved, never in the way of digging or the road, and never more than the year's waste (7 of the 95 were refused, with
+the reason). No real site has been tried.
+
 ## Next, in order
 
-1. Year bands on the section drawings, and a plan sheet (surface plan, year-wise plan) with the same title block.
-2. Haul road ramp, and backfilling of worked-out parts.
-3. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
+1. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
 other way to compare with. So far it has only been checked against made-up terrain of known volume.

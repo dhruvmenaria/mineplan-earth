@@ -54,6 +54,60 @@ def _scroll_body(page):
     return body
 
 
+class SheetFields(ttk.Frame):
+    """The names and dates printed on every drawing sheet. One set per project, shown on more than one page: what is typed is saved a
+    moment later, and load() (from a page's refresh) brings in what was typed elsewhere."""
+    FIELDS = (("mine", "Name of mine"), ("holder", "Lease holder"), ("purpose", "Purpose"), ("survey_date", "Date of survey"))
+
+    def __init__(self, master, ss):
+        super().__init__(master)
+        self.ss, self.vars, self._path, self._seen, self._later = ss, {}, None, None, None
+        for i, (key, t) in enumerate(self.FIELDS):
+            self.vars[key] = tk.StringVar()
+            ttk.Label(self, text=t).grid(row=i // 2, column=2 * (i % 2), sticky="w", padx=(0, 4), pady=2)
+            e = ttk.Entry(self, textvariable=self.vars[key], width=34)
+            e.grid(row=i // 2, column=2 * (i % 2) + 1, padx=(0, 14))
+            e.bind("<KeyRelease>", self._typed)
+            e.bind("<FocusOut>", lambda _e: self.save())
+        self.bind("<Destroy>", lambda _e: self._cancel())
+
+    def _cancel(self):
+        if self._later:
+            self.after_cancel(self._later)
+            self._later = None
+
+    def _typed(self, _e=None):
+        self._cancel()
+        self._later = self.after(400, self.save)
+
+    def values(self):
+        return {k: v.get().strip() for k, v in self.vars.items()}
+
+    def save(self):
+        """Save and return the values; nothing is saved into a project the fields were not loaded from."""
+        self._cancel()
+        now = self.values()
+        if self.ss.active and self.ss.project.path == self._path and now != self._seen:
+            self.ss.save_sheet(**now)
+            self._seen = now
+        return now
+
+    def load(self):
+        path = self.ss.project.path if self.ss.active else None
+        stored = {k: v for k, v in self.ss.sheet().items() if k in self.vars} if path else {k: "" for k in self.vars}
+        if path != self._path or stored != self._seen:
+            self._cancel()
+            self._path, self._seen = path, stored
+            for k, v in self.vars.items():
+                v.set(stored[k])
+
+    @classmethod
+    def missing(cls, sheet):
+        """A line naming what a sheet printed as NOT STATED ('' when all is there)."""
+        gone = [t.lower() for k, t in cls.FIELDS if not (sheet.get(k) or "").strip()]
+        return f"Printed as NOT STATED: {', '.join(gone)}." if gone else ""
+
+
 def P_needs(info):
     from survey import pyramid
     return pyramid.needs_overviews(info)
@@ -2529,6 +2583,11 @@ class SurveyScorePage(Page):
         return "Run scorecard", self.run_scorecard
 
 
+WHOLE_IMAGE = "the whole image"
+PLAN_HINT = ("A3 to A0 PDF at 1:500, 1:1000 or 1:2000 with the accepted features, grid, true north, legend, marks with latitude and "
+             "longitude, and contours when an elevation file is chosen in step 5. A draft for the Qualified Person. In <project>/plans.")
+
+
 class SurveyExportPage(Page):
     title = "Survey export"
 
@@ -2574,6 +2633,36 @@ class SurveyExportPage(Page):
             "picture and how each accepted feature was made, plus a CSV for spreadsheets. In <project>/reports."))
         self.report_lbl.pack(anchor="w", pady=(4, 0))
         self.last_report = None
+        # the surface plan: a printable sheet at a true scale
+        k = ttk.LabelFrame(b, text="Surface plan (printable sheet at a true scale)", padding=8)
+        k.pack(fill="x", pady=(12, 0))
+        self.sheet_fields = SheetFields(k, self.ss)
+        self.sheet_fields.pack(anchor="w")
+        r = ttk.Frame(k)
+        r.pack(anchor="w", pady=(6, 0))
+        ttk.Label(r, text="Area").pack(side="left")
+        self.plan_area = tk.StringVar(value=WHOLE_IMAGE)
+        self.plan_area_box = ttk.Combobox(r, textvariable=self.plan_area, values=(WHOLE_IMAGE,), state="readonly", width=34)
+        self.plan_area_box.pack(side="left", padx=(6, 12))
+        self.plan_area_box.bind("<<ComboboxSelected>>", lambda e: setattr(self, "_area_chosen", True))
+        ttk.Label(r, text="Contours every (m)").pack(side="left")
+        self.plan_interval = tk.StringVar(value="automatic")
+        ttk.Combobox(r, textvariable=self.plan_interval, values=("automatic", "none", "0.5", "1", "2", "5", "10"), state="readonly",
+                     width=10).pack(side="left", padx=(6, 12))
+        ttk.Label(r, text="Scale").pack(side="left")
+        self.plan_scale = tk.StringVar(value="automatic")
+        ttk.Combobox(r, textvariable=self.plan_scale, values=("automatic", "1:500", "1:1000", "1:2000"), state="readonly",
+                     width=10).pack(side="left", padx=6)
+        r = ttk.Frame(k)
+        r.pack(anchor="w", pady=(6, 0))
+        self.plan_btn = ttk.Button(r, text="Make surface plan (PDF)", command=self.run_plan)
+        self.plan_btn.pack(side="left")
+        self.plan_open = ttk.Button(r, text="Open surface plan", command=lambda: self.last_plan and open_path(self.last_plan["path"], self),
+                                    state="disabled")
+        self.plan_open.pack(side="left", padx=6)
+        self.plan_lbl = ttk.Label(k, wraplength=830, justify="left", style="Muted.TLabel", text=PLAN_HINT)
+        self.plan_lbl.pack(anchor="w", pady=(4, 0))
+        self.last_plan, self._areas, self._area_chosen, self._plan_proj = None, {}, False, None
         # the image itself for Google Earth: a tiled, zoom-dependent KMZ with the accepted features on top
         ge_row = ttk.Frame(b)
         ge_row.pack(anchor="w", pady=(12, 0))
@@ -2640,6 +2729,69 @@ class SurveyExportPage(Page):
         self.app._run(work, done, on_stop=lambda status, msg: self.report_lbl.configure(
             text=f"Summary report {status}: {(msg or '').splitlines()[0][:200] if msg else ''}"))
 
+    def _refresh_plan(self):
+        """The areas a surface plan can cover; the lease boundary is offered first until the user chooses."""
+        ss = self.ss
+        path = ss.project.path if ss.active else None
+        if path != self._plan_proj:                     # another project's plan is not offered here
+            self._plan_proj, self.last_plan, self._area_chosen = path, None, False
+            self.plan_open.configure(state="disabled")
+            self.plan_lbl.configure(text=PLAN_HINT)
+        self.sheet_fields.load()
+        kinds = ss.setback_state()["kinds"] if ss.active else {}
+        polys = [f for f in (ss.project.features("accepted") if ss.active else []) if f.kind == "polygon"]
+        is_lease = lambda f: kinds.get(f.uid, {}).get("kind") == "lease boundary"
+        self._areas = {f"{f.name}{' (lease boundary)' if is_lease(f) else ''}  {f.uid[:4]}": f.uid for f in sorted(polys, key=lambda f: not is_lease(f))}
+        self.plan_area_box.configure(values=(WHOLE_IMAGE, *self._areas))
+        if self.plan_area.get() not in (WHOLE_IMAGE, *self._areas):
+            self._area_chosen = False
+        if not self._area_chosen:
+            self.plan_area.set(next((t for t in self._areas if "(lease boundary)" in t), WHOLE_IMAGE))
+
+    def run_plan(self):
+        ss = self.ss
+        if self.app.busy or not ss.active:
+            return
+        try:
+            sheet, every = self.sheet_fields.save(), self.plan_interval.get()
+            info = ss.dem() if every != "none" else None
+            ctx = ss.sheet_inputs(info, self._areas.get(self.plan_area.get()))
+        except Exception as exc:
+            messagebox.showerror("Surface plan", str(exc), parent=self)
+            return
+        scale = None if self.plan_scale.get() == "automatic" else int(self.plan_scale.get()[2:])
+        interval = None if every in ("automatic", "none") else float(every)
+        path = ss.project.path
+        out = ss.project.folder / "plans" / f"surface_plan_{time.strftime('%Y%m%d-%H%M%S')}"
+
+        def work(token, log, progress):
+            from survey import plansheet
+            plansheet.choose(ctx["area"], scale)        # an area no sheet can hold is refused before the ground is read
+            ctx["contours"], ctx["contour_note"] = None, "No contours: none were asked for." if every == "none" else ""
+            if info is not None:
+                progress(0.2, "Surface plan: reading the ground for the contours…")
+                ctx["contours"], ctx["contour_note"] = plansheet.ground_lines(info, ctx["area"], interval, scale)
+            token.check()
+            progress(0.6, "Surface plan: drawing the sheet…")
+            pdf, (page,) = plansheet.surface_plan_pdf(ctx, out, sheet, scale)
+            return dict(page, path=str(pdf))
+
+        def done(res):
+            if not (ss.active and ss.project.path == path):
+                return
+            self.last_plan = res
+            self.plan_lbl.configure(text="\n".join(q for q in (
+                f"✓ Surface plan: {res['path']}", f"{res['sheet']} sheet at 1:{res['scale']}: print it at 100 % ('actual size'), then check the "
+                "scale bar with a ruler: it is 25 cm long.", ctx["contour_note"],
+                "" if any(f["kind"] == "lease boundary" for f in ctx["features"]) else
+                "⚠ No lease boundary is on it: mark the lease polygon as 'lease boundary' in step 6.",
+                f"⚠ {res['names_left_out']} name(s) left out for space." if res["names_left_out"] else "", SheetFields.missing(sheet)) if q))
+            self.plan_open.configure(state="normal")
+            self.app.status.set(f"Surface plan written: {res['path']}")
+
+        self.app._run(work, done, on_stop=lambda status, msg: self.plan_lbl.configure(
+            text=f"Surface plan {status}: {(msg or '').splitlines()[0][:300] if msg else ''} — no file was left."))
+
     def run_ge(self):
         ss = self.ss
         if self.app.busy or not ss.active:
@@ -2705,7 +2857,9 @@ class SurveyExportPage(Page):
         if not ss.active:
             self.info.configure(text="Add a survey image first.")
             self.where.configure(text="")
+            self._refresh_plan()
             return
+        self._refresh_plan()
         c = ss.project.counts()
         g = ss.georef()
         pos = (f"Positioning: {ss.positioning.origin} ({g.crs_label})" + (" — USER-SUPPLIED, not verified"

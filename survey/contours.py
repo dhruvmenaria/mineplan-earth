@@ -148,9 +148,10 @@ def _spans(line, geom):
     return merged
 
 
-def section(dem, line, name="", features=(), cuts=()):
+def section(dem, line, name="", features=(), cuts=(), years_of=None):
     """The section along `line`. features: dicts name, category, geom; cuts: dicts name, geom, floor_rl, cover_m,
-    worked (polygons where the cover is gone). All geometry in the model's CRS."""
+    worked (polygons where the cover is gone). years_of(d, x, y, z): the year-wise plan along the line
+    (survey.yearplan.section_years). All geometry in the model's CRS."""
     import shapely
     from shapely.geometry import Point
     if line.geom_type != "LineString" or line.length <= 0:
@@ -205,11 +206,17 @@ def section(dem, line, name="", features=(), cuts=()):
     straight = len(line.coords) == 2
     if not straight:
         warn.append(f"The section line has {len(line.coords) - 2} bend(s): distances are along the line.")
+    years = years_of(d, x, y, z) if years_of else []
+    if years and not any(q["pieces"] for q in years):
+        years = []
+        warn.append("The year-wise plan digs nothing along this line.")
+    if years:
+        warn.append("Years are from the year-wise DRAFT; faces are drawn upright at the middle of the slope.")
     if drawn:
         warn.append("Cuts are drawn straight down, as calculated: no benches or berms are designed.")
     return {"name": name, "chainage": d.tolist(), "rl": [float(v) if k else None for v, k in zip(z, ok)],
             "length_m": float(line.length), "min_rl": float(z[ok].min()), "max_rl": float(z[ok].max()), "cuts": drawn,
-            "crossings": crossings, "bends": [float(shapely.line_locate_point(line, Point(q))) for q in line.coords[1:-1]],
+            "years": years, "crossings": crossings, "bends": [float(shapely.line_locate_point(line, Point(q))) for q in line.coords[1:-1]],
             "start": [float(x[0]), float(y[0])], "end": [float(x[-1]), float(y[-1])], "line": [list(q) for q in line.coords],
             "warnings": warn}
 

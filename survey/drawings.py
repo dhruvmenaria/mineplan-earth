@@ -31,6 +31,16 @@ SHEETS = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594)
 INK, MUTED, GRID = "#191919", "#666666", "#d9d9d9"
 COVER, MINERAL = "#f47230", "#257de0"                 # the reference palette's validated slots 2 and 1
 NOT_STATED = "NOT STATED"
+YEAR_COLOURS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")   # the palette's order
+
+
+def year_colours(n):
+    """One colour per plan year: the palette's eight in their fixed order; for a longer plan one hue from light to dark,
+    because years are an order and hues are never used twice."""
+    if n <= len(YEAR_COLOURS):
+        return list(YEAR_COLOURS[:n])
+    lo, hi = (0xb7, 0xd3, 0xf6), (0x0d, 0x36, 0x6b)
+    return ["#" + "".join(f"{round(a + (b - a) * i / (n - 1)):02x}" for a, b in zip(lo, hi)) for i in range(n)]
 
 
 def nice_step(minimum):
@@ -163,9 +173,10 @@ def contours_kmz(c, dem, out_path):
 YEAR_ACI = (1, 30, 2, 3, 4, 5, 6, 140, 34, 94, 170, 200)
 
 
-def plan_dxf(years, limit, dump, dem, out_path, title):
+def plan_dxf(years, limit, dump, dem, out_path, title, road=None, fills=()):
     """The year-wise draft: every year on its own layer, each bench floor as closed polylines at its level; the pit limit
-    and the dump area. years: [(name, [{'rl', 'geom'}])] (survey.yearplan.year_shapes)."""
+    and the dump area. years: [(name, [{'what', 'rl', 'geom'}])] (survey.yearplan.year_shapes); road: yearplan.road_shape, its centre line
+    in 3D; fills: [(name, yearplan.fill_shapes)], the outline of the waste filled back by each year's end at the level of its top."""
     out = _with_suffix(out_path, ".dxf")
     out.parent.mkdir(parents=True, exist_ok=True)
     doc = _new_dxf({"MINEPLAN_CRS": dem.crs_label, "MINEPLAN_SOURCE": dem.name, "MINEPLAN_NOTE": f"{title}. DRAFT, not a mine plan.",
@@ -182,15 +193,31 @@ def plan_dxf(years, limit, dump, dem, out_path, title):
         for suffix in ("", "_COVER", "_TEXT"):
             doc.layers.add(layer + suffix, color=colour)
         for q in shapes:
-            on = layer if q["rl"] is not None else layer + "_COVER"
+            on = layer if q["what"] != "cover" else layer + "_COVER"
             for ring in (q["geom"].exterior, *q["geom"].interiors):
                 msp.add_lwpolyline(list(ring.coords)[:-1], close=True, dxfattribs={"layer": on, "elevation": q["rl"] or 0.0})
                 want += 1
             if q["geom"].area >= 60:
                 p = q["geom"].representative_point()
-                msp.add_text(f"{year} RL {q['rl']:g}" if q["rl"] is not None else f"{year} cover", height=1.5,
-                             dxfattribs={"layer": layer + "_TEXT"}).set_placement((p.x, p.y))
-    _finish_dxf(doc, out, lambda m: len(m.query("LWPOLYLINE")) == want and all(e.closed for e in m.query("LWPOLYLINE")))
+                msp.add_text(f"{year} RL {q['rl']:g}" if q["rl"] is not None else f"{year} {'haul road' if q['what'] == 'road' else 'cover'}",
+                             height=1.5, dxfattribs={"layer": layer + "_TEXT"}).set_placement((p.x, p.y))
+    for year, shapes in fills:
+        layer = "MP_FILL_" + re.sub(r"[^0-9A-Za-z-]+", "_", year)
+        if shapes:
+            doc.layers.add(layer, color=33)
+        for q in shapes:
+            for ring in (q["geom"].exterior, *q["geom"].interiors):
+                msp.add_lwpolyline(list(ring.coords)[:-1], close=True, dxfattribs={"layer": layer, "elevation": q["rl"]})
+                want += 1
+    if road is not None:
+        doc.layers.add("MP_HAUL_ROAD", color=1)
+        doc.layers.add("MP_HAUL_ROAD_EDGE", color=1)
+        msp.add_polyline3d(road["line"], dxfattribs={"layer": "MP_HAUL_ROAD"})
+        for g in getattr(road["geom"], "geoms", [road["geom"]]):
+            msp.add_lwpolyline(list(g.exterior.coords)[:-1], close=True, dxfattribs={"layer": "MP_HAUL_ROAD_EDGE"})
+            want += 1
+    _finish_dxf(doc, out, lambda m: len(m.query("LWPOLYLINE")) == want and all(e.closed for e in m.query("LWPOLYLINE"))
+                and len(m.query("POLYLINE")) == (road is not None))
     _prj(out, dem.crs_wkt)
     return out
 
@@ -244,6 +271,15 @@ def sections_dxf(secs, dem, out_path):
                                dxfattribs={"layer": "MP_SECTION_FLOOR"})
             if c["cover_m2"] > 0:
                 msp.add_lwpolyline(list(zip(d, c["mid"])), dxfattribs={"layer": "MP_SECTION_COVER"})
+        for i, yr in enumerate(s.get("years", [])):
+            layer = "MP_SECTION_" + re.sub(r"[^0-9A-Za-z-]+", "_", yr["year"])
+            for suffix in ("", "_COVER") + (("_FILL",) if any(q["kind"] == "fill" for q in yr["pieces"]) else ()):
+                if layer + suffix not in doc.layers:
+                    doc.layers.add(layer + suffix, color=YEAR_ACI[i % len(YEAR_ACI)])
+            for q in yr["pieces"]:
+                d = [x0 + v for v in q["chainage"]]
+                msp.add_lwpolyline([*zip(d, q["top"]), *zip(d[::-1], q["bottom"][::-1])], close=True,
+                                   dxfattribs={"layer": layer + {"cover": "_COVER", "fill": "_FILL"}.get(q["kind"], "")})
         for q in s["crossings"]:
             for m in {q["from"], q["to"]}:
                 msp.add_line((x0 + m, lo), (x0 + m, hi + 3), dxfattribs={"layer": "MP_SECTION_CROSSING"})
@@ -262,7 +298,8 @@ def sections_dxf(secs, dem, out_path):
 
 
 def _rl_range(s, pad):
-    lo = min([s["min_rl"]] + [min(c["bottom"]) for c in s["cuts"]])
+    lo = min([s["min_rl"]] + [min(c["bottom"]) for c in s["cuts"]]
+             + [min(q["bottom"]) for y in s.get("years", []) for q in y["pieces"]])
     step = nice_step(max((s["max_rl"] - lo) / 6, 0.5))
     return math.floor((lo - pad) / step) * step, s["max_rl"]
 
@@ -291,10 +328,10 @@ def choose_sheet(s, scale=None):
                       f"1:{scale or 2000}. Draw it in shorter pieces.")
 
 
-def _figure(s, dem, sheet, plan, scale):
+def sheet_page(size, title):
+    """(figure, page axes in millimetres, text style) of an empty sheet: border, title strip, title and DRAFT note."""
     from matplotlib.figure import Figure
     from matplotlib.patches import Rectangle
-    size, k = choose_sheet(s, scale)
     W, H = SHEETS[size]
     fig = Figure(figsize=(W / 25.4, H / 25.4), facecolor="white")
     page = fig.add_axes([0, 0, 1, 1])
@@ -304,10 +341,52 @@ def _figure(s, dem, sheet, plan, scale):
     pt = dict(color=INK, fontsize=8, va="center")
     page.add_patch(Rectangle((BORDER, BORDER), W - 2 * BORDER, H - 2 * BORDER, fill=False, ec=INK, lw=0.8))
     page.plot([BORDER, W - BORDER], [BORDER + STRIP] * 2, color=INK, lw=0.8)
-    a, b = ends(s["name"])
-    page.text(BORDER + 4, H - BORDER - HEAD / 2, f"SECTION {a}–{b}", color=INK, fontsize=13, weight="bold", va="center")
+    page.text(BORDER + 4, H - BORDER - HEAD / 2, title, color=INK, fontsize=13, weight="bold", va="center")
     page.text(W - BORDER - 4, H - BORDER - HEAD / 2, "DRAFT — not valid until checked and signed by a Qualified Person", ha="right",
               **dict(pt, color=MUTED))
+    return fig, page, pt
+
+
+def scale_bar(page, pt, W, k):
+    """A scale bar 25 cm long, the first part divided (MCDR 2017 rule 31(1)(c))."""
+    from matplotlib.patches import Rectangle
+    bx, by = (W - 250) / 2, BORDER + STRIP + 5.5
+    for i in range(10):
+        page.add_patch(Rectangle((bx + 25 * i, by), 25, 1.6, fc=INK if i % 2 == 0 else "white", ec=INK, lw=0.5))
+    for i in range(1, 5):
+        page.plot([bx + 5 * i] * 2, [by, by + 1.6], color="white", lw=0.6)
+    for i in range(0, 11):
+        page.text(bx + 25 * i, by - 2.2, f"{25 * i * k / 1000:g}" + (" m" if i == 10 else ""), ha="center", **dict(pt, fontsize=6.5))
+
+
+def particulars(page, pt, W, sheet, scale_text, dem, notes, columns=1):
+    """The title strip: names, purpose, date, scale and heights on the left, notes in the middle, the signing line. Notes that do
+    not fit are not dropped silently: the last line says so."""
+    import textwrap
+    v = lambda key: (sheet.get(key) or "").strip() or NOT_STATED
+    rows = [("Name of mine", v("mine")), ("Lease holder", v("holder")), ("Purpose", v("purpose")),
+            ("Date of survey", v("survey_date")), ("Scale", scale_text),
+            ("Heights", f"{dem.name[:44]} ({dem.kind}); reference {dem.datum or NOT_STATED}" if dem else "none on this sheet")]
+    for i, (t, val) in enumerate(rows):
+        y = BORDER + STRIP - 5 - 6.2 * i
+        page.text(BORDER + 4, y, t, **dict(pt, fontsize=7, color=MUTED))
+        page.text(BORDER + 28, y, val[:70], **dict(pt, fontsize=7.5))
+    mid = BORDER + 128 if W < 400 else BORDER + 190
+    text = [ln for n in notes for ln in textwrap.wrap(n, 62 if W < 400 or columns > 1 else 95)]
+    if len(text) > 9 * columns:
+        text[9 * columns - 1:] = ["… more notes in the app."]
+    for i, n in enumerate(text):
+        page.text(mid + 82 * (i // 9), BORDER + STRIP - 5 - 3.7 * (i % 9), n, **dict(pt, fontsize=6.3))
+    page.text(BORDER + 4, BORDER + 2.6, f"Drawn {time.strftime('%d-%m-%Y')} by MinePlan Earth.   Checked by: ____________________   "
+              "Signature and date: ____________________", **dict(pt, fontsize=6.5, color=MUTED))
+
+
+def _figure(s, dem, sheet, plan, scale):
+    from matplotlib.patches import Rectangle
+    size, k = choose_sheet(s, scale)
+    W, H = SHEETS[size]
+    a, b = ends(s["name"])
+    fig, page, pt = sheet_page(size, f"SECTION {a}–{b}")
 
     # the section itself, at true scale: millimetres of paper = metres / scale × 1000
     lo, hi = _rl_range(s, 1)
@@ -343,61 +422,92 @@ def _figure(s, dem, sheet, plan, scale):
             ax.plot(d, c["mid"], color="white", lw=1.4)
             used.add("cover")
         ax.plot([d[0], *d, d[-1]], [c["top"][0], *c["bottom"], c["top"][-1]], color=INK, lw=0.8, ls=(0, (5, 3)))
+    years = s.get("years", [])
+    fills = [(yr["year"], q) for yr in years for q in yr["pieces"] if q["kind"] == "fill"]
+
+    def seen(q):                                           # the lower edge of what the fill leaves in sight of a dug piece
+        low = np.array(q["bottom"])
+        for _y, b in fills:
+            low = np.maximum(low, np.interp(q["chainage"], b["chainage"], b["top"], left=-np.inf, right=-np.inf))
+        return low
+
+    def write_in(q, low, text, wide):                      # where the piece is thick enough over the whole word, near its middle
+        d, top, half = np.array(q["chainage"]), np.array(q["top"]), wide / 2 * k / 1000
+        best = None
+        for i in np.nonzero((d >= d[0] + half) & (d <= d[-1] - half))[0]:
+            thick = float((top - low)[abs(d - d[i]) <= half].min())
+            score = min(thick, 6 * k / 1000) - abs(i / len(d) - 0.5) * k / 1000
+            if thick > 2.6 * k / 1000 and (best is None or score > best[0]):
+                best = score, i
+        if best:
+            i = best[1]
+            ax.text(d[i], (top[i] + low[i]) / 2, text, ha="center", va="center", color=INK, fontsize=6)
+    for yr, col in zip(years, year_colours(len(years))):
+        for q in yr["pieces"]:
+            soil = q["kind"] == "cover"
+            if q["kind"] == "fill":                        # filled back over the finished floor: dotted
+                ax.fill_between(q["chainage"], q["top"], q["bottom"], facecolor=_mix(col, 0.12), edgecolor=col, hatch="....", lw=0.4)
+                continue
+            ax.fill_between(q["chainage"], q["top"], q["bottom"], facecolor=_mix(col, 0.35 if soil else 0.75), edgecolor=col if soil else "white",
+                            hatch="////" if soil else None, lw=0.0 if soil else 0.5)
+        big = max((q for q in yr["pieces"] if q["kind"] == "mineral"), key=lambda q: q["chainage"][-1] - q["chainage"][0], default=None)
+        if big:                                            # the year's name on its widest piece
+            write_in(big, seen(big), yr["year"], 13)
+    for name in dict.fromkeys(y for y, _q in fills):
+        q = max((q for y, q in fills if y == name), key=lambda q: q["chainage"][-1] - q["chainage"][0])
+        write_in(q, np.array(q["bottom"]), f"filled {name}", 20)
     for run in _runs(s["chainage"], s["rl"]):
         ax.plot(*zip(*run), color=INK, lw=1.1, solid_joinstyle="round", clip_on=False)
-    last, omitted = -99.0, 0
+    placed, omitted = [], 0
     for q in s["crossings"]:                               # one upright name per crossing, none on top of another
         for m in {q["from"], q["to"]}:
             page.plot([x0 + m / k * 1000] * 2, [top, top + 2], color=MUTED, lw=0.5)
         m = x0 + (q["from"] + q["to"]) / 2 / k * 1000
-        if m - last < 3.2:
+        if any(abs(m - a) < 3.2 for a in placed):
             omitted += 1
             continue
         if q["to"] > q["from"]:
             page.plot([x0 + q["from"] / k * 1000, x0 + q["to"] / k * 1000], [top + 2] * 2, color=MUTED, lw=0.5)
         page.text(m, top + 3, q["name"][:26], rotation=90, ha="center", va="bottom", color=INK, fontsize=6.5)
-        last = m
+        placed.append(m)
 
     # legend, scale bar of 25 cm, title strip, key plan
     ly = BORDER + STRIP + BAR + 1.0
     lx = BORDER + 4
     items = [("line", "measured ground")] + [(n, t) for n, t in (("cover", "cover (soil, overburden)"), ("mineral", "mineral ground dug"))
                                              if n in used] + ([("floor", "floor of the cut")] if s["cuts"] else [])
+    if years:
+        cols = year_colours(len(years))
+        pick = list(range(len(years))) if len(years) <= len(YEAR_COLOURS) else [0, len(years) - 1]
+        items += [(cols[i], years[i]["year"] + (" …" if len(pick) == 2 and i == 0 and len(years) > 2 else "")) for i in pick]
+        items.append(("hatch", "hatched: cover, dug first"))
+        if any(q["kind"] == "fill" for y in years for q in y["pieces"]):
+            items.append(("dots", "dotted: waste filled back"))
+    marks = {"hatch": "////", "dots": "...."}
     for n, t in items:
-        if n in ("line", "floor"):
+        if n.startswith("#") or n in marks:
+            page.add_patch(Rectangle((lx, ly - 1.3), 7, 2.6, fc="white" if n in marks else _mix(n, 0.75), ec=MUTED if n in marks else "none",
+                                     lw=0.4, hatch=marks.get(n)))
+        elif n in ("line", "floor"):
             page.plot([lx, lx + 7], [ly] * 2, color=INK, lw=1.1 if n == "line" else 0.8, ls="-" if n == "line" else (0, (5, 3)))
         else:
             page.add_patch(Rectangle((lx, ly - 1.3), 7, 2.6, fc=COVER if n == "cover" else MINERAL, alpha=0.75 if n == "cover" else 0.55))
         page.text(lx + 8.5, ly, t, **dict(pt, fontsize=7))
         lx += 12 + 1.45 * len(t)
-    bx, by = (W - 250) / 2, BORDER + STRIP + 5.5
-    for i in range(10):
-        page.add_patch(Rectangle((bx + 25 * i, by), 25, 1.6, fc=INK if i % 2 == 0 else "white", ec=INK, lw=0.5))
-    for i in range(1, 5):
-        page.plot([bx + 5 * i] * 2, [by, by + 1.6], color="white", lw=0.6)
-    for i in range(0, 11):
-        page.text(bx + 25 * i, by - 2.2, f"{25 * i * k / 1000:g}" + (" m" if i == 10 else ""), ha="center", **dict(pt, fontsize=6.5))
-    v = lambda key: (sheet.get(key) or "").strip() or NOT_STATED
-    rows = [("Name of mine", v("mine")), ("Lease holder", v("holder")), ("Purpose", v("purpose")),
-            ("Date of survey", v("survey_date")), ("Scale", f"1:{k}, lengths and heights alike ({size} sheet)"),
-            ("Heights", f"{dem.name[:44]} ({dem.kind}); reference {dem.datum or NOT_STATED}")]
-    for i, (t, val) in enumerate(rows):
-        y = BORDER + STRIP - 5 - 6.2 * i
-        page.text(BORDER + 4, y, t, **dict(pt, fontsize=7, color=MUTED))
-        page.text(BORDER + 28, y, val[:70], **dict(pt, fontsize=7.5))
-    mid = BORDER + 128 if W < 400 else BORDER + 190
+    scale_bar(page, pt, W, k)
     bear = (math.degrees(math.atan2(s["end"][0] - s["start"][0], s["end"][1] - s["start"][1])) - plan["north"]) % 360
     notes = [f"{a}: {s['start'][0]:.1f} E, {s['start'][1]:.1f} N", f"{b}: {s['end'][0]:.1f} E, {s['end'][1]:.1f} N ({dem.crs_label.split(' (')[0][:34]})",
              f"Direction {a} to {b}: {bear:.1f}° from true north"]
     notes += s["warnings"] + ([f"{omitted} crossing name(s) left out for space."] if omitted else [])
-    import textwrap
-    text = [ln for n in notes for ln in textwrap.wrap(n, 62 if W < 400 else 95)][:9]
-    for i, n in enumerate(text):
-        page.text(mid, BORDER + STRIP - 5 - 3.7 * i, n, **dict(pt, fontsize=6.3))
+    particulars(page, pt, W, sheet, f"1:{k}, lengths and heights alike ({size} sheet)", dem, notes)
     _key_plan(fig, W, H, s, plan, a, b)
-    page.text(BORDER + 4, BORDER + 2.6, f"Drawn {time.strftime('%d-%m-%Y')} by MinePlan Earth.   Checked by: ____________________   "
-              "Signature and date: ____________________", **dict(pt, fontsize=6.5, color=MUTED))
     return fig, ax, {"sheet": size, "scale": k, "names_left_out": omitted}
+
+
+def _mix(colour, share):
+    """The colour mixed with white: share 1 is the colour itself."""
+    v = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(255 - (255 - c) * share):02x}" for c in v)
 
 
 def _key_plan(fig, W, H, s, plan, a, b):
