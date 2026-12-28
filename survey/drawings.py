@@ -547,8 +547,11 @@ def _key_plan(fig, W, H, s, plan, a, b):
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     kp.set_xlim(cx - r, cx + r)
     kp.set_ylim(cy - r, cy + r)
-    for t, (x, y) in ((a, s["start"]), (b, s["end"])):
-        kp.annotate(t, (x, y), textcoords="offset points", xytext=(3, 3), fontsize=6.5, color=INK, weight="bold")
+    for t, (x, y), (ox, oy) in ((a, s["start"], s["end"]), (b, s["end"], s["start"])):       # away from the other end: on a small plan the two meet
+        side = abs(x - ox) >= abs(y - oy)
+        out = -1 if (x < ox if side else y < oy) else 1
+        kp.annotate(t[:12], (x, y), textcoords="offset points", xytext=(3 * out, 0) if side else (0, 3 * out), fontsize=6.5, color=INK, weight="bold",
+                    ha=("right" if out < 0 else "left") if side else "center", va="center" if side else "top" if out < 0 else "bottom")
     kp.set_xticks([])
     kp.set_yticks([])
     for sp in kp.spines.values():

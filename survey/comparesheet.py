@@ -31,7 +31,8 @@ def _bands(limit):
 
 
 def _say(a, b):
-    return f"{a:.2f} to {b:g} m" if a < 1 and b is not None else f"{a:g} to {b:g} m" if b is not None else f"more than {a:g} m"
+    a = f"{a:.2f}" if a < 1 else f"{a:.2f}".rstrip("0").rstrip(".")       # a limit worked out from the ground has many decimals
+    return f"{a} to {b:g} m" if b is not None else f"more than {a} m"
 
 
 # ------------------------------------------------------------------------------------------------ the text pages
@@ -79,11 +80,12 @@ def _surveys(f, r, data):
         ["Height reference", a["datum"] or NOT_STATED, b["datum"] or NOT_STATED],
         ["Checked against measured points", *(accuracy_line(j) for j in data.get("accuracy", (None, None)))]])
     cm = lambda v: "—" if v is None else f"{100 * v:.0f} cm" if v >= 0.0095 else "less than 1 cm"
+    part, whole = ("piece", ", each counted once") if r.get("rough") else ("block", " of 10 m")
     how = "typed by the user" if r["typed_limit"] else "from the scatter on the unchanged ground"
     f.table([("How it was compared", 90, "l"), ("Value", 90, "l")], [
-        ["Ground marked as unchanged", f"{r['unchanged_m2']:,.0f} m² in {r['blocks']} block{'s' * (r['blocks'] != 1)} of 10 m" if r["shift_m"] is not None else "NONE"],
+        ["Ground marked as unchanged", f"{r['unchanged_m2']:,.0f} m² in {r['blocks']} {part}{'s' * (r['blocks'] != 1)}{whole}" if r["shift_m"] is not None else "NONE"],
         ["Height shift found there and taken out (later − earlier)", "none could be found" if r["shift_m"] is None else f"{r['shift_m']:+.2f} m"],
-        ["Scatter of single cells there", cm(r["noise_m"])], ["Scatter between the blocks", cm(r["spread_m"])],
+        ["Scatter of single cells there", cm(r["noise_m"])], [f"Scatter between the {part}s", cm(r["spread_m"])],
         ["Smallest change that counts", f"{r['limit_m']:.2f} m, {how}"],
         *([["Left out: water and vegetation drawn on the map", f"{r['left_out']['m2']:,.0f} m²"]] if r.get("left_out") else []),
         ["If one survey is 10 cm out at the working, the volumes move by", f"about {0.1 * r['whole']['changed_m2']:,.0f} m³ in all"], ["Cells", f"{r['cell_m']:.2f} m"]])

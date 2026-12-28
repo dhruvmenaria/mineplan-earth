@@ -61,7 +61,7 @@ def contours(dem, area, interval, smooth_m=0.5, index_every=5, min_loop_m2=10.0,
     if not (0 <= smooth_m <= 10):
         raise SurveyError("Smoothing must be between 0 and 10 m.")
     surf = read_surface(dem, area.bounds, margin=3 + math.ceil(3 * smooth_m / min(dem.cell)), max_cells=max_cells)
-    share, _have, _missing, warn = _covered(surf, area)
+    share, _have, _missing, warn = _covered(surf, area, dem)
     warn = [w.replace("its volume is NOT included", "no lines are drawn there").replace("Large area: worked", "Large area: drawn")
             .replace("drawn out on", "drawn from") for w in warn]
     z = _smooth(surf.z, smooth_m / surf.dx, smooth_m / surf.dy) if smooth_m else surf.z

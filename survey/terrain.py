@@ -37,6 +37,8 @@ SENTINEL = -9000.0              # undeclared "no data" markers (-9999, -10000, -
 OUTSIDE_SLOPE = 0.12            # mean slope across the outline above which it is not at the toe / rim (about 7°)
 EDGE_UNEVEN = 0.2               # edge unevenness × area above this share of the volume → warning
 BASES = ("level", "edge plane", "edge surface")
+ROUGH_M = 2.0                   # heights without any detail finer than this are not a close survey of the ground
+STEP_M = 0.2                    # nor are heights rounded to steps of this or more
 
 
 @dataclass
@@ -54,6 +56,8 @@ class DemInfo:
     nodata: float | None
     kind: str                   # DSM | DTM | unknown, as stated by the user
     datum: str                  # height reference as stated by the user ('' = not stated)
+    detail_m: float | None = None   # no detail finer than about this is in the heights (None: not known)
+    step_m: float | None = None     # the heights are rounded to steps of this (None: not seen)
 
     def to_dict(self):
         return dict(asdict(self), transform=list(self.transform), cell=list(self.cell))
@@ -76,6 +80,7 @@ def inspect_dem(path, kind="unknown", datum=""):
         with rasterio.Env(**READ_ENV), open_read(p) as ds:
             count, dtype, crs, t = ds.count, ds.dtypes[0], ds.crs, ds.transform
             w, h, nodata, unit = ds.width, ds.height, ds.nodata, (ds.units[0] or "").strip().lower()
+            fine, step = _detail(ds) if count == 1 and dtype not in ("uint8", "int8") and not t.is_identity else (None, None)
     except rasterio.errors.RasterioIOError as exc:
         raise SurveyError(f"{p.name} is not a raster GDAL can read: {str(exc).splitlines()[0]}") from exc
     if count != 1 or dtype in ("uint8", "int8"):
@@ -91,7 +96,74 @@ def inspect_dem(path, kind="unknown", datum=""):
     if t.b or t.d:
         raise SurveyError(f"{p.name} is a rotated raster; export it north-up.")
     return DemInfo(str(p.resolve()), p.name, p.stat().st_size, fingerprint(p), w, h, c.to_wkt(), _crs_label(c),
-                   tuple(t)[:6], (abs(t.a), abs(t.e)), nodata, kind, datum.strip())
+                   tuple(t)[:6], (abs(t.a), abs(t.e)), nodata, kind, datum.strip(), fine, step)
+
+
+def _detail(ds):
+    """(the size, in the file's own units, below which the heights show no detail of their own; the step they are rounded to). None for what cannot
+    be told, or for a step too small to matter.
+
+    Measured ground is rough at every size: the bend between three points s apart grows about in step with s, or slower. A coarse model spread over
+    small cells is straight or evenly curved in between, so its bends grow with the square of s up to the size of the true cells, or it stands in blocks.
+    Rounded heights (satellite models come in whole metres) make steps that look like roughness: bends no larger than the step say nothing."""
+    from rasterio.windows import Window
+    cell, w, h = abs(ds.transform.a), min(ds.width, 4096), min(ds.height, 64)
+    steps = [2 ** k for k in range(12) if 2 ** (k + 2) < w]
+    if len(steps) < 2 or h < 2:
+        return None, None
+    across, bends, still, levels = min(3, math.ceil(ds.width / w)), [], [], []
+    for i in range(12):
+        for j in range(across):
+            z = ds.read(1, window=Window(int((ds.width - w) * (j + 0.5) / across), int((ds.height - h) * (i + 0.5) / 12), w, h), masked=True)
+            z = z.astype(np.float64).filled(np.nan)
+            z[~np.isfinite(z) | (z <= SENTINEL)] = np.nan
+            if np.isfinite(z).sum() < 2000 or np.nanmax(z) - np.nanmin(z) < 0.05:
+                continue
+            levels.append(np.unique(np.round(z[np.isfinite(z)], 4)))
+            row = []
+            for s in steps:
+                b = np.abs(z[:, :-2 * s] - 2 * z[:, s:-s] + z[:, 2 * s:])
+                b = b[np.isfinite(b)]
+                row.append(b.mean() if b.size > 500 else np.nan)
+            bends.append(row)
+            d = np.diff(z, axis=1)
+            seen = np.isfinite(d).sum(axis=0) >= h / 2
+            if seen.sum() > 50:
+                still.append(float((np.nan_to_num(d[:, seen]) == 0).all(axis=0).mean()))
+    if not bends:
+        return None, None
+    levels = np.unique(np.concatenate(levels))
+    step = float(np.diff(levels).min()) if len(levels) > 5 else 0.0
+    if step < STEP_M or np.abs((levels - levels[0]) / step - np.round((levels - levels[0]) / step)).max() > 0.02:
+        step = 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)     # a step for which no place had enough
+        b = np.nanmedian(np.array(bends), axis=0)
+    size = None
+    for s, one, two in zip(steps, b, b[1:]):
+        if not (np.isfinite(one) and np.isfinite(two)):
+            break
+        size = s
+        if one > max(0.001, step) and two < 2 ** 1.7 * one:             # rough at this size, by more than the file's rounding
+            break
+    if size is None:
+        return None, step or None
+    block = 1 / max(1e-3, 1 - np.median(still)) if still and np.median(still) > 0.6 else 1
+    return float(max(size, block) * cell), step or None
+
+
+def coarse(dem):
+    """A sentence when the heights are much coarser than a close survey, whatever the size of the file's cells; otherwise ''."""
+    cell, say, why = max(dem.cell), [], ""
+    if cell >= ROUGH_M:
+        say.append(f"has cells of {cell:.3g} m")
+    elif (dem.detail_m or 0) >= ROUGH_M:
+        say.append(f"shows NO DETAIL FINER THAN ROUGHLY {dem.detail_m:.0f} m, although its cells are {cell:.2g} m")
+        why = "It was made from a coarser model (from a satellite, or from contours) or smoothed strongly. "
+    if (dem.step_m or 0) >= STEP_M:
+        say.append("gives its heights in WHOLE METRES only" if dem.step_m == 1 else f"gives its heights only in STEPS OF {dem.step_m:.2g} m")
+    return f"{dem.name} {', and '.join(say)}. {why}It is not a close survey of this ground: volumes and contours from it are rough." if say else ""
+
 
 
 class Surface:
@@ -213,7 +285,12 @@ def _base(surf, geom, base, level):
     from matplotlib.tri import LinearTriInterpolator, Triangulation
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        s = LinearTriInterpolator(Triangulation(x - mx, y - my), z)(X - mx, Y - my)
+        t = Triangulation(x - mx, y - my)
+        p = np.column_stack([t.x, t.y])[t.triangles]
+        u, v = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+        longest = np.sqrt(np.max([(u ** 2).sum(1), (v ** 2).sum(1), ((u - v) ** 2).sum(1)], axis=0))
+        t.set_mask(np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]) < 1e-6 * longest)      # points along a straight edge: triangles without height
+        s = LinearTriInterpolator(t, z)(X - mx, Y - my)
     s = np.ma.filled(s, np.nan)
     return np.where(np.isfinite(s), s, plane), rms          # half cells just outside the triangles: the plane
 
@@ -224,7 +301,7 @@ def _polygon(geom):
     return geom
 
 
-def _covered(surf, geom):
+def _covered(surf, geom, dem=None):
     """(share of each cell counted, area with data, area without data, warnings)."""
     share = surf.share_inside(geom)
     valid = np.isfinite(surf.z)
@@ -234,7 +311,7 @@ def _covered(surf, geom):
         raise SurveyError("The elevation model has no data inside this outline.")
     if missing < 0.002 * geom.area:                         # rasterising a sloping edge: not missing data
         missing = 0.0
-    warn = []
+    warn = [t for t in (coarse(dem) if dem else "",) if t]
     if missing > MISSING_WARN * geom.area:
         warn.append(f"No height data over {missing:,.0f} m² ({100 * missing / geom.area:.0f} %) of this area: its volume "
                     "is NOT included.")
@@ -249,7 +326,7 @@ def volume(dem, geom, base="edge surface", level=None, max_cells=MAX_CELLS):
         raise SurveyError(f"Unknown base {base!r}.")
     _polygon(geom)
     surf = read_surface(dem, geom.bounds, margin=3 + math.ceil(max(2.0, 1.0 / min(dem.cell))), max_cells=max_cells)
-    share, area, missing, warn = _covered(surf, geom)
+    share, area, missing, warn = _covered(surf, geom, dem)
     z = np.nan_to_num(surf.z)
 
     def against(b):
@@ -299,7 +376,7 @@ def cut(dem, geom, floor_rl, cover_m=None, worked=(), density=None, recovery_pct
         if v is not None and not (lo <= v <= hi):
             raise SurveyError(f"{name} {v:g} is outside {lo:g} to {hi:g}.")
     surf = read_surface(dem, geom.bounds, max_cells=max_cells)
-    share, area, missing, warn = _covered(surf, geom)
+    share, area, missing, warn = _covered(surf, geom, dem)
     depth = np.clip(np.nan_to_num(surf.z, nan=floor_rl) - floor_rl, 0, None)
     fresh = np.ones(depth.shape, np.float32)
     for g in worked:
@@ -366,4 +443,4 @@ def profile(dem, line, max_points=4000):
             "missing_points": int((~ok).sum())}
 
 
-__all__ = ["BASES", "DemInfo", "inspect_dem", "read_surface", "volume", "cut", "profile", "sample_line"]
+__all__ = ["BASES", "DemInfo", "coarse", "inspect_dem", "read_surface", "volume", "cut", "profile", "sample_line"]

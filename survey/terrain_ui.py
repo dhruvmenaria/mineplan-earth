@@ -450,10 +450,12 @@ class SurveyTerrainPage(Page):
             text = "Add a survey image first."
         else:
             try:
+                from survey.terrain import coarse
                 d = ss.dem()
                 text = ("No elevation file chosen yet. Your drone software usually saves it as …_dsm.tif or …_dtm.tif." if d is None
                         else f"✓ {d.name}: {d.kind}, cells {d.cell[0]:.3g} m, {d.crs_label}. Height reference: "
                         + (d.datum or "NOT STATED — ask the survey team (for example EGM96 or ellipsoidal)") + "."
+                        + (f"\n⚠ {coarse(d)}" if coarse(d) else "")
                         + (f"\nAccuracy (step 9): {accuracy_line(ss.accuracy(d)[1])}." if d is not None else ""))
             except Exception as exc:
                 text = f"⚠ {exc}"

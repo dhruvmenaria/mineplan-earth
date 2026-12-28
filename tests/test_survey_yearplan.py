@@ -135,8 +135,7 @@ def test_shared_years_do_not_leave_the_shortfalls_to_the_last(flat):
         p = Y.plan(flat, PIT, HARD, n, start=start)
         t = [y["rom_t"] for y in p["years"]]
         assert len(t) == n and sum(t) == pytest.approx(p["holds_t"]) and p["target_t"] == pytest.approx(p["holds_t"] / n)
-        step = max(p["target_t"] - y for y in t)                    # the most a year falls short
-        assert t[-1] < p["target_t"] + 2 * step + 1, (n, t)
+        assert min(t) > 0.98 * p["target_t"] and max(t) < 1.025 * p["target_t"], (n, t)       # was 8 % short to 4 % over in 20 years
     most = p["holds_t"] / 7 * 1.02
     assert all(y["rom_t"] <= most * (1 + 1e-9) for y in Y.plan(flat, PIT, HARD, 7, start="north", max_t=most)["years"])
 
@@ -457,3 +456,41 @@ def test_what_is_said_about_a_dump(flat):
     assert "never reached" in t
     p, t = said(at(65, 10, 118, 110), Dump(312, 37, 4, 3), swell=None)
     assert "State the swell factor" in t and "dump" not in p["grid"] and dump_shapes(p, 0) == [] and dump_foot(p, 0) == []
+
+
+def test_the_years_of_a_wide_deep_pit_are_even(tmp_path):
+    """One row of cells across a wide, deep pit is several per cent of a year: a part of the row is taken instead. In a real quarry
+    five years 'shared evenly' differed by 10 %."""
+    wide = T.inspect_dem(dem(tmp_path / "wide.tif", np.full((240, 420), 300.0), cell=1.0), "DTM", "EGM96")
+    p = Y.plan(wide, at(20, 20, 400, 220), dataclasses.replace(HARD, floor_rl=240, bench_h=6, berm_w=3), 5, start="north")
+    tonnes = [r["rom_t"] for r in p["years"]]
+    assert len(tonnes) == 5 and max(tonnes) - min(tonnes) < 0.02 * p["holds_t"] / 5
+    assert p["left_t"] < 1 and not any("INTERNAL" in t for t in p["findings"])
+
+
+def test_ground_that_is_freed_all_at_once_is_said(tmp_path):
+    """Two blocks standing free: the last cells of the first one hold up its benches until the face has passed them."""
+    z = np.full((130, 80), 270.0)
+    z[10:60, 20:60] = z[70:116, 20:60] = 300.0
+    blocks = T.inspect_dem(dem(tmp_path / "blocks.tif", z, cell=1.0), "DTM", "EGM96")
+    d = dataclasses.replace(HARD, floor_rl=270, bench_h=6, berm_w=6)
+    p = Y.plan(blocks, at(5, 5, 75, 125), d, 2, start="north")
+    first = p["years"][0]
+    assert first["rom_t"] < 0.97 * first["want_t"] < first["want_t"] < first["next_t"]
+    assert any(t.startswith("Year 1 ends") and "short" in t and "by hand" in t for t in p["findings"])
+    assert sum(y["rom_t"] for y in p["years"]) == pytest.approx(p["holds_t"])
+    even = Y.plan(blocks, at(5, 5, 75, 62), d, 2, start="west")
+    assert not any("gives way" in t for t in even["findings"])
+
+
+def test_a_large_pit_with_narrow_benches_gets_a_finer_grid(tmp_path):
+    """27 ha with 3 m benches in the cover, as in a real quarry: was refused, because one grid size had to do for every pit."""
+    big = T.inspect_dem(dem(tmp_path / "big.tif", np.full((960, 560), 300.0), cell=1.0), "DTM", "EGM96")
+    d = dataclasses.replace(HARD, cover_m=3.0, cover_bench_h=3, cover_berm_w=2.5, cover_face_deg=90, ahead_m=5, berm_w=6)
+    pit = at(30, 30, 490, 890)
+    p = Y.plan(big, pit, d, 1, start="north")
+    assert p["cell_m"] <= 1.25 and p["total"]["rom_t"] > 0
+    wide = Y.plan(big, pit, dataclasses.replace(d, cover_berm_w=6), 1, start="north")       # not made slower where it is not needed
+    assert wide["cell_m"] > 1.25
+    with pytest.raises(SurveyError, match="too large to draw 1 m benches"):
+        Y.plan(big, pit, dataclasses.replace(d, cover_berm_w=1), 1, start="north")

@@ -50,6 +50,11 @@ def heap(x, y, height=6.0, toe=30.0, slope=0.5):
     return np.clip((toe - r) * slope, 0, height)
 
 
+def said(result):
+    """The warnings, without the one that ground drawn by a formula rightly gets: it has no fine detail, as measured ground has."""
+    return [w for w in result["warnings"] if "not a close survey" not in w]
+
+
 HEAP_M3 = 6.0 / 3 * (60 ** 2 + 36 ** 2 + 60 * 36)           # frustum: toe 60 m, top 36 m, 6 m high
 
 
@@ -60,7 +65,7 @@ def test_a_heap_of_known_volume_on_level_and_on_sloping_ground(tmp_path):
     poly = at(29, 29, 91, 91)
     for base, level in (("edge surface", None), ("edge plane", None), ("level", 300.0)):
         v = T.volume(flat, poly, base, level)
-        assert v["above_m3"] == pytest.approx(HEAP_M3, rel=2e-3) and v["below_m3"] < 1 and v["warnings"] == []
+        assert v["above_m3"] == pytest.approx(HEAP_M3, rel=2e-3) and v["below_m3"] < 1 and said(v) == []
         assert v["area_m2"] == pytest.approx(62 ** 2) and v["missing_m2"] == 0 and v["max_rl"] == pytest.approx(306)
         assert v["m3_per_10cm"] == pytest.approx(384.4)
     slope = T.inspect_dem(dem(tmp_path / "slope.tif", 300 + 0.05 * x - 0.03 * y + heap(x, y)))
@@ -89,9 +94,9 @@ def test_an_outline_drawn_inside_the_toe_or_the_rim_is_noticed(tmp_path):
     h = T.inspect_dem(dem(tmp_path / "heap.tif", sloping + heap(x, y)))
     v = T.volume(h, inside)                                  # both edge bases agree, and both are far too small
     assert v["above_m3"] < 0.2 * HEAP_M3 and v["other_base"]["above_m3"] == pytest.approx(v["above_m3"], rel=0.01)
-    assert any("FALLING" in m for m in v["warnings"]) and T.volume(h, right)["warnings"] == []
+    assert any("FALLING" in m for m in v["warnings"]) and said(T.volume(h, right)) == []
     pit = T.inspect_dem(dem(tmp_path / "pit.tif", sloping - heap(x, y)))
-    assert any("RISING" in m for m in T.volume(pit, inside)["warnings"]) and T.volume(pit, right)["warnings"] == []
+    assert any("RISING" in m for m in T.volume(pit, inside)["warnings"]) and said(T.volume(pit, right)) == []
 
 
 def test_cover_is_not_counted_as_mineral(tmp_path):
@@ -193,3 +198,44 @@ def test_heights_never_come_from_the_small_copies_stored_in_a_file(tmp_path):
         assert s.z.shape == (100, 100) and np.isnan(s.z[25:50, 25:50]).all() and np.isfinite(s.z).sum() == 10_000 - 625
         ok = np.isfinite(s.z)
         assert np.abs(s.z[ok] - np.nanmean(real[ok], axis=1)).max() < 1e-3
+
+
+def test_a_coarse_model_spread_over_small_cells_is_named(tmp_path):
+    """A 30 m satellite model resampled to survey-sized cells, as shared with a real quarry survey, must not pass as a survey."""
+    from rasterio.enums import Resampling
+    n, rng = 900, np.random.default_rng(4)
+    real = np.zeros((n, n))
+    for size in (450, 150, 50, 15, 5, 1):                   # rough at every size, as ground is
+        real += np.kron(rng.normal(0, 0.02 * size ** 0.8, (n // size, n // size)), np.ones((size, size)))
+    real += 300
+    seen = T.inspect_dem(dem(tmp_path / "real.tif", real, cell=0.5), "DSM", "EGM96")
+    assert seen.detail_m <= 1.0 and T.coarse(seen) == ""
+    mean = lambda k: real.reshape(n // k, k, n // k, k).mean(axis=(1, 3))
+    with rasterio.open(dem(tmp_path / "30m.tif", mean(60), cell=30.0)) as ds:
+        smooth = {q: ds.read(1, out_shape=(n, n), resampling=Resampling[q]) for q in ("bilinear", "cubic")}
+    for name, z in {**smooth, "nearest": np.kron(mean(10), np.ones((10, 10)))}.items():
+        d = T.inspect_dem(dem(tmp_path / f"{name}.tif", z, cell=0.5), "DSM", "EGM96")
+        assert 2.5 <= d.detail_m <= 40 and "NO DETAIL FINER" in T.coarse(d), (name, d.detail_m)
+        assert any("not a close survey" in w for w in T.volume(d, at(60, 60, 200, 200))["warnings"])
+        assert T.DemInfo.from_dict(d.to_dict()) == d
+    assert "cells of 30 m" in T.coarse(T.inspect_dem(tmp_path / "30m.tif"))
+    whole = T.inspect_dem(dem(tmp_path / "whole.tif", np.round(smooth["bilinear"] * 5), cell=0.05, dtype="int16", nodata=None), "DSM", "EGM96")
+    assert whole.step_m == 1 and "WHOLE METRES" in T.coarse(whole)          # the real file: steps of 1 m looked like roughness
+    half = T.inspect_dem(dem(tmp_path / "half.tif", np.round(real * 2) / 2), "DSM", "EGM96")
+    assert half.step_m == 0.5 and "STEPS OF 0.5 m" in T.coarse(half) and seen.step_m is None
+    flat = T.inspect_dem(dem(tmp_path / "steps.tif", 300 + 5.0 * (real > 300)), "DSM", "EGM96")
+    assert flat.step_m is None                                              # two levels are a pit with a floor, not rounding
+    old = {k: v for k, v in seen.to_dict().items() if k not in ("detail_m", "step_m")}      # a project saved before this was measured
+    assert T.coarse(T.DemInfo.from_dict(old)) == ""
+
+
+def test_a_pit_outlined_with_long_slanting_straight_edges(tmp_path):
+    """Points in a straight line give triangles without any height: matplotlib refused them, so a real quarry drawn with 17 corners had no volume."""
+    from shapely.geometry import Polygon
+    n = 900
+    x, y = grid(n)
+    pit = Polygon([(X0 + a, Y0 - b) for a, b in ((61.3, 40.7), (300.9, 77.1), (388.2, 401.6), (203.4, 377.9), (45.8, 251.2))])
+    ground = 800 + 0.02 * x - 0.03 * y                                      # a sloping field, dug 4 m deep over 50 x 40 m
+    d = T.inspect_dem(dem(tmp_path / "slant.tif", ground - 4.0 * ((x > 150) & (x < 200) & (y > 150) & (y < 190))), "DTM", "EGM96")
+    v = T.volume(d, pit)
+    assert v["below_m3"] == pytest.approx(8000, rel=1e-3) and v["above_m3"] < 5 and v["other_base"]["below_m3"] == pytest.approx(8000, rel=1e-3)

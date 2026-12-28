@@ -132,7 +132,8 @@ class _Map:
                      bbox=dict(boxstyle="square,pad=0.12", fc="white", ec="none", alpha=0.8))
         return True
 
-    def area(self, g, colour, share, hatch=None, lw=0.6, ls="-", z=2):
+    def area(self, g, colour, share, hatch=None, lw=0.6, ls="-", z=2, fill_z=None):
+        """fill_z: where the fill goes when it must not cover the contours (they are at 1.8); None: right under the outline."""
         from matplotlib.patches import PathPatch
         from matplotlib.path import Path as P
         from shapely.geometry.polygon import orient
@@ -144,7 +145,7 @@ class _Map:
             codes += [P.MOVETO] + [P.LINETO] * (len(c) - 2) + [P.CLOSEPOLY]
         path = P(verts, codes)
         if share > 0 or hatch:
-            self.ax.add_patch(PathPatch(path, fc=_mix(colour, share) if share > 0 else "none", ec=colour, hatch=hatch, lw=0, zorder=z))
+            self.ax.add_patch(PathPatch(path, fc=_mix(colour, share) if share > 0 else "none", ec=colour, hatch=hatch, lw=0, zorder=z if fill_z is None else fill_z))
         self.ax.add_patch(PathPatch(path, fc="none", ec=colour, lw=lw, ls=ls, zorder=z + 0.1))
 
     def contours(self, c):
@@ -282,7 +283,7 @@ def _features(m, ctx, quiet=False):
             m.ax.plot(*zip(*g.coords), color=colour, lw=1.2, ls=dash, zorder=3)
             m.place(g, f["name"][:28])
         else:
-            m.area(g, colour, share, hatch, lw=0.8)
+            m.area(g, colour, share, hatch, lw=0.8, fill_z=1.4)
             if m.mm(1) ** 2 * g.area > 60:             # the name goes where no smaller shape lies on top
                 inner = [q["geom"] for q in shapes[i + 1:] if q["geom"].geom_type == "Polygon" and q["geom"].intersects(g)]
                 free = g.difference(shapely.union_all(inner)) if inner else g

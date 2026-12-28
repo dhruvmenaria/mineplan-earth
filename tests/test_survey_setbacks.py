@@ -42,7 +42,7 @@ def test_a_kind_that_is_not_stated_is_never_passed_by_guessing():
     near, middle, far = (one(strip(d), "", ROAD) for d in (5, 25, 60))
     assert near["status"] == middle["status"] == S.CONFIRM and far["status"] == S.OK
     assert "45 m if it is a public road" in middle["why"] and "village" not in middle["why"]
-    assert "10 m if it is a village road" in near["why"]
+    assert "10 m if it is a village road" in near["why"] and "if it is an inhabited site" in one(strip(20), "", HOUSE)["why"]
     assert one(strip(20), "", HOUSE)["status"] == S.CONFIRM and one(strip(20), "", WATER)["status"] == S.CONFIRM
     assert one(strip(1), "", "vegetation") is None and one(strip(1), S.IGNORE, ROAD) is None
 

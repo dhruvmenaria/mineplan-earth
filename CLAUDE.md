@@ -16,7 +16,7 @@ Automatic proposals (M3 in `docs/ORTHOMOSAIC_ROADMAP.md`) are not built.
 
 * `docs/USER_GUIDE.md`: what the app does, step by step.
 * `docs/TERRAIN_PLAN_20261225.md`: the mine-planning side, the rules it follows and what comes next.
-* `docs/TRIAL_BEACH_20261227.md`: the first trial on a real public survey.
+* `docs/TRIAL_BEACH_20261227.md`, `docs/TRIAL_QUARRY_20261227.md`: the trials on real public surveys.
 * `NEW_PC_SETUP.md`: setting up a PC.
 * Before IBM-engine work: `docs/INTEGRATION_STATUS.md`, then `docs/PROJECT_HANDOFF.md`.
 

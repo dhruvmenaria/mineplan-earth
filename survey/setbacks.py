@@ -112,7 +112,7 @@ def check_one(working, geom, kind, category, rules, width=None, margin=1.0):
         need, clause = max(((r.distance, r.clause) for _k, r in may))
         status, why = _judge(gap, need, spare, margin, "it")
         if status != OK:
-            short = [f"{r.distance:g} m if it is a {k}" for k, r in may if gap < r.distance + margin]
+            short = [f"{r.distance:g} m if it is {'an' if k[0] in 'aeiou' else 'a'} {k}" for k, r in may if gap < r.distance + margin]
             status, why = CONFIRM, "state its kind: " + (", ".join(short) if short else why)
     row.update(need_m=float(need), clause=clause, status=status, why=why)
     if gap < need:

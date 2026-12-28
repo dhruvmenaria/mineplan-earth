@@ -253,3 +253,18 @@ def test_a_photo_positioned_in_degrees_is_still_drawn_in_metres(tmp_path):
         assert pdf.is_file() and page["sheet"] == "A3" and page["scale"] == 1000             # 100 m is 200 mm at 1:500
     finally:
         ss.close()
+
+
+def test_the_contours_are_seen_inside_the_areas(tmp_path):
+    """The fill of an accepted area lies under the contours: on a real quarry both pits were blank, because the fill covered every line in them."""
+    from matplotlib.colors import to_rgba
+    x, y = grid()
+    d = T.inspect_dem(dem(tmp_path / "pit.tif", 300 - 12 * np.exp(-((x - 60) ** 2 + (y - 60) ** 2) / 500)))
+    area = at(0, 0, 120, 120).bounds
+    c, note = P.ground_lines(d, area)
+    feats = [feat("p", at(30, 30, 90, 90), "Pit"), feat("w", at(50, 50, 70, 70), "Pond", "water (candidate)"), feat("s", at(35, 75, 45, 85), "Heap", "stockpile (candidate)")]
+    m = P.surface_plan(context(feats, area, d, contours=c, contour_note=note), {})
+    lines = [q.get_zorder() for q in m.ax.lines if to_rgba(q.get_color()) == to_rgba(P.CONTOUR)]
+    fills = [q for q in m.ax.patches if q.get_facecolor()[3] > 0 or q.get_hatch()]
+    edges = [q.get_zorder() for q in m.ax.patches if q.get_facecolor()[3] == 0 and not q.get_hatch()]
+    assert len(lines) > 5 and len(fills) == 3 and max(q.get_zorder() for q in fills) < min(lines) and max(lines) < min(edges)

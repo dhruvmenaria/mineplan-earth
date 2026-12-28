@@ -1017,7 +1017,8 @@ def test_heights_and_volumes_in_the_app(shell, tmp_path, monkeypatch):
         _pump(app)
         r = ss.terrain_results()[0]
         assert r["what"] == "volume" and r["result"]["above_m3"] == pytest.approx(HEAP_M3, rel=5e-3) and not r["stale"]
-        assert "10 cm" in page.out.cget("text") and "⚠" not in page.out.cget("text")
+        said = page.out.cget("text")                 # the only warning: ground made by a formula has no fine detail, and the page says so
+        assert "10 cm" in said and said.count("\u26a0") == said.count("NO DETAIL FINER") == 1 and "NO DETAIL FINER" in page.dem_lbl.cget("text")
         for k, v in dict(floor_rl="298", density="2.5", recovery_pct="80", swell="1.25").items():
             page.cut_vars[k].set(v)
         page.run_cut()                                             # the cover thickness must be stated

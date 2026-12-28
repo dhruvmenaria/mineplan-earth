@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from survey import contours as C  # noqa: E402
 from survey import terrain as T  # noqa: E402
 from survey.raster import SurveyError  # noqa: E402
-from test_survey_terrain import X0, Y0, at, dem, grid, heap  # noqa: E402
+from test_survey_terrain import X0, Y0, at, dem, grid, heap, said  # noqa: E402
 
 
 def cone(x, y):
@@ -36,7 +36,7 @@ def test_the_contours_of_a_cone_are_circles_of_the_right_size(tmp_path):
         r = np.hypot(np.array(q["coords"])[:, 0] - (X0 + 60), np.array(q["coords"])[:, 1] - (Y0 - 60))
         assert q["closed"] and r == pytest.approx((310.25 - rl) * 4, abs=0.15) and q["index"] == (rl % 5 == 0)
     assert got[310][0]["closed"] if 310 in got else c["left_out"] == 1        # radius 1 m: 3 m², a small loop
-    assert c["fit_p95_m"] < 0.03 and c["cell_m"] == [0.5, 0.5] and c["warnings"] == []
+    assert c["fit_p95_m"] < 0.03 and c["cell_m"] == [0.5, 0.5] and said(c) == []
     assert all(at(5, 5, 115, 115).buffer(1e-6).covers(LineString(q["coords"])) for q in c["lines"])
     assert len(got[295]) == 4 and not got[295][0]["closed"]                   # cut by the area into four corners
 

@@ -29,7 +29,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from survey.raster import SurveyError
-from survey.terrain import MAX_CELLS, Surface, read_surface
+from survey.terrain import MAX_CELLS, Surface, coarse, read_surface
 
 WINDOW_M, PATCH_M2, BLOCK_M = 2.0, 10.0, 10.0
 STRIP_M = 3.0                   # against the plan: the plan draws faces upright, so narrower strips along them mean nothing
@@ -56,11 +56,22 @@ def parse_date(text, what="survey date"):
     return d
 
 
+def _name(dem):
+    from pyproj import CRS
+    return CRS.from_wkt(dem.crs_wkt).name
+
+
 def _overlap(base, other):
     """The bounds both files cover, in the base file's coordinates; and the way from there to the other file's."""
     from pyproj import CRS, Transformer
     a, b = CRS.from_wkt(base.crs_wkt), CRS.from_wkt(other.crs_wkt)
     there = None if a.equals(b) else Transformer.from_crs(a, b, always_xy=True)
+    if there is not None:                   # one system written in two ways is one system
+        dx, _b, x, _d, dy, y = base.transform
+        X, Y = np.meshgrid(x + np.linspace(0, base.width, 5) * dx, y + np.linspace(0, base.height, 5) * dy)
+        P, Q = there.transform(X, Y)
+        if np.hypot(P - X, Q - Y).max() < 1e-3:
+            there = None
 
     def bounds(i):
         dx, _b, x, _d, dy, y = i.transform
@@ -244,6 +255,43 @@ def _shift(q, names):
     return out
 
 
+def _rough_shift(q, names):
+    """The Shift when one of the files is a coarse model: its own error, metres that change from place to place, is what the pieces of unchanged ground
+    disagree by. Each piece counts once, none is taken for ground that changed, and the ± is as wide as they differ."""
+    piece = q["piece"].astype(int) if q is not None else np.zeros(0, int)
+    of = [i for i in np.unique(piece) if q["m2"][piece == i].sum() >= 25]
+    if len(of) < 3:
+        raise SurveyError("With such a file only a rough total can be worked out, and the unchanged ground must show how rough: mark at least three pieces of 25 m² or "
+                          "more, on different sides of the working.")
+    mids = np.array([np.median(q["v"][piece == i]) for i in of])
+    scatter = [float(1.4826 * np.median(np.abs(q["v"][piece == i] - m))) for i, m in zip(of, mids)]
+    m2 = [float(q["m2"][piece == i].sum()) for i in of]
+    out = Shift(metres=float(mids.mean()), blocks=len(of), area_m2=sum(m2), noise=max(1e-9, float(np.median(scatter))),
+                spread=float(np.std(mids, ddof=1) * math.sqrt(1 + 1 / len(of))))
+    out.pieces = [{"name": names[i], "m2": a, "used_m2": a, "shift_m": float(m), "scatter_m": s} for i, a, m, s in zip(of, m2, mids, scatter)]
+    out.warnings.append(f"A ROUGH TOTAL ONLY: the {len(of)} pieces of unchanged ground differ by up to {np.ptp(mids):.1f} m from one another, because of the coarse file. Each "
+                        "counts once, and the ± is that wide. It is no limit: about one time in five the true volume lies outside it.")
+    return out
+
+
+def _coarse_shift(q, names):
+    """(Shift, whether it is a rough one) for a file that shows no fine detail. Smooth ground that agrees closely on the unchanged pieces is measured as for any
+    survey. Where it does not agree, the file itself is the reason: no piece is left out, and the ± is as wide as they differ."""
+    try:
+        fine = _shift(q, names)
+        if SURE * math.hypot(fine.noise, fine.spread or 0.0) <= COARSE and all(p["used_m2"] > 0 for p in fine.pieces):
+            if len(fine.pieces) < 3:
+                fine.warnings.append("FEWER THAN THREE PIECES OF UNCHANGED GROUND: with a file that shows no fine detail they do not prove that its heights are right elsewhere, and the "
+                                     "± may be too small. Mark at least three, on different sides of the working.")
+            return fine, False
+    except SurveyError as exc:
+        try:
+            return _rough_shift(q, names), True
+        except SurveyError as why:
+            raise SurveyError(f"{exc} {why}") from why
+    return _rough_shift(q, names), True
+
+
 def _tilt(x, y, mids, near):
     """(metres per 100 m, whether it is worth saying) when a plane explains the differences between the blocks, every one of them within
     `near` metres; None when it does not."""
@@ -278,6 +326,7 @@ class Change:
         if limit is not None and not LEAST <= limit <= 10:
             raise SurveyError(f"The smallest change that counts must be between {LEAST:g} and 10 m.")
         self.bounds, there = _overlap(base, other)
+        self.moved, self.rough = there is not None, [t for t in (coarse(base), coarse(other)) if t]
         cell = max(*base.cell, *other.cell)
         cell = max(cell, math.sqrt((self.bounds[2] - self.bounds[0]) * (self.bounds[3] - self.bounds[1]) / max_cells))
         if cell > max(*base.cell, *other.cell):
@@ -292,7 +341,13 @@ class Change:
         if unchanged:
             names = [n or f"piece {i}" for i, n in enumerate([*names, *[""] * len(unchanged)][:len(unchanged)], 1)]
             unchanged = [g if g.is_valid else g.buffer(0) for g in unchanged]
-        self.shift = _shift(_ground(base, other, there, base_is_earlier, self.bounds, unchanged, max_cells), names) if unchanged else Shift()
+        try:
+            q = _ground(base, other, there, base_is_earlier, self.bounds, unchanged, max_cells) if unchanged else None
+            self.shift, self.rough_total = Shift(), False
+            if unchanged:
+                self.shift, self.rough_total = _coarse_shift(q, names) if self.rough else (_shift(q, names), False)
+        except SurveyError as exc:
+            raise SurveyError(f"{' '.join(self.rough)} {exc}") from exc if self.rough else exc
         s = self.shift
         self.limit = float(limit if limit is not None else max(LEAST, SURE * math.hypot(s.noise, s.spread or 0.0)))
         self.typed_limit = limit is not None
@@ -344,6 +399,7 @@ class Change:
 
     def _warn(self):
         w, s, b, o = self.warnings, self.shift, self.base, self.other
+        w += self.rough
         if not self.typed_limit and self.limit > COARSE:
             w.append(f"ONLY CHANGES OF MORE THAN {self.limit:.2f} m ARE COUNTED, because the unchanged ground itself differs by that much between the surveys. Whatever was dug "
                      "or put down in a thinner layer is not in the figures. Mark better unchanged ground, or type the smallest change that counts.")
@@ -371,8 +427,11 @@ class Change:
         if kinds != {"DTM"}:
             w.append("One file is a DSM and the other a DTM: trees, sheds and vehicles appear as changes." if kinds == {"DSM", "DTM"} else
                      "The heights are of the top of everything: growing or cut trees, vehicles and sheds appear as changes.")
-        if b.crs_wkt != o.crs_wkt:
+        if self.moved:
             w.append(f"The files are in two coordinate systems ({b.crs_label}, {o.crs_label}); the other file was brought into the first.")
+        elif _name(b) != _name(o):
+            w.append(f"The files name two coordinate systems ({b.crs_label}, {o.crs_label}). No difference between the two is known here, so they were taken as one. Ask the "
+                     "survey team whether both surveys used the same base.")
         if not self.surf.native:
             w.append(f"Worked out on cells of {self.surf.dx:.2f} m averaged from the files.")
 
@@ -571,7 +630,7 @@ def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=No
     s = c.shift
     record = {"earlier": {"name": first.name, "kind": first.kind, "datum": first.datum, "date": f"{min(a, b):%d-%m-%Y}"},
               "later": {"name": last.name, "kind": last.kind, "datum": last.datum, "date": f"{max(a, b):%d-%m-%Y}"}, "days": days,
-              "cell_m": c.cell, "limit_m": c.limit, "typed_limit": c.typed_limit, "shift_m": s.metres, "noise_m": s.noise, "spread_m": s.spread, "blocks": s.blocks,
+              "cell_m": c.cell, "limit_m": c.limit, "typed_limit": c.typed_limit, "shift_m": s.metres, "noise_m": s.noise, "spread_m": s.spread, "blocks": s.blocks, "rough": c.rough_total,
               "unchanged_m2": s.area_m2, "pieces": s.pieces, "left_out": c.left_out, "rows": rows, "whole": whole, "rest": rest if areas else None,
               "places": c.places[:12], "place_count": len(c.places),
               "notes": notes + c.warnings, "plan": against.figures if against else None,

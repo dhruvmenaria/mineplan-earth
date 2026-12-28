@@ -15,7 +15,9 @@ How a pit is laid out on the grid (bench():):
   that the sloping face stays inside the pit limit.
 
 How the years are cut (plan()): the working moves away from the old pit, or from one side, and each year ends where the
-year's tonnes are reached. A year never gets more than its target; the grid makes it slightly less. Without a target
+year's tonnes are reached. A year never gets more than its target; the grid makes it slightly less (about 0.2 % where part
+of a row of cells can be taken: in a wide, deep pit one whole row is several per cent of a year). Where the end of an old wall
+stops holding the benches behind it, much ground is freed at one step of the face: that year ends short, and it is said. Without a target
 the pit is shared evenly: each year gets its part of what is still left. Mineral, cover, topsoil, waste and the dump
 room they need are measured year by year on the ground.
 
@@ -34,6 +36,7 @@ from survey.raster import SurveyError
 from survey.terrain import read_surface
 
 PLAN_CELLS = 250_000
+MOST_CELLS = 1_000_000           # for a large pit with narrow benches: slower, but drawn as asked
 SIDES = {"north": (0, 1), "north-east": (1, 1), "east": (1, 0), "south-east": (1, -1), "south": (0, -1),
          "south-west": (-1, -1), "west": (-1, 0), "north-west": (-1, 1)}
 OLD_PIT = "old pit"
@@ -243,12 +246,12 @@ def year_names(first, years):
     return [f"{y + i}-{(y + i + 1) % 100:02d}" for i in range(years)]
 
 
-def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, worked=(), first_year="", max_cells=PLAN_CELLS,
+def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, worked=(), first_year="", max_cells=None,
          tick=None, road=None, fill=None):
     """The year-wise draft. target_t: ROM tonnes a year (None: what the pit holds, shared evenly over the years);
     max_t: the most ROM a year may have. Returns a dict with 'years' (a row each), 'total', 'findings', and the grids
     under 'grid' (year-end surfaces) for drawing. tick(fraction) may raise to cancel. road: survey.haulroad.HaulRoad;
-    fill: survey.backfill.Fill (None: not in the plan)."""
+    fill: survey.backfill.Fill (None: not in the plan). max_cells: the most cells of the grid (None: more when narrow benches need them)."""
     d = design.check()
     if not (isinstance(years, int) and 1 <= years <= 30):
         raise SurveyError("The plan must cover 1 to 30 years.")
@@ -263,9 +266,13 @@ def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, wo
         road.check()
     if fill is not None:
         fill.check(d)
-    g = Ground(dem, limit, worked, margin_m=d.berm_w + d.face_run + 5, max_cells=max_cells)
-    if g.cell > min(d.berm_w, d.cover_berm_w or d.berm_w) / 2:
-        raise SurveyError(f"This pit is too large to draw {min(d.berm_w, d.cover_berm_w or d.berm_w):g} m benches in one plan (the grid "
+    narrow = min(d.berm_w, d.cover_berm_w or d.berm_w)
+    for most in (max_cells,) if max_cells else (PLAN_CELLS, MOST_CELLS):
+        g = Ground(dem, limit, worked, margin_m=d.berm_w + d.face_run + 5, max_cells=most)
+        if g.cell <= narrow / 2:
+            break
+    else:
+        raise SurveyError(f"This pit is too large to draw {narrow:g} m benches in one plan (the grid "
                           f"would be {g.cell:.2f} m). Plan a smaller part of it.")
     reach = _reach(g, start)
     head = np.where(~g.worked & (d.cover_m > 0), g.z - d.cover_m, g.z)
@@ -298,16 +305,17 @@ def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, wo
         if share:                                                 # what is left, over the years left: no year makes up for all the others
             want = min((holds - done) / (years - i), max_t or np.inf)
         if holds - done <= want * (1 + 1e-9):
-            now, r1 = (last_rock, last_cover), r_max
+            now, r1, want = (last_rock, last_cover), r_max, None
         else:
-            lo, hi, now = r0, r_max, None
-            while hi - lo > g.cell / 6 or now is None:            # the furthest face that does not go over the target
+            lo, hi, now, got, over = r0, r_max, None, 0.0, holds - done
+            while hi - lo > g.cell / 6 or now is None or got < 0.998 * want:   # the furthest face that does not go over the target
                 mid = (lo + hi) / 2
                 rock, cov = bench(g, d, g.inside & (reach <= mid), way)
-                if rom(rock) - done <= want:
-                    lo, now = mid, (rock, cov)
+                dug = rom(rock) - done
+                if dug <= want:
+                    lo, now, got = mid, (rock, cov), dug
                 else:
-                    hi = mid
+                    hi, over = mid, dug
                 if hi - lo < 1e-3:
                     now = now or prev
                     break
@@ -317,8 +325,8 @@ def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, wo
                 raise SurveyError(f"{want:,.0f} t a year is less than the smallest step of this working in {name}. Use a higher target, "
                                   "fewer years, or another starting place.")
             if holds - rom(now[0]) < 1:                           # nothing is left for a year of its own
-                now, r1 = (last_rock, last_cover), r_max
-        rows.append(dict(_year(g, d, name, prev, now, max_t), advance_m=r1 - r0))
+                now, r1, want = (last_rock, last_cover), r_max, None
+        rows.append(dict(_year(g, d, name, prev, now, max_t), advance_m=r1 - r0, **({} if want is None else {"want_t": want, "next_t": over})))
         ends.append(now)
         done, r0, prev = rom(now[0]), r1, now
         if holds - done < 1:
@@ -407,6 +415,10 @@ def _findings(g, d, dem, p, share, target_t):
                    f"and the target asks for {target_t * p['asked_years']:,.0f} t.")
     elif not share and p["years"][-1]["rom_t"] < 0.9 * target_t:
         out.append(f"The last year reaches only {p['years'][-1]['rom_t']:,.0f} t: the pit is worked out.")
+    for y in p["years"]:
+        if y["rom_t"] < 0.97 * y.get("want_t", 0):
+            out.append(f"{y['year']} ends {100 * (1 - y['rom_t'] / y['want_t']):.0f} % short ({y['rom_t']:,.0f} t of {y['want_t']:,.0f} t): one step further the end of a "
+                       f"wall gives way, much ground is freed at once and the year would have {y['next_t']:,.0f} t. Settle by hand which year takes it.")
     thin = [y for y in p["years"] if y["advance_m"] < d.min_width]
     if thin:
         w = min(thin, key=lambda y: y["advance_m"])

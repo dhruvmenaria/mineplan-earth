@@ -57,6 +57,11 @@ def pair(make):
     return make(ground(x, y)), make(worked(x, y) + 0.12)
 
 
+def flown(z, seed=1):
+    """Heights as a drone survey has them: never smooth to the millimetre. Perfectly smooth ground is taken for a coarse model."""
+    return z + np.random.default_rng(seed).normal(0, 0.02, z.shape)
+
+
 def test_known_volumes_with_a_height_shift_whichever_file_is_the_projects(pair):
     a, b = pair
     for base, other, d1, d2 in ((a, b, OLD, NEW), (b, a, NEW, OLD)):
@@ -118,7 +123,7 @@ def test_offset_tilt_and_changed_reference_ground_are_found(make, pair):
     x, y = grid()
     rough = lambda x, y: 300 + 4 * np.sin(x / 9) * np.cos(y / 7)
     say = lambda a, b, road: " ".join(C.compare(a, b, OLD, NEW, AREAS, [road])["record"]["notes"])
-    t = say(make(rough(x, y)), make(rough(x + 1.2, y - 0.9)), at(2, 60, 118, 118))
+    t = say(make(flown(rough(x, y))), make(flown(rough(x + 1.2, y - 0.9), 2)), at(2, 60, 118, 118))
     m = re.search(r"lie about ([\d.]+) m apart sideways", t)
     assert m and float(m[1]) == pytest.approx(1.5, abs=0.2)
     t = say(pair[0], make(ground(x, y) + 0.002 * x), ROAD)
@@ -198,7 +203,7 @@ def test_water_and_trees_are_left_out_and_it_is_said(make):
 def test_a_coarse_limit_is_said_first(make):
     x, y = grid()
     rng = np.random.default_rng(5)
-    r = C.compare(make(ground(x, y)), make(worked(x, y) + rng.normal(0, 0.35, x.shape)), OLD, NEW, AREAS, [ROAD])["record"]
+    r = C.compare(make(flown(ground(x, y))), make(worked(x, y) + rng.normal(0, 0.35, x.shape)), OLD, NEW, AREAS, [ROAD])["record"]
     assert r["limit_m"] > 0.5 and any(q.startswith("ONLY CHANGES OF MORE THAN 0.") for q in r["notes"])
     assert not any("ONLY CHANGES" in q for q in C.compare(make(ground(x, y)), make(worked(x, y)), OLD, NEW, AREAS, [ROAD])["record"]["notes"])
 
@@ -429,6 +434,7 @@ def test_the_smallest_band_never_mixes_with_the_next():
     assert R._bands(0.1) == [(0.1, 1.0), (1.0, 2.0), (2.0, 5.0), (5.0, None)]
     assert R._bands(0.9) == [(0.9, 2.0), (2.0, 5.0), (5.0, None)] and R._bands(6.0) == [(6.0, None)]
     assert R._say(0.0961, 1.0) == "0.10 to 1 m" and R._say(5.0, None) == "more than 5 m"
+    assert R._say(3.74615, None) == "more than 3.75 m" and R._say(1.5, 5.0) == "1.5 to 5 m" and R._say(10.0, None) == "more than 10 m"
 
 
 def test_layers_and_csv(planned):
@@ -460,3 +466,45 @@ def test_the_dump_of_the_plan_is_set_beside_what_was_put_down(planned, make):
     t = flat(said(facts(res, dump_m3=1234.0)))
     assert "On the dump m³ (loose)" in t and "1,234" in t and f"{1234 - f['dump_due_m3']:+,.0f}" in t
     assert dataclasses.asdict(DESIGN) == p["design"]
+
+
+def test_a_stretched_coarse_model_is_named_as_the_reason(make):
+    """Two pieces of unchanged ground that disagree only because one file is a 30 m model: the user's ground is not to blame."""
+    from rasterio.enums import Resampling
+    n, rng = 480, np.random.default_rng(8)
+    z = 300 + sum(np.kron(rng.normal(0, 0.05 * s ** 0.9, (n // s, n // s)), np.ones((s, s))) for s in (120, 40, 10, 5, 1))
+    fine = make(z)
+    small = make(z.reshape(n // 60, 60, n // 60, 60).mean(axis=(1, 3)), cell=30.0)
+    with rasterio.open(small.path) as ds:
+        coarse = make(ds.read(1, out_shape=(n, n), resampling=Resampling.bilinear))
+    grounds = [at(10, 10, 30, 30), at(200, 10, 220, 30), at(100, 200, 120, 220), at(200, 200, 220, 220)]
+    dug = make(z - 6.0 * np.pad(np.ones((160, 160)), ((160, 160), (160, 160))))       # 6 m dug on 80 x 80 m: 38,400 m3
+    res = C.compare(coarse, dug, OLD, NEW, [dict(uid="p", name="Pit", category="", geom=at(75, 75, 165, 165))], grounds)
+    r = res["record"]
+    assert "in 4 pieces, each counted once" in flat(said(facts(res))) and "blocks of 10 m" not in flat(said(facts(res)))
+    pit = r["rows"][0]
+    assert abs(pit["all_net_m3"] + 38_400) < pit["sure_m3"] and pit["sure_m3"] > 1000 and len(r["pieces"]) == 4
+    assert any(t.startswith("A ROUGH TOTAL ONLY") for t in r["notes"]) and not any("did change" in t for t in r["notes"])
+    with pytest.raises(SurveyError, match="NO DETAIL FINER THAN.*at least three pieces"):
+        C.compare(coarse, fine, OLD, NEW, [], grounds[:2])
+    with pytest.raises(SurveyError, match="at least three pieces"):                    # one that happens to agree with itself proves nothing
+        C.compare(coarse, fine, OLD, NEW, [], grounds[3:])
+    r = C.compare(coarse, fine, OLD, NEW, [], [], limit=5.0)["record"]
+    assert any("NO DETAIL FINER" in t and coarse.name in t for t in r["notes"]) and not any(fine.name in t for t in r["notes"])
+    x, y = grid()                                                              # smooth ground that agrees closely is measured, whatever it was made from
+    r = C.compare(make(ground(x, y)), make(worked(x, y)), OLD, NEW, AREAS, [ROAD])["record"]
+    assert not r["rough"] and r["limit_m"] < 0.1 and any(t.startswith("FEWER THAN THREE PIECES") for t in r["notes"])
+
+
+def test_one_coordinate_system_written_in_two_ways_is_one(make):
+    from pyproj import CRS
+    from pyproj.crs import BoundCRS
+    from pyproj.crs.coordinate_operation import ToWGS84Transformation
+    x, y = grid()
+    a, b = make(ground(x, y), crs="EPSG:5650"), make(worked(x, y), crs="EPSG:5650")
+    own = CRS.from_wkt(b.crs_wkt)                       # as in a real file: with a conversion to WGS 84 of nothing at all around it
+    b.crs_wkt = BoundCRS(own, "EPSG:4326", ToWGS84Transformation(own.geodetic_crs)).to_wkt()
+    assert not CRS.from_wkt(a.crs_wkt).equals(CRS.from_wkt(b.crs_wkt)) and C._overlap(a, b)[1] is None
+    assert not any("two coordinate systems" in t for t in C.compare(a, b, OLD, NEW, [], [ROAD])["record"]["notes"])
+    c, d = make(ground(x, y), crs="EPSG:25833"), make(worked(x, y), crs="EPSG:32633")          # two names, no shift known between them
+    assert any("name two coordinate systems" in t for t in C.compare(c, d, OLD, NEW, [], [ROAD])["record"]["notes"])

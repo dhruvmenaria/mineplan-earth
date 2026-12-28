@@ -350,7 +350,9 @@ class SurveyComparePage(Page):
             for i, u in enumerate(uids):
                 if u in chosen:
                     self.steady.selection_set(i)
-        say = lambda d: f"{d['name']}  ({d['kind']}, height reference {d['datum'] or 'NOT STATED'})" if d else "none chosen"
+        from survey.terrain import DemInfo, coarse
+        say = lambda d: (f"{d['name']}  ({d['kind']}, height reference {d['datum'] or 'NOT STATED'})" + ("  ⚠ too coarse for a close survey: the points to check say why"
+                         if coarse(DemInfo.from_dict(d)) else "")) if d else "none chosen"
         self.own_lbl.configure(text=say(ss.project.get("dem") if ss.active else None))
         self.other_lbl.configure(text=say(ss.project.get("other_dem") if ss.active else None))
         sig = (rec["when"], rec["stale"]) if rec else None
