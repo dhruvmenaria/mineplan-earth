@@ -17,7 +17,7 @@ import math
 import numpy as np
 
 from survey.raster import SurveyError
-from survey.terrain import _covered, read_surface, sample_line
+from survey.terrain import _covered, _heights, _open, read_surface, sample_line
 
 MAX_LEVELS = 400
 MAX_VERTICES = 400_000
@@ -49,6 +49,31 @@ def _smooth(z, sx, sy):
     return np.where(ok, num / np.where(ok, den, 1.0) + mean, np.nan)
 
 
+def _relief(dem, area, n=12):
+    """(lowest, highest) of small patches spread over the area, or None: what can be known of a large file without reading all of it."""
+    from shapely.geometry import Point
+    from shapely.prepared import prep
+    a, _b, x0, _d, e, y0 = dem.transform
+    lo_x, lo_y, hi_x, hi_y = area.bounds
+    near, got = prep(area), []
+    with _open(dem) as ds:
+        for i in range(n):
+            for j in range(n):
+                x, y = lo_x + (hi_x - lo_x) * (j + 0.5) / n, lo_y + (hi_y - lo_y) * (i + 0.5) / n
+                c, r = int((x - x0) / a) - 4, int((y - y0) / e) - 4
+                if 0 <= c <= dem.width - 8 and 0 <= r <= dem.height - 8 and near.contains(Point(x, y)):
+                    got.append(float(_heights(ds, c, r, 8, 8).mean()))
+    got = [v for v in got if math.isfinite(v)]
+    return (min(got), max(got)) if got else None
+
+
+def _too_many(lo, hi, interval, least=""):
+    n = math.floor(hi / interval + 1e-9) - math.ceil(lo / interval - 1e-9) + 1
+    if n > MAX_LEVELS:
+        fits = next((f"{v:g} m or more" for v in (0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50) if v > interval and 1.2 * (hi - lo) / v <= MAX_LEVELS), "")
+        raise SurveyError(f"{least}{n:,} contour levels between RL {lo:.1f} and {hi:.1f}: choose a larger interval{', ' + fits if fits else ''}.")
+
+
 def contours(dem, area, interval, smooth_m=0.5, index_every=5, min_loop_m2=10.0, max_cells=CONTOUR_CELLS):
     """Contour lines inside `area` (a polygon in the model's CRS): {'lines': [{'rl', 'index', 'closed', 'coords'}],
     'interval', 'smooth_m', 'cell_m', 'min_rl', 'max_rl', 'left_out', 'fit_p95_m', 'warnings'}."""
@@ -60,6 +85,11 @@ def contours(dem, area, interval, smooth_m=0.5, index_every=5, min_loop_m2=10.0,
         raise SurveyError("The contour interval must be between 0.05 and 100 m.")
     if not (0 <= smooth_m <= 10):
         raise SurveyError("Smoothing must be between 0 and 10 m.")
+    x0, y0, x1, y1 = area.bounds
+    if (x1 - x0) * (y1 - y0) / (dem.cell[0] * dem.cell[1]) > max_cells:             # reading it all can take minutes: no need for that to say no
+        seen = _relief(dem, area)
+        if seen:
+            _too_many(*seen, interval, "At least ")
     surf = read_surface(dem, area.bounds, margin=3 + math.ceil(3 * smooth_m / min(dem.cell)), max_cells=max_cells)
     share, _have, _missing, warn = _covered(surf, area, dem)
     warn = [w.replace("its volume is NOT included", "no lines are drawn there").replace("Large area: worked", "Large area: drawn")
@@ -67,9 +97,8 @@ def contours(dem, area, interval, smooth_m=0.5, index_every=5, min_loop_m2=10.0,
     z = _smooth(surf.z, smooth_m / surf.dx, smooth_m / surf.dy) if smooth_m else surf.z
     inside = z[(share > 0) & np.isfinite(z)]
     lo, hi = float(inside.min()), float(inside.max())
+    _too_many(lo, hi, interval)
     k0, k1 = math.ceil(lo / interval - 1e-9), math.floor(hi / interval + 1e-9)
-    if k1 - k0 + 1 > MAX_LEVELS:
-        raise SurveyError(f"{k1 - k0 + 1:,} contour levels between RL {lo:.1f} and {hi:.1f}: choose a larger interval.")
     x, y = surf.centres()
     gen = contour_generator(x, y, np.ma.masked_invalid(z), line_type=LineType.Separate, corner_mask=True)
     shapely.prepare(area)

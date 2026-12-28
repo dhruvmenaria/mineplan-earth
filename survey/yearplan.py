@@ -347,6 +347,10 @@ def plan(dem, limit, design, years, start=OLD_PIT, target_t=None, max_t=None, wo
                                                  line=[[round(v, 3) for v in q] for q in way.line]),
            "grid": {"ground": g, "head": head, "ends": ends, "road": way, "fills": fills}}
     out["findings"] = _findings(g, d, dem, out, share, target_t)
+    from survey.terrain import filled_note
+    soft = filled_note(dem, limit, "the pit limit")
+    if soft:
+        out["findings"].insert(0, soft)
     if fills is not None:
         from survey.backfill import findings
         out["findings"] = findings(g, d, rows, fills, fill) + out["findings"]

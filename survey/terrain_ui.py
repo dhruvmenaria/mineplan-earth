@@ -336,7 +336,8 @@ class SurveyTerrainPage(Page):
 
         def work(token, log, progress):
             from survey import contours, drawings
-            progress(0.2, "Contours: reading the ground…")
+            size = area.area / (info.cell[0] * info.cell[1])
+            progress(0.2, "Contours: reading the ground…" + (" This is a large area: it can take some minutes." if size > 2e8 else ""))
             c = contours.contours(info, area, interval, smooth_m=smooth or 0.0)
             rec = contours.overlay_record(c, info, area)
             token.check()
@@ -450,12 +451,13 @@ class SurveyTerrainPage(Page):
             text = "Add a survey image first."
         else:
             try:
-                from survey.terrain import coarse
+                from survey.terrain import coarse, filled_note
                 d = ss.dem()
                 text = ("No elevation file chosen yet. Your drone software usually saves it as …_dsm.tif or …_dtm.tif." if d is None
-                        else f"✓ {d.name}: {d.kind}, cells {d.cell[0]:.3g} m, {d.crs_label}. Height reference: "
+                        else f"✓ {d.name}: {d.kind}, cells {d.cell[0]:.3g} m, {d.crs_label}"
+                        + (f" (the file itself is in degrees, {d.degrees})" if d.degrees else "") + ". Height reference: "
                         + (d.datum or "NOT STATED — ask the survey team (for example EGM96 or ellipsoidal)") + "."
-                        + (f"\n⚠ {coarse(d)}" if coarse(d) else "")
+                        + "".join(f"\n⚠ {t}" for t in (coarse(d), filled_note(d, what="this file")) if t)
                         + (f"\nAccuracy (step 9): {accuracy_line(ss.accuracy(d)[1])}." if d is not None else ""))
             except Exception as exc:
                 text = f"⚠ {exc}"

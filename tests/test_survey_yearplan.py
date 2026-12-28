@@ -494,3 +494,10 @@ def test_a_large_pit_with_narrow_benches_gets_a_finer_grid(tmp_path):
     assert wide["cell_m"] > 1.25
     with pytest.raises(SurveyError, match="too large to draw 1 m benches"):
         Y.plan(big, pit, dataclasses.replace(d, cover_berm_w=1), 1, start="north")
+
+
+def test_a_plan_on_heights_that_were_not_measured_says_so(tmp_path):
+    from test_survey_terrain import flown_with_a_gap
+    d = T.inspect_dem(dem(tmp_path / "gap.tif", flown_with_a_gap()), "DSM", "EGM96")
+    said = lambda *b: [t for t in Y.plan(d, at(*b), HARD, 1, start="north")["findings"] if "NOT MEASURED" in t]
+    assert len(said(75, 75, 125, 125)) == 1 and not said(10, 10, 60, 60)

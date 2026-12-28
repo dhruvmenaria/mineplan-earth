@@ -326,7 +326,7 @@ class Change:
         if limit is not None and not LEAST <= limit <= 10:
             raise SurveyError(f"The smallest change that counts must be between {LEAST:g} and 10 m.")
         self.bounds, there = _overlap(base, other)
-        self.moved, self.rough = there is not None, [t for t in (coarse(base), coarse(other)) if t]
+        self.there, self.moved, self.rough = there, there is not None, [t for t in (coarse(base), coarse(other)) if t]
         cell = max(*base.cell, *other.cell)
         cell = max(cell, math.sqrt((self.bounds[2] - self.bounds[0]) * (self.bounds[3] - self.bounds[1]) / max_cells))
         if cell > max(*base.cell, *other.cell):
@@ -588,6 +588,8 @@ def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=No
             names=(), leave_out=()):
     """Everything about two surveys. areas: [{'uid', 'name', 'category', 'geom'}]; unchanged: polygons, names: theirs; leave_out: water and trees, like
     areas; lease: polygon or None; plan, year: see Against (None: not compared). Returns {'record': figures to keep, 'change': Change, 'against': Against or None}."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
     a, b = parse_date(base_date, "date of the survey in step 5"), parse_date(other_date, "date of the other survey")
     if a == b:
         raise SurveyError("Both surveys have the same date. Type the date of each survey.")
@@ -615,6 +617,13 @@ def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=No
     if lost:
         notes.append("Not all of these areas is in both files, and what is missing is not counted: " + ", ".join(
             f"{r['name']} ({r['missing_m2']:,.0f} m²)" for r in lost[:6]) + ("…" if len(lost) > 6 else "") + ".")
+    ground = box(*c.bounds).difference(unary_union([q["geom"] for q in leave_out]))
+    soft = _not_measured(base, other, c.there, [("all the ground compared", ground), *((q["name"], q["geom"]) for q in areas),
+                                                *((n or "unchanged ground", g) for n, g in zip([*names, *[""] * len(unchanged)], unchanged))])
+    if soft:
+        notes.insert(0, "PROBABLY NOT MEASURED: " + "; ".join(f"{100 * share:.0f} % of {name} in {file}" for name, share, file in soft[:6]) + ("; …" if len(soft) > 6 else "")
+                     + ". The heights there are far smoother than the rest of the file, as over still water, or in a gap that the survey software filled with heights of its own. "
+                     "What was dug or put down there is not known, but it is in the figures. Draw such ground in Map & review as water and accept it: it is then left out.")
     for r in rows:
         counted = r["put_m3"] - r["dug_m3"]
         if abs(r["all_net_m3"] - counted) > max(50.0, 0.05 * (r["put_m3"] + r["dug_m3"])):
@@ -632,10 +641,32 @@ def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=No
               "later": {"name": last.name, "kind": last.kind, "datum": last.datum, "date": f"{max(a, b):%d-%m-%Y}"}, "days": days,
               "cell_m": c.cell, "limit_m": c.limit, "typed_limit": c.typed_limit, "shift_m": s.metres, "noise_m": s.noise, "spread_m": s.spread, "blocks": s.blocks, "rough": c.rough_total,
               "unchanged_m2": s.area_m2, "pieces": s.pieces, "left_out": c.left_out, "rows": rows, "whole": whole, "rest": rest if areas else None,
-              "places": c.places[:12], "place_count": len(c.places),
+              "places": c.places[:12], "place_count": len(c.places), "soft": max((share for name, share, _f in soft if name == "all the ground compared"), default=0.0),
               "notes": notes + c.warnings, "plan": against.figures if against else None,
               "plan_words": against.words(plan["design"]) if against else []}
     return {"record": record, "change": c, "against": against}
+
+
+def _not_measured(base, other, there, shapes):
+    """[(name, share, file)] of the shapes a good part of which is too smooth in one of the files to be measured ground."""
+    from shapely.ops import transform
+    from survey.terrain import FILLED, filled
+    out = []
+    for name, g in shapes:
+        for dem, way in ((base, None), (other, there)):
+            try:
+                share = filled(dem, transform(way.transform, g) if way is not None else g, most=36)[1]
+            except (OSError, ValueError):
+                continue
+            if share >= FILLED:
+                out.append((name, share, dem.name))
+    return out
+
+
+def doubt(record):
+    """A sentence to stand beside the totals when a good part of the ground was probably never measured; otherwise ''."""
+    share = record.get("soft") or 0.0                       # not in comparisons kept before 28-12-2026
+    return f"About {100 * share:.0f} % of this ground was probably NOT MEASURED in one of the files. Settle that before using these totals." if share else ""
 
 
 def _holds(geom, p):
@@ -643,4 +674,4 @@ def _holds(geom, p):
     return geom.contains(Point(p["x"], p["y"]))
 
 
-__all__ = ["compare", "LEAVE", "Change", "Against", "Shift", "parse_date", "DUG", "PUT", "BEHIND", "EARLY", "NEVER", "AS_PLANNED"]
+__all__ = ["compare", "doubt", "LEAVE", "Change", "Against", "Shift", "parse_date", "DUG", "PUT", "BEHIND", "EARLY", "NEVER", "AS_PLANNED"]

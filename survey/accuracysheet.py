@@ -189,7 +189,7 @@ def _source(f, j, data):
 def _asked(f, j, data):
     f.title("5  What the published texts ask for", 60)
     s, lease = j["stats"], data["lease_m2"]
-    odd = sum(bool(p["awkward"]) for p in j["points"] if p["use"])
+    odd = sum(bool(p["awkward"]) and not p.get("smooth") for p in j["points"] if p["use"])
     limit = j["limit"]
     rows = [["ASPRS 7.14: at least 30 checkpoints, or say that there are fewer", str(j["n"])],
             ["ASPRS 7.13: away from the control points the file was made with", {INDEPENDENT: "stated: NOT used to make the file", CONTROL: "NOT MET: used to make the file"}.get(j["role"], NOT_STATED)],

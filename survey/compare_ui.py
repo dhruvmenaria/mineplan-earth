@@ -337,7 +337,7 @@ class SurveyComparePage(Page):
             self.datum.set(other.get("datum", ""))
         if self.year.get() not in (NO_PLAN, *years):
             self.year.set(NO_PLAN)
-        from survey.compare import LEAVE
+        from survey.compare import LEAVE, doubt
         soft = sum(f.category in LEAVE for f in feats)
         self.leave_box.configure(text="Leave out water and vegetation: their heights are not ground (" + (
             f"{soft} accepted area{'s' * (soft != 1)} with these categories)" if soft else "none drawn yet: give an accepted area the category water or vegetation)"))
@@ -373,7 +373,7 @@ class SurveyComparePage(Page):
         self.head.configure(bg="#fff4e5" if rec["stale"] else "#eef5f6", fg="#7a3d00" if rec["stale"] else "#18333b", text=(
             ("⚠ OUT OF DATE: a shape, a file, the plan or the positioning changed. Compare again.\n" if rec["stale"] else "")
             + f"{r['earlier']['date']} to {r['later']['date']} ({r['days']:,} days): {r['whole']['dug_m3']:,.0f} m³ dug, {r['whole']['put_m3']:,.0f} m³ put down; {shift}; "
-            f"changes of {r['limit_m']:.2f} m and more count."))
+            f"changes of {r['limit_m']:.2f} m and more count." + (f"\n⚠ {doubt(r)}" if doubt(r) else "")))
         self.notes.configure(text="\n".join("• " + t for t in [*([f"Against the plan, end of {r['plan']['year']}: " + r["plan_words"][0], *r["plan_words"][1:]]
                                                                  if r["plan"] else []), *r["notes"]]))
 

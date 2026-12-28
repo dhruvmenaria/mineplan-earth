@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from survey.compare import AS_PLANNED, BEHIND, DUG, EARLY, NEVER, PUT
+from survey.compare import AS_PLANNED, BEHIND, DUG, EARLY, NEVER, PUT, doubt
 from survey.accuracy import line as accuracy_line
 from survey.drawings import INK, MUTED, NOT_STATED
 from survey.planreport import Flow, _Page, bind, n
@@ -108,6 +108,8 @@ def text_pages(data):
     w, month = r["whole"], r["days"] / 30.44
     f.text(f"In {r['days']:,} days {w['dug_m3']:,.0f} m³ was dug and {w['put_m3']:,.0f} m³ was put down on the {w['area_m2'] / 1e4:,.1f} ha that both files cover"
            + (f": about {w['dug_m3'] / month:,.0f} m³ dug a month." if month >= 1 else "."), size=9.5, gap=2.5)
+    if doubt(r):
+        f.text(doubt(r), size=9.5, bold=True, gap=2.5)
     _figures(f, r)
     _against(f, r, data)
     _surveys(f, r, data)

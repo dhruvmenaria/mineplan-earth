@@ -4,7 +4,8 @@ The elevation file is only read, in bounded windows: at its own cell size while 
 cells, otherwise averaged to a coarser cell (the cell used is always reported). The average is always made from the
 file's own cells, never from the small copies (overviews) stored in it for display: those are often single cells picked
 out, and put a real beach 1 to 8 cm too high. It must be a single band of real
-values in a projected CRS in metres; a picture of a DSM (8-bit colours) is refused. The height reference (datum) is
+values in metres; a picture of a DSM (8-bit colours) is refused. A file in degrees (latitude and longitude, as some drone
+software saves it) is read in the UTM zone of its middle, on the same datum; no copy is made (_open). The height reference (datum) is
 what the user states: a GeoTIFF seldom says it, and levels from two references must not be mixed.
 
 * volume(): material above and below a base surface inside a polygon. Bases: a level (RL), the plane that best fits
@@ -17,14 +18,17 @@ what the user states: a GeoTIFF seldom says it, and levels from two references m
 * profile(), sample_line(): ground levels along a line.
 
 Cells partly inside a polygon count by the share inside. Cells without data are never filled: their area is reported
-and their volume is left out. `m3_per_10cm` says how much the volume moves if the surface is 10 cm too high or low
+and their volume is left out. The survey software may have filled them already: filled() finds such ground, because it is far
+smoother than measured ground, and it is said wherever heights are used. `m3_per_10cm` says how much the volume moves if the surface is 10 cm too high or low
 against the base; it is a sensitivity, not a statement of the survey's accuracy (that needs independent checkpoints).
 """
 from __future__ import annotations
 
 import math
 import warnings
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +43,8 @@ EDGE_UNEVEN = 0.2               # edge unevenness × area above this share of th
 BASES = ("level", "edge plane", "edge surface")
 ROUGH_M = 2.0                   # heights without any detail finer than this are not a close survey of the ground
 STEP_M = 0.2                    # nor are heights rounded to steps of this or more
+FILLED = 0.05                   # share of an area far smoother than the rest of the file that is worth a warning
+PATCH_M = 1.5                   # metres, and at least nine cells: smaller smooth places are found on any ground
 
 
 @dataclass
@@ -58,6 +64,8 @@ class DemInfo:
     datum: str                  # height reference as stated by the user ('' = not stated)
     detail_m: float | None = None   # no detail finer than about this is in the heights (None: not known)
     step_m: float | None = None     # the heights are rounded to steps of this (None: not seen)
+    filled: float | None = None     # share of the file that was probably never measured (None: not looked at)
+    degrees: str = ""               # the file's own coordinate system when that is in degrees; crs, transform and cell are then those it is read in
 
     def to_dict(self):
         return dict(asdict(self), transform=list(self.transform), cell=list(self.cell))
@@ -65,6 +73,46 @@ class DemInfo:
     @classmethod
     def from_dict(cls, d):
         return cls(**dict(d, transform=tuple(d["transform"]), cell=tuple(d["cell"])))
+
+
+def _utm(crs, bounds):
+    """The UTM zone, on the same datum, for a file whose coordinate system is in degrees; None when its corners are no degrees."""
+    from pyproj import CRS
+    from pyproj.crs import ProjectedCRS
+    from pyproj.crs.coordinate_operation import UTMConversion
+    x, y = (bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2
+    if not (-180 <= bounds[0] < bounds[2] <= 180 and -80 <= bounds[1] < bounds[3] <= 84):
+        return None
+    while crs.is_bound:                                      # wrapped together with a way to WGS 84
+        crs = crs.source_crs
+    zone, south = min(60, int((x + 180) // 6) + 1), y < 0
+    if crs.equals(CRS.from_epsg(4326), ignore_axis_order=True):
+        return CRS.from_epsg((32700 if south else 32600) + zone)
+    return ProjectedCRS(UTMConversion(zone, "S" if south else "N"), f"{crs.name} / UTM zone {zone}{'S' if south else 'N'}", geodetic_crs=crs)
+
+
+@contextmanager
+def _open(source, **opts):
+    """The height file as everything here reads it, in metres. source: a path, or a DemInfo, whose grid is then kept to. A file in degrees is seen through a
+    view in its UTM zone, worked out while it is read."""
+    import rasterio
+    from pyproj import CRS
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+    from survey.raster import open_read
+    dem = source if isinstance(source, DemInfo) else None
+    with open_read(dem.path if dem else source, OVERVIEW_LEVEL="NONE", **opts) as ds:
+        own = CRS.from_wkt(ds.crs.to_wkt()).to_2d() if ds.crs else None
+        to = _utm(own, ds.bounds) if own is not None and own.is_geographic and not ds.transform.is_identity else None
+        if to is None:
+            yield ds
+            return
+        # between a height and an unmarked "no data" number lies nothing real: then only whole cells are taken over
+        how = dict(resampling=Resampling.bilinear, nodata=ds.nodata) if ds.nodata is not None else dict(
+            resampling=Resampling.nearest, nodata=-32767.0, **({} if ds.dtypes[0] in ("int16", "int32", "float32", "float64") else {"dtype": "float32"}))
+        grid = dict(transform=rasterio.Affine(*dem.transform), width=dem.width, height=dem.height) if dem else {}
+        with WarpedVRT(ds, crs=rasterio.crs.CRS.from_wkt(to.to_wkt()), **how, **grid) as view:
+            yield view
 
 
 def inspect_dem(path, kind="unknown", datum=""):
@@ -80,7 +128,7 @@ def inspect_dem(path, kind="unknown", datum=""):
         with rasterio.Env(**READ_ENV), open_read(p) as ds:
             count, dtype, crs, t = ds.count, ds.dtypes[0], ds.crs, ds.transform
             w, h, nodata, unit = ds.width, ds.height, ds.nodata, (ds.units[0] or "").strip().lower()
-            fine, step = _detail(ds) if count == 1 and dtype not in ("uint8", "int8") and not t.is_identity else (None, None)
+            corners = tuple(ds.bounds)
     except rasterio.errors.RasterioIOError as exc:
         raise SurveyError(f"{p.name} is not a raster GDAL can read: {str(exc).splitlines()[0]}") from exc
     if count != 1 or dtype in ("uint8", "int8"):
@@ -90,24 +138,38 @@ def inspect_dem(path, kind="unknown", datum=""):
         raise SurveyError(f"{p.name} states its heights in '{unit}', not metres. Convert it first.")
     if crs is None or t.is_identity:
         raise SurveyError(f"{p.name} has no position (coordinate system or transform); it cannot be used.")
-    c = CRS.from_wkt(crs.to_wkt()).to_2d()
-    if not c.is_projected or c.axis_info[0].unit_name not in ("metre", "meter"):
-        raise SurveyError(f"{p.name} is in {c.name}, which is not in metres. Export it in the site's UTM zone.")
+    c, own = CRS.from_wkt(crs.to_wkt()).to_2d(), ""
     if t.b or t.d:
         raise SurveyError(f"{p.name} is a rotated raster; export it north-up.")
-    return DemInfo(str(p.resolve()), p.name, p.stat().st_size, fingerprint(p), w, h, c.to_wkt(), _crs_label(c),
-                   tuple(t)[:6], (abs(t.a), abs(t.e)), nodata, kind, datum.strip(), fine, step)
+    if c.is_geographic and (to := _utm(c, corners)) is not None:
+        c, own = to, _crs_label(c)
+    elif not c.is_projected or c.axis_info[0].unit_name not in ("metre", "meter"):
+        raise SurveyError(f"{p.name} is in {c.name}, which is not in metres. Export it in the site's UTM zone.")
+    try:
+        with rasterio.Env(**READ_ENV), _open(p) as ds:
+            t, w, h, nodata = ds.transform, ds.width, ds.height, ds.nodata if own else nodata
+        with rasterio.Env(**READ_ENV), open_read(p, OVERVIEW_LEVEL="NONE") as ds:               # its own cells: a view in between would hide steps and blocks
+            fine, step = _detail(ds, abs(t.a))
+    except rasterio.errors.RasterioError as exc:
+        raise SurveyError(f"{p.name} could not be read: {str(exc).splitlines()[0]}") from exc
+    info = DemInfo(str(p.resolve()), p.name, p.stat().st_size, fingerprint(p), w, h, c.to_wkt(), _crs_label(c),
+                   tuple(t)[:6], (abs(t.a), abs(t.e)), nodata, kind, datum.strip(), fine, step, degrees=own)
+    try:
+        info.filled = filled(info)[1]
+    except (OSError, ValueError):                           # a damaged place is reported where it is used
+        pass
+    return info
 
 
-def _detail(ds):
-    """(the size, in the file's own units, below which the heights show no detail of their own; the step they are rounded to). None for what cannot
-    be told, or for a step too small to matter.
+def _detail(ds, cell):
+    """(the size, in metres, below which the heights show no detail of their own; the step they are rounded to). None for what cannot
+    be told, or for a step too small to matter. cell: metres.
 
     Measured ground is rough at every size: the bend between three points s apart grows about in step with s, or slower. A coarse model spread over
     small cells is straight or evenly curved in between, so its bends grow with the square of s up to the size of the true cells, or it stands in blocks.
     Rounded heights (satellite models come in whole metres) make steps that look like roughness: bends no larger than the step say nothing."""
     from rasterio.windows import Window
-    cell, w, h = abs(ds.transform.a), min(ds.width, 4096), min(ds.height, 64)
+    w, h = min(ds.width, 4096), min(ds.height, 64)
     steps = [2 ** k for k in range(12) if 2 ** (k + 2) < w]
     if len(steps) < 2 or h < 2:
         return None, None
@@ -150,6 +212,117 @@ def _detail(ds):
         return None, step or None
     block = 1 / max(1e-3, 1 - np.median(still)) if still and np.median(still) > 0.6 else 1
     return float(max(size, block) * cell), step or None
+
+
+def _bends(z):
+    """How far each cell stands off the straight line between its neighbours (m), across or along, whichever is more; NaN where neither is known."""
+    out = np.full(z.shape, np.nan)
+    mid = 2 * z[1:-1, 1:-1]
+    out[1:-1, 1:-1] = np.fmax(np.abs(z[1:-1, :-2] - mid + z[1:-1, 2:]), np.abs(z[:-2, 1:-1] - mid + z[2:, 1:-1]))
+    return out
+
+
+def _heights(ds, c, r, w, h):
+    from rasterio.windows import Window
+    z = ds.read(1, window=Window(c, r, w, h), masked=True).astype(np.float64).filled(np.nan)
+    z[~np.isfinite(z) | (z <= SENTINEL)] = np.nan
+    return z
+
+
+def _patches(b, limit, k):
+    """The cells of patches k cells wide in which hardly one cell bends more than limit."""
+    import cv2
+    core = cv2.blur((np.isfinite(b) & (b <= limit)).astype(np.float32), (k, k)) > 0.95
+    return cv2.dilate(core.astype(np.uint8), np.ones((k, k), np.uint8)) > 0
+
+
+def _patch(cell):
+    return min(61, max(9, 2 * round(PATCH_M / cell / 2) + 1))
+
+
+@lru_cache(maxsize=16)
+def _too_smooth(path, size, changed, cell):
+    """(the bend (m) below which a cell of this file is far smoother than its measured ground, the share of the file that is). The bend is 0.0 when the file
+    cannot tell, because it is smooth all over or its heights are rounded too much."""
+    import rasterio
+    from survey.raster import READ_ENV, open_read
+    n, found, level = 14, [], 0.0
+    with rasterio.Env(**READ_ENV), open_read(path, OVERVIEW_LEVEL="NONE") as ds:
+        w, h = min(128, ds.width), min(128, ds.height)
+        spread = lambda size, one: (size - one) * (np.arange(n) + 0.5) / n if size > n * one else np.linspace(0, size - one, math.ceil(size / one))
+        for r in spread(ds.height, h):
+            for c in spread(ds.width, w):
+                z = _heights(ds, int(c), int(r), w, h)
+                b = _bends(z)
+                if np.isfinite(b).any():
+                    found.append(b.astype(np.float32))
+                    level = max(level, float(np.nanmax(np.abs(z))))
+    b = np.concatenate([q[np.isfinite(q)] for q in found]) if found else np.zeros(0)
+    if b.size < 2000:
+        return 0.0, 0.0
+    limit, grain = 0.04 * float(np.quantile(b, 0.75)), float(np.spacing(np.float32(level)))        # the finest step such a number can show
+    near = max(1e-4, 2 * grain)
+    for step in (0.1, 0.05, 0.02, 0.01, 0.005, 0.002):                                             # heights written with two decimals, for example
+        if step > 8 * near and (np.abs(b / step - np.round(b / step)) * step <= near).mean() > 0.95:
+            grain = step
+            break
+    if limit <= 2 * grain:
+        return 0.0, 0.0
+    return limit, sum(int((_patches(q, limit, _patch(cell)) & np.isfinite(q)).sum()) for q in found) / b.size
+
+
+def filled(dem, geom=None, most=64):
+    """(m², share) of the ground in geom (None: of the whole file) whose heights are far smoother than the rest of the file: still water, or a gap that the
+    survey software filled with heights of its own. A large area is judged from `most` places spread over it. (0, 0) for a file without fine detail,
+    of which coarse() speaks."""
+    import rasterio
+    from rasterio.features import geometry_mask
+    from shapely.geometry import box
+    from shapely.prepared import prep
+    st = Path(dem.path).stat()
+    limit, share = (0.0, 0.0) if coarse(dem) else _too_smooth(dem.path, st.st_size, st.st_mtime_ns, max(dem.cell))
+    a, _b, x0, _d, e, y0 = dem.transform
+    if not limit or geom is None:
+        return share * dem.width * dem.height * abs(a * e), share
+    lo_x, lo_y, hi_x, hi_y = geom.bounds
+    c0, c1 = max(0, math.floor((lo_x - x0) / a)), min(dem.width, math.ceil((hi_x - x0) / a))
+    r0, r1 = max(0, math.floor((hi_y - y0) / e)), min(dem.height, math.ceil((lo_y - y0) / e))
+    if c1 <= c0 or r1 <= r0:
+        return 0.0, 0.0
+    n, k = 256, _patch(max(dem.cell))
+    far = max(1, math.ceil(math.sqrt((c1 - c0) * (r1 - r0) / n ** 2 / 4000)))
+    places = [(c, r) for r in range(r0, r1, n * far) for c in range(c0, c1, n * far)]
+    near = prep(geom)
+    places = [(c, r) for c, r in places if near.intersects(box(x0 + c * a, y0 + (r + n) * e, x0 + (c + n) * a, y0 + r * e))]
+    places = [places[i] for i in np.unique(np.linspace(0, len(places) - 1, min(most, len(places))).astype(int))] if places else []
+    have = smooth = 0
+    with rasterio.Env(**READ_ENV), _open(dem) as ds:
+        for c, r in places:
+            left, top = max(0, c - k), max(0, r - k)
+            w, h = min(dem.width, c + n + k) - left, min(dem.height, r + n + k) - top
+            if min(w, h) < 3:
+                continue
+            b = _bends(_heights(ds, left, top, w, h))
+            ok = np.isfinite(b)
+            soft = _patches(b, limit, k)
+            on = np.zeros(b.shape, bool)
+            on[max(r, r0) - top:min(r + n, r1) - top, max(c, c0) - left:min(c + n, c1) - left] = True
+            on &= geometry_mask([geom], b.shape, rasterio.Affine(a, 0, x0 + left * a, 0, e, y0 + top * e), all_touched=True, invert=True)
+            have, smooth = have + int((on & ok).sum()), smooth + int((on & ok & soft).sum())
+    share = smooth / have if have else 0.0
+    return share * geom.area, share
+
+
+def filled_note(dem, geom=None, what="this area"):
+    """A sentence when a good part of an area is probably not measured at all; otherwise ''."""
+    try:
+        m2, share = filled(dem, geom) if geom is not None else (0.0, dem.filled or 0.0)
+    except (OSError, ValueError):
+        return ""
+    if share < FILLED:
+        return ""
+    return (f"About {100 * share:.0f} % of {what}{f' ({m2:,.0f} m²)' if geom is not None else ''} is far smoother in {dem.name} than the rest of the file, as over still water, or in a "
+            "gap that the survey software filled with heights of its own. Heights there are probably NOT MEASURED: look at the photo, and do not use figures from such ground.")
 
 
 def coarse(dem):
@@ -210,7 +383,6 @@ def read_surface(dem, bounds, margin=3, max_cells=MAX_CELLS):
     import rasterio
     from rasterio.enums import Resampling
     from rasterio.windows import Window
-    from survey.raster import open_read
     a, _b, c, _d, e, f = dem.transform
     if a < 0 or e > 0:
         raise SurveyError(f"{dem.name} is stored flipped; export it north-up.")
@@ -225,7 +397,7 @@ def read_surface(dem, bounds, margin=3, max_cells=MAX_CELLS):
     ow, oh = max(2, w // k), max(2, h // k)
     how = dict(window=Window(c0, r0, w, h), out_shape=(oh, ow), resampling=Resampling.average if k > 1 else Resampling.nearest)
     try:
-        with rasterio.Env(**READ_ENV), open_read(dem.path, OVERVIEW_LEVEL="NONE") as ds:
+        with rasterio.Env(**READ_ENV), _open(dem) as ds:
             if ds.nodata is None:
                 z = ds.read(1, masked=True, **how).astype(np.float64).filled(np.nan)
             else:                                       # the mask of an averaged read is that of single cells: the marker itself is sure
@@ -311,7 +483,7 @@ def _covered(surf, geom, dem=None):
         raise SurveyError("The elevation model has no data inside this outline.")
     if missing < 0.002 * geom.area:                         # rasterising a sloping edge: not missing data
         missing = 0.0
-    warn = [t for t in (coarse(dem) if dem else "",) if t]
+    warn = [t for t in (coarse(dem), filled_note(dem, geom)) if t] if dem else []
     if missing > MISSING_WARN * geom.area:
         warn.append(f"No height data over {missing:,.0f} m² ({100 * missing / geom.area:.0f} %) of this area: its volume "
                     "is NOT included.")

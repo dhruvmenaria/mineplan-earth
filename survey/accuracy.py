@@ -254,7 +254,8 @@ def read_points(path, dem, crs_text=""):
 # ------------------------------------------------------------------------------------------------ the file at the points
 def measure(dem, points, tick=None):
     """The points with 'file' (the file's level, None without one), 'why' (why not), 'slope' and 'rough' of the ground within 3 m, and 'use'."""
-    from survey.terrain import read_surface
+    from shapely.geometry import Point
+    from survey.terrain import filled, read_surface
     x0, y0, x1, y1 = _extent(dem)
     out = []
     for i, p in enumerate(points):
@@ -270,7 +271,7 @@ def measure(dem, points, tick=None):
         if not math.isfinite(z):
             q["why"] = NO_HEIGHT
             continue
-        q["file"] = z
+        q["file"], q["smooth"] = z, filled(dem, Point(x, y).buffer(1.5 * max(dem.cell)))[1] > 0.5
         X, Y = np.meshgrid(*s.centres())
         near = np.isfinite(s.z) & (np.hypot(X - x, Y - y) <= max(AROUND, 1.6 * max(s.dx, s.dy)))
         if near.sum() >= 5:
@@ -282,7 +283,9 @@ def measure(dem, points, tick=None):
 
 
 def awkward(p):
-    """Why a point says less about the file: steep or uneven ground ('' = open and even)."""
+    """Why a point says less about the file: steep or uneven ground, or heights that were probably not measured ('' = open and even)."""
+    if p.get("smooth"):
+        return "in a smooth patch: water or a filled gap?"
     if p["slope"] is None:
         return ""
     if p["rough"] > STEP:
@@ -390,7 +393,8 @@ def judge(rec):
         rule = f"by more than three times your limit of {cm(limit)}" if limit is not None else "far beyond the scatter of the rest"
         notes.append("Does not fit the other points: " + ", ".join(f"{p['name']} ({cm(p['diff'], True)}{', ' + p['awkward'] if p['awkward'] else ''})" for p in worst[:6])
                      + (f" and {len(worst) - 6} more" if len(worst) > 6 else "") + f", {rule}. Find out why (a wrong number in the list, ground that changed since, a tree or a "
-                     "wall). Leave a point out only with a reason.")
+                     "wall). Leave a point out only with a reason."
+                     + (f" At the other {len(good)} points the RMSE is {cm(math.hypot(_stats([p['diff'] for p in good])['rmse'], own or 0.0))}." if len(good) > 1 else ""))
     if good:
         g = np.array([p["diff"] for p in good])
         mid, sd = float(np.median(g)), float(g.std(ddof=1)) if len(g) > 1 else 0.0
@@ -411,7 +415,11 @@ def judge(rec):
     if s["n"] < ENOUGH:
         notes.append(f"ONLY {s['n']} point{'s' * (s['n'] != 1)}: the ASPRS standard asks for at least {ENOUGH}. "
                      + (f"With so few the true RMSE may be up to {cm(out['upto'])}." if out["upto"] else "So few say almost nothing about the rest of the file."))
-    odd = [p for p in used if p["awkward"]]
+    soft = [p["name"] for p in used if p.get("smooth")]
+    if soft:
+        notes.append(f"{', '.join(soft[:6])}{'…' if len(soft) > 6 else ''} lie{'s' * (len(soft) == 1)} where the file is far smoother than elsewhere, as over still water, or in a gap that the "
+                     "survey software filled with heights of its own. The heights of the file are probably not measured in such places, and nothing should be worked out there.")
+    odd = [p for p in used if p["awkward"] and not p.get("smooth")]
     if odd:
         rest = [p["diff"] for p in used if not p["awkward"]]
         notes.append(f"{len(odd)} of the points lie{'s' * (len(odd) == 1)} on steep ground or near a step, where a small shift sideways looks like an error in height"
@@ -419,6 +427,13 @@ def judge(rec):
     if left:
         notes.append(f"Left out by the user: " + "; ".join(f"{p['name']} ({cm(p['diff'], True)}): {p['reason'] or 'NO REASON GIVEN'}" for p in left) +
                      f". With {'it' if len(left) == 1 else 'them'} the RMSE is {cm(out['every']['rmse'])}.")
+    if len(pts) >= 4:                                         # a digit too many in the list
+        mx, my = np.median([p["x"] for p in pts]), np.median([p["y"] for p in pts])
+        away = [(p, math.hypot(p["x"] - mx, p["y"] - my)) for p in lost]
+        away = [(p, r) for p, r in away if r > 100_000]
+        for p, r in away[:4]:
+            notes.append(f"{p['name']} ({p['x']:,.0f} E, {p['y']:,.0f} N) lies {r / 1000:,.0f} km from the other points: probably a wrong number in the list.")
+        lost = [p for p in lost if all(p is not q for q, _r in away)]
     if lost:
         for why, t in ((NOWHERE, "outside the file"), (NO_HEIGHT, "where the file has no height")):
             q = [p["name"] for p in lost if p["why"] == why]

@@ -58,6 +58,16 @@ def test_a_slope_an_interval_and_missing_data(tmp_path):
         C.contours(T.inspect_dem(dem(tmp_path / "flat.tif", np.full(x.shape, 300.4))), at(10, 10, 110, 110), 1)
 
 
+def test_too_small_an_interval_is_refused_before_a_large_file_is_read(tmp_path, monkeypatch):
+    """On a real file of 2.9 GB the app read for two and a half minutes, only to ask for a larger interval."""
+    x, y = grid()
+    d, area = T.inspect_dem(dem(tmp_path / "steep.tif", 300 + 10 * x)), at(10, 10, 110, 110)
+    assert len({q["rl"] for q in C.contours(d, area, 5.0, max_cells=5000)["lines"]}) in range(195, 202)       # what fits is still drawn
+    monkeypatch.setattr(C, "read_surface", lambda *a, **k: pytest.fail("the whole area was read"))
+    with pytest.raises(SurveyError, match=r"At least 1,\d{3} contour levels between RL .*: choose a larger interval, 5 m or more\."):
+        C.contours(d, area, 0.5, max_cells=5000)
+
+
 def test_smoothing_keeps_a_slope_and_tames_noise(tmp_path):
     x, y = grid()
     rng = np.random.default_rng(1)

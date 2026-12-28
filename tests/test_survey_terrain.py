@@ -4,6 +4,7 @@ reported and never filled, coarse reads of a large area, profiles, and refusal o
 unstated cover. Small made-up terrain only."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -239,3 +240,103 @@ def test_a_pit_outlined_with_long_slanting_straight_edges(tmp_path):
     d = T.inspect_dem(dem(tmp_path / "slant.tif", ground - 4.0 * ((x > 150) & (x < 200) & (y > 150) & (y < 190))), "DTM", "EGM96")
     v = T.volume(d, pit)
     assert v["below_m3"] == pytest.approx(8000, rel=1e-3) and v["above_m3"] < 5 and v["other_base"]["below_m3"] == pytest.approx(8000, rel=1e-3)
+
+
+def flown_with_a_gap(n=400, seed=3):
+    """Rough ground at 0.5 m cells, with 40 x 40 m in the middle filled in smoothly from its rim, as survey software does."""
+    x, y = grid(n)
+    z = 300 + 0.05 * x + np.random.default_rng(seed).normal(0, 0.03, x.shape)
+    gap = (abs(x - 100) < 20) & (abs(y - 100) < 20)
+    return np.where(gap, 300 + 0.05 * x + 2 * np.sin((x - 80) / 40 * np.pi) * np.sin((y - 80) / 40 * np.pi), z)
+
+
+def test_heights_the_survey_software_made_up_are_named(tmp_path):
+    """A real drone file was 51 m wrong at a measured point, in a gap filled with smooth heights. Nothing in the file marks such ground."""
+    d = T.inspect_dem(dem(tmp_path / "gap.tif", flown_with_a_gap()), "DSM", "EGM96")
+    m2, share = T.filled(d, at(70, 70, 130, 130))
+    assert m2 == pytest.approx(1600, rel=0.1) and share == pytest.approx(1600 / 3600, rel=0.1)
+    assert T.filled(d)[1] == pytest.approx(0.04, abs=0.015) and T.filled(d, at(10, 10, 60, 190)) == (0.0, 0.0)
+    for r in (T.volume(d, at(70, 70, 130, 130)), T.cut(d, at(70, 70, 130, 130), 290.0, 0.0)):
+        assert any(re.match(r"About 4[0-9] % of this area", w) and "NOT MEASURED" in w for w in r["warnings"])
+    assert not any("NOT MEASURED" in w for w in T.volume(d, at(10, 10, 60, 190))["warnings"])
+
+
+def test_ordinary_files_are_not_said_to_be_made_up(tmp_path):
+    x, y = grid(400)
+    rng = np.random.default_rng(5)
+    bumps = 300 + 0.05 * x + rng.normal(0, 0.03, x.shape)
+    road = np.where(abs(x - 100) < 6, 300 + 0.05 * x + rng.normal(0, 0.004, x.shape), bumps)              # hard, even ground among rough
+    for name, z in (("bumps", bumps), ("road", road), ("centimetres", np.round(road, 2)), ("formula", 300 + 3 * np.sin(x / 9)), ("flat", np.full(x.shape, 300.0)),
+                    ("metres", np.round(300 + 0.2 * x))):
+        d = T.inspect_dem(dem(tmp_path / f"{name}.tif", z), "DTM", "EGM96")
+        assert T.filled(d, at(90, 5, 110, 195))[1] < 0.01 and T.filled_note(d) == "", name
+    pond = np.where((abs(x - 100) < 30) & (abs(y - 100) < 30), 299.5, bumps)
+    note = T.filled_note(T.inspect_dem(dem(tmp_path / "pond.tif", pond), "DSM", "EGM96"), at(75, 75, 125, 125))
+    assert "still water" in note and "100 %" in note
+
+
+def in_degrees(path, src, cell=None, nodata=-10000.0, dtype="float32", crs="EPSG:4326"):
+    """The file `src` as drone software saves it when nobody chose a coordinate system: in latitude and longitude."""
+    from rasterio.enums import Resampling
+    from rasterio.warp import calculate_default_transform, reproject
+    with rasterio.open(src) as a:
+        t, w, h = calculate_default_transform(a.crs, crs, a.width, a.height, *a.bounds, **({"resolution": cell} if cell else {}))
+        z = np.full((h, w), -10000.0 if nodata is None else nodata, "float64")
+        reproject(rasterio.band(a, 1), z, src_nodata=a.nodata, dst_transform=t, dst_crs=crs, dst_nodata=z[0, 0], resampling=Resampling.bilinear)
+        with rasterio.Env(GDAL_PAM_ENABLED="NO"), rasterio.open(path, "w", driver="GTiff", width=w, height=h, count=1, dtype=dtype, crs=crs, transform=t, nodata=nodata) as b:
+            b.write(z.astype(dtype), 1)
+    return path
+
+
+def test_a_file_in_degrees_is_read_in_metres(tmp_path):
+    """Both large files of a real survey came in latitude and longitude and were refused."""
+    x, y = grid(400)
+    z = 300 + 0.05 * x + heap(x - 40, y - 40) + np.random.default_rng(4).normal(0, 0.03, x.shape)
+    plain = T.inspect_dem(dem(tmp_path / "utm.tif", z), "DSM", "EGM96")
+    f = in_degrees(tmp_path / "deg.tif", tmp_path / "utm.tif")
+    with rasterio.open(f, "r+") as ds:                                     # small copies that lie: they must never be read
+        ds.build_overviews([2, 4, 8, 16], rasterio.enums.Resampling.nearest)
+        for i in range(4):
+            assert ds.overviews(1)
+    before = f.read_bytes()
+    d = T.inspect_dem(f, "DSM", "EGM96")
+    assert d.crs_label.startswith("EPSG:32643") and d.degrees.startswith("EPSG:4326") and plain.degrees == ""
+    assert d.cell[0] == pytest.approx(0.5, abs=0.06) and T.coarse(d) == "" and T.DemInfo.from_dict(d.to_dict()) == d
+    pit = at(60, 60, 140, 140)
+    for base in ("edge plane", "level"):
+        a, b = (T.volume(q, pit, base=base, level=305.0 if base == "level" else None) for q in (plain, d))
+        assert b["above_m3"] == pytest.approx(a["above_m3"], rel=0.005) and b["area_m2"] == pytest.approx(a["area_m2"], rel=0.005)
+    a, b = (T.read_surface(q, at(20, 20, 180, 180).bounds, max_cells=3000) for q in (plain, d))
+    X, Y = np.meshgrid(X0 + np.arange(40, 160, 7.0), Y0 - np.arange(40, 160, 7.0))
+    assert not b.native and np.abs(a.sample(X, Y) - b.sample(X, Y)).max() < 0.15 and abs(np.mean(a.sample(X, Y) - b.sample(X, Y))) < 0.01
+    edge = T.read_surface(d, at(-5, -5, 205, 205).bounds).z                # what lies beyond the file is no height, whatever the view fills in
+    assert np.nanmin(edge) > 299.5
+    assert f.read_bytes() == before
+
+
+def test_unmarked_no_data_in_a_file_in_degrees_is_never_mixed_into_heights(tmp_path):
+    x, y = grid(200)
+    z = 300 + np.random.default_rng(4).normal(0, 0.03, x.shape)
+    z[60:90, 60:90] = -10000.0
+    dem(tmp_path / "utm.tif", z)
+    d = T.inspect_dem(in_degrees(tmp_path / "deg.tif", tmp_path / "utm.tif", nodata=None), "DSM", "EGM96")
+    got = T.read_surface(d, at(0, 0, 100, 100).bounds).z
+    assert np.isnan(got).any() and np.nanmin(got) > 299.5 and np.nanmax(got) < 300.5
+
+
+def test_a_satellite_model_in_degrees_is_still_called_one(tmp_path):
+    x, y = grid(120, cell=30.0)
+    dem(tmp_path / "utm.tif", 300 + 40 * np.sin(x / 400) * np.cos(y / 500), cell=30.0)
+    d = T.inspect_dem(in_degrees(tmp_path / "srtm.tif", tmp_path / "utm.tif", cell=1 / 3600, nodata=-32768, dtype="int16"), "DSM", "EGM96")
+    assert "cells of" in T.coarse(d) and "WHOLE METRES" in T.coarse(d) and d.cell[0] == pytest.approx(30, abs=2)
+
+
+def test_the_zone_of_a_file_in_degrees():
+    from pyproj import CRS
+    wgs, italy = CRS.from_epsg(4326), CRS.from_epsg(6706)
+    assert [T._utm(wgs, b).to_epsg() for b in ((77.4, 12.8, 77.5, 12.9), (74.6, 25.1, 74.7, 25.2), (28.0, -26.2, 28.1, -26.1), (179.9, 1, 180, 2))] == [32643, 32643, 32735, 32660]
+    own = T._utm(italy, (7.0, 45.6, 7.1, 45.7))
+    assert own.is_projected and "zone 32" in own.name and own.geodetic_crs.datum == italy.datum
+    assert T._utm(wgs, (500000, 2.6e6, 500100, 2.7e6)) is None
+    wrapped = CRS.from_proj4("+proj=longlat +ellps=bessel +towgs84=598.1,73.7,418.2,0.202,0.045,-2.455,6.7 +no_defs +type=crs")      # with a way to WGS 84 round it
+    assert wrapped.is_bound and T._utm(wrapped, (7.0, 45.6, 7.1, 45.7)).is_projected

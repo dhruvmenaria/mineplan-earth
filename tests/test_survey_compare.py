@@ -508,3 +508,35 @@ def test_one_coordinate_system_written_in_two_ways_is_one(make):
     assert not any("two coordinate systems" in t for t in C.compare(a, b, OLD, NEW, [], [ROAD])["record"]["notes"])
     c, d = make(ground(x, y), crs="EPSG:25833"), make(worked(x, y), crs="EPSG:32633")          # two names, no shift known between them
     assert any("name two coordinate systems" in t for t in C.compare(c, d, OLD, NEW, [], [ROAD])["record"]["notes"])
+
+
+def test_ground_that_one_file_did_not_measure_is_named(make):
+    from test_survey_terrain import flown_with_a_gap, grid as wide
+    x, _y = wide(400)
+    before = make(300 + 0.05 * x + np.random.default_rng(9).normal(0, 0.03, x.shape))
+    after = make(flown_with_a_gap())
+    areas = [dict(uid=n, name=n, category="", geom=at(*b)) for n, b in (("Middle", (75, 75, 125, 125)), ("Side", (10, 10, 60, 60)))]
+    r = C.compare(before, after, OLD, NEW, areas, [at(140, 10, 190, 190)])["record"]
+    note = r["notes"][0]                                                    # before anything else
+    assert note.startswith("PROBABLY NOT MEASURED") and f"of Middle in {after.name}" in note
+    assert "Side" not in note and before.name not in note and "unchanged ground" not in note
+    # drawn as water it is left out, and nothing is said any more
+    r = C.compare(before, after, OLD, NEW, areas[1:], [at(140, 10, 190, 190)], leave_out=[dict(uid="w", name="Pond", category="water", geom=at(70, 70, 130, 130))])["record"]
+    assert r["soft"] == 0 and C.doubt(r) == "" and not any("NOT MEASURED" in t for t in r["notes"])
+
+
+def test_a_total_over_ground_that_was_never_measured_says_so_beside_it(make):
+    from survey import register
+    from test_survey_terrain import grid as wide
+    x, y = wide(400)
+    rough = np.random.default_rng(9).normal(0, 0.03, x.shape)
+    z = 300 + 0.05 * x + np.random.default_rng(3).normal(0, 0.03, x.shape)
+    hole = (x > 20) & (x < 120) & (y > 40) & (y < 160)
+    z[hole] = (290 + 0.05 * x)[hole]                                        # a smooth floor 10 m too deep, where no photo matched
+    r = C.compare(make(300 + 0.05 * x + rough), make(z), OLD, NEW, [], [at(140, 10, 190, 190)])["record"]
+    assert r["soft"] == pytest.approx(0.30, abs=0.05) and re.search(r"(2[5-9]|3\d) % of all the ground compared", r["notes"][0])
+    assert "NOT MEASURED" in C.doubt(r) and C.doubt({k: v for k, v in r.items() if k != "soft"}) == ""        # kept before this was looked at
+    q = register.line({"when": "2026-12-28 10:00:00", "record": r}, ("a", "b"))
+    assert q["notes"][0] == r["notes"][0]
+    said = " ".join(" ".join(p.words) for p in R.text_pages(dict(record=r, sheet={}, names=(), left_out=[], plan_when=None, dump_m3=None))[:1])
+    assert f"{100 * r['soft']:.0f} % of this ground was probably NOT MEASURED" in " ".join(said.split())

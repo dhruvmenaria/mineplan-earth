@@ -311,3 +311,21 @@ def test_the_other_reports_say_whether_the_heights_were_checked():
     assert AREAS and joined(pages(two({"record": r}))).count("NOT CHECKED against points measured on the ground") == 2
     t = joined(pages(two({"record": r}, accuracy=[given([0.03] * 6), None])))
     assert "at 6 independent points" in t and t.count("NOT CHECKED against") == 1
+
+
+def test_a_point_on_made_up_heights_and_a_wrong_number_in_the_list_are_explained(tmp_path):
+    """Both from a real list of 32 points: one lay 51 m off in a gap filled by the survey software, one had a digit too many."""
+    from test_survey_terrain import flown_with_a_gap
+    d = T.inspect_dem(dem(tmp_path / "gap.tif", flown_with_a_gap()), "DSM", "EGM96")
+    ground = lambda x: 300 + 0.05 * x
+    rows = [(f"P{i}", x, y, ground(x)) for i, (x, y) in enumerate([(20, 20), (180, 25), (30, 170), (175, 180), (60, 100), (150, 90)])] + [("GAP", 100, 100, ground(100) - 9)]
+    text = "\n".join(f"{n},{X0 + x:.3f},{Y0 - y:.3f},{z:.3f}\t" for n, x, y, z in rows) + f"\nTYPO,{X0 + 50:.3f},{(Y0 - 50) * 10:.3f},302.5"
+    (tmp_path / "list.txt").write_text(text, encoding="utf-8")
+    got = A.read_points(tmp_path / "list.txt", d)
+    j = A.judge({"points": A.measure(d, got["points"]), "typed": {"datum": "EGM96", "role": A.INDEPENDENT, "own": 0.02, "limit": None}, "dem": {"name": "gap.tif", "kind": "DSM", "datum": "EGM96"}})
+    said_ = " ".join(j["notes"])
+    assert j["bad"] == ["GAP"] and "GAP (+11.00 m, in a smooth patch: water or a filled gap?)" in said_ and "GAP lies where the file is far smoother" in said_
+    assert [p["name"] for p in j["points"] if p.get("smooth")] == ["GAP"] and "steep ground" not in said_
+    assert j["stats"]["rmse"] > 4 and re.search(r"At the other 6 points the RMSE is \d(\.\d)? cm\.", said_)       # one bad point does not hide the rest
+    assert re.search(r"TYPO \(.*\) lies [\d,]+ km from the other points: probably a wrong number", said_) and "outside the file" not in said_
+    assert "smooth patch" in R.remark(next(p for p in j["points"] if p["name"] == "GAP"))
