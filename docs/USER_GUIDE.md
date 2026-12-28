@@ -133,7 +133,7 @@ The second group of steps in the left column works on a drone survey image (an o
    * **Compare the two surveys** lists every accepted polygon (not the lease, not the unchanged ground) with the m³ dug, the m³ put down, the changed area, the deepest cut and the highest rise. *±* is what the volume moves by if the height difference is out as much there as it differs between the pieces of unchanged ground; it is not the accuracy of the survey. What happened outside all areas, and outside the lease boundary marked in step 6, is said. The page also warns when one survey lies sideways of the other, when one is tilted, and when the "unchanged" ground did change.
    * *Compare with the plan of step 7*: choose a year. The plan must have been made from the older survey, so keep that file in step 5 and choose the newer one here. The page then says how many tonnes and m³ are dug against the plan, what was planned by then and not dug yet, what was dug early, and what was dug where the plan never digs.
    * **Show the changes on the map** makes layers (red: dug, blue: put down, and the differences from the plan). **Save CSV** writes all figures. **Make the report with the coloured map (PDF)** writes the figures, how sure they are, the points to check with room for a decision, the coloured map at its true scale, and the pit against the plan.
-   * For monthly or yearly quantities, make one comparison for each pair of surveys and keep its PDF; the app keeps the latest comparison only.
+   * For monthly or yearly quantities, press **Keep it in the quantity register** after each comparison (step 10). This page itself holds only the latest one.
 
    It cannot see what was dug and filled again between the two dates, or why the ground changed. In a DSM, trees and vehicles appear as changes. Volumes are as they lie (a dump is loose); they are not tonnes sold.
 
@@ -155,6 +155,30 @@ The second group of steps in the left column works on a drone survey image (an o
    * The file of step 8 has its own check: choose it at the top of the page.
 
    It checks heights only, not whether the file lies in the right place sideways.
+
+10. **Quantity register**: how much was dug and dumped, month after month and by year (April to March).
+   * After every new survey: put the earlier file in step 5 and the new one in step 8 (or the other way round), compare them in step 8, and press **Keep it in the quantity register**. The register keeps a copy of the figures; it does not change when you draw or compare something else later.
+   * Survey at the end of every month if you can. A survey within 3 days of the first of a month counts as taken on it. When a period runs over the end of a month, its volume is divided by days: the page and the report then say *divided by days*, which is an estimate, not a measurement.
+   * No day is counted twice. When two comparisons cover the same days, the shorter ones are added up. Once a year, compare the first survey with the last one directly and keep that too: the register uses it as a check and says how far the sum of the months is from it.
+   * Days without a survey are named *NOT SURVEYED*. Nothing is filled in for them.
+   * **Show** one area to see its own figures. Areas are known by their name, so keep the names the same. Type the weight of what is dug there (t/m³) to get tonnes; they are everything dug in that area, waste and cover included.
+   * The same period again: the app asks before it replaces the old figures. **Leave the chosen line out** asks for a reason, which is printed. What was replaced or removed stays in the project's history.
+   * Use one project for one site: only the elevation files change each month. If you made a new project for a new photo, open the newest one and press **Take in the register of another project…**. The other project is only read. Its t/m³ and the books typed in step 11 come along where this project has none.
+   * With a year-wise plan (step 7) whose first year is typed like 2027-28, the report sets what was dug in the pit beside what the plan digs in that year.
+   * **Make the register report (PDF)** writes the years, a picture of how fast it went, the months, the areas, every period, the surveys used and the points to check. **Save CSV** writes the same for a spreadsheet, for every area.
+
+   These are volumes measured from surveys, not tonnes sold. What was dug and filled again between two surveys is not seen.
+
+11. **Weighbridge check**: do the tonnes in your books agree with the survey?
+   * It needs the quantity register (step 10) with a drawn pit. A dump and a stockpile drawn as areas of their own make it better. The three must not lie on one another.
+   * State what the figures rest on, then press **Use these values**: the pit; the weight of the mineral in the ground (t/m³); whether your books hold the *production* (weighed out of the pit) or the *despatches* (weighed out of the mine); and what to do about the waste. The waste can be what the dump grew by (divided by the swell factor), a figure you type for each month (m³ in the ground), or none. For despatches also choose the stockpile and its loose weight, or say that there is none.
+   * Choose a month in the list, type its tonnes and press Enter; the next month is chosen by itself. Leave a month blank when you do not know it. Blank is not 0.
+   * Only whole months with a survey at both ends are compared. When a survey was missed, the months are compared together (*May to June 2026*). Nothing is divided by days here.
+   * The page shows the survey's tonnes, the tonnes of the books, the difference and its %, for each span and together. You may type the difference that is still in order for you. The app has no limit of its own: none was found in the rules read.
+   * Look at the notes. A difference that is about the same every month often comes from the t/m³, the swell factor or the weighbridge; the report prints the t/m³ at which the two would agree. Differences that cancel out over the months often come from timing or from a stock that is not counted.
+   * **Make the report (PDF)** and **Save CSV** write the comparison, how the survey's tonnes come about, everything you stated and typed, and the points to check.
+
+   A difference does not say who is wrong. What you type is not checked against slips or returns.
 
 What it does not do: it infers no heights, volumes, legal or lease boundaries, geology or designs from RGB pixels. A line drawn on the image is not a surveyed boundary, and a red outline drawn into an image is a picture, not an authoritative lease boundary.
 

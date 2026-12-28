@@ -114,23 +114,24 @@ def put_in(lines, q, replace=False):
 
 
 def read_project(path):
-    """The register's lines of another survey project. The file is opened for reading only."""
+    """The register of another survey project: {'lines', 'weights', 'books' (what survey.books keeps, or None)}. The file is opened for reading only."""
     p = Path(path)
     if not p.is_file():
         raise SurveyError(f"No survey project at {p}.")
     try:
         con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
         try:
-            row = con.execute("SELECT value FROM meta WHERE key='register'").fetchone()
+            got = dict(con.execute("SELECT key, value FROM meta WHERE key IN ('register', 'books')").fetchall())
         finally:
             con.close()
     except sqlite3.DatabaseError as exc:
         raise SurveyError(f"{p.name} is not a survey project that can be read: {exc}") from exc
     import json
-    lines = (json.loads(row[0]) if row else {}).get("lines") or []
+    state = {k: json.loads(v) for k, v in got.items()}
+    lines = (state.get("register") or {}).get("lines") or []
     if not lines:
         raise SurveyError(f"The register of {p.name} is empty. Open that project, compare its two surveys in step 8 and keep the comparison there first.")
-    return lines
+    return {"lines": lines, "weights": state["register"].get("weights") or {}, "books": state.get("books")}
 
 
 def merge(lines, others):
@@ -376,11 +377,12 @@ def findings(lines):
 
 # ------------------------------------------------------------------------------------------------ everything for the page, the report and the CSV
 def planned(plan, pit):
-    """({year label: m³ the year-wise plan digs}, key of its pit) of a plan that holds; ({}, None) without one or when its years have no dates."""
-    if not plan or plan.get("stale") or not pit:
-        return {}, None
+    """{'years': {label: m³ the year-wise plan digs}, 'pit': key, 'when': day of the plan}, or None without a plan, when its shapes changed since, or
+    when its years have no dates. A newer elevation file does not change what was planned."""
+    if not plan or not pit or plan.get("stale") and not plan.get("newer_file"):
+        return None
     got = {y["year"]: y["mineral_m3"] + y["cover_m3"] for y in plan["years"] if re.fullmatch(r"\d{4}-\d{2}", str(y["year"]))}
-    return got, key(pit) if got else None
+    return {"years": got, "pit": key(pit), "when": "-".join(reversed(plan["when"][:10].split("-")))} if got else None
 
 
 def weight(state, area):

@@ -90,7 +90,7 @@ def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
                                   "survey_export", "survey_score", "survey_terrain", "survey_setbacks",
-                                  "survey_plan", "survey_compare", "survey_accuracy", "survey_register", "advanced"))
+                                  "survey_plan", "survey_compare", "survey_accuracy", "survey_register", "survey_books", "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
@@ -180,7 +180,7 @@ def test_survey_image_overviews_map_review_and_export(shell, tmp_path):
         assert set(read_kml_features(res["path"])) == {feats[0].uid, feats[1].uid}
         assert SS.folder_state(src) == before                    # nothing written beside the original
         for name in ("survey", "survey_map", "survey_export", "survey_score", "survey_terrain",
-                     "survey_setbacks", "survey_plan", "survey_compare", "survey_accuracy", "survey_register"):   # primary and Cancel visible at the small size
+                     "survey_setbacks", "survey_plan", "survey_compare", "survey_accuracy", "survey_register", "survey_books"):   # primary and Cancel visible at the small size
             shell.show(name)
             for w, h in (tuple(app.wm_minsize()), (1366, 728)):
                 _resize(app, w, h)
@@ -1218,7 +1218,7 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
         shell.show("survey_plan")
         page = shell.pages["survey_plan"]
         _resize(app, *app.wm_minsize())
-        for name in ("survey_accuracy", "survey_register", "advanced"):  # the longer menu still fits the smallest window
+        for name in ("survey_register", "survey_books", "advanced"):  # the longer menu still fits the smallest window
             b = shell.nav_buttons[name]
             assert b.winfo_ismapped() and b.winfo_rooty() + b.winfo_height() <= app.winfo_rooty() + app.winfo_height() + 1, name
         def inside(w):                                              # every field and button within the page's width
@@ -1228,7 +1228,7 @@ def test_year_wise_plan_in_the_app(shell, tmp_path, monkeypatch):
             return wide
         for size in (tuple(app.wm_minsize()), (1366, 728)):
             _resize(app, *size)
-            for other in ("survey_terrain", "survey_setbacks", "survey_compare", "survey_accuracy", "survey_register", "survey_plan"):
+            for other in ("survey_terrain", "survey_setbacks", "survey_compare", "survey_accuracy", "survey_register", "survey_books", "survey_plan"):
                 shell.show(other)
                 app.update()
                 page = shell.pages[other]
@@ -1679,6 +1679,14 @@ def test_two_surveys_compared_in_the_app(shell, tmp_path, monkeypatch):
         cells = [page.table.item(q, "values") for q in page.table.get_children()]
         assert [q[0] for q in cells] == ["Final pit", "Dump", "Outside these areas", "All the ground in both files"] and cells[1][2] == f"{r['rows'][1]['put_m3']:,.0f}"
         assert "shift of +0.30 m was taken out" in page.head.cget("text") and shell._survey_marks()["survey_compare"] == "✓"
+        # the register sets what was dug beside the plan, also when next month's file stands in step 5
+        own, reg = ss.dem(), shell.pages["survey_register"]
+        planned = reg._planned()
+        assert planned["years"]["2027-28"] == pytest.approx(dug) and planned["pit"] == "area:final pit"
+        ss.set_dem(ss.other_dem())
+        assert ss.yearplan()["stale"] and reg._planned() == planned
+        ss.set_dem(own)
+        assert not ss.yearplan()["stale"] and not ss.comparison()["stale"]
         for _ in range(2):                                                          # shown twice: in place of the earlier ones
             shell.show("survey_compare")
             page.show_map()
@@ -1727,6 +1735,10 @@ def test_two_surveys_compared_in_the_app(shell, tmp_path, monkeypatch):
         shell._primary()
         _pump(app)
         assert not ss.comparison()["stale"] and ss.comparison()["record"]["typed_limit"] and "did change" in page.notes.cget("text")
+        ss.project.edit(uid["Final pit"], coords=rect(10, 10, 70, 80))              # another pit: the plan was not made for it
+        assert ss.yearplan()["stale"] and reg._planned() is None
+        ss.project.edit(uid["Final pit"], coords=rect(10, 10, 80, 80))
+        ss.project.set_status(uid["Final pit"], "accepted")
         shell.pages["survey_compare"].refresh()
         assert [page.steady.get(i).split("  ")[0] for i in page.steady.curselection()] == ["Dump"]
     finally:
@@ -1839,6 +1851,270 @@ def test_accuracy_check_in_the_app(shell, tmp_path, monkeypatch):
         page.table.selection_set("4")
         page.toggle()                                                                # taken back in: no reason is asked for
         assert ss.accuracy(ss.dem())[1]["n"] == 31
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_quantity_register_in_the_app(shell, tmp_path, monkeypatch):
+    """Three made-up surveys: two periods are kept and added up, the direct comparison becomes their check, the same period is only replaced after asking,
+    a line is left out with a reason, and the register survives a restart and is taken in by another project of the site, whose own file is only read."""
+    from tkinter import filedialog, simpledialog
+    import survey.register_ui as RU
+    from survey import register as G
+    from survey.terrain import inspect_dem
+    from test_survey_terrain import dem, grid
+    monkeypatch.setattr(RU, "open_path", lambda *a: None)
+    app = shell.app
+    img = SS.geotiff(tmp_path / "q.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])       # 120 × 120 m
+    x, y = grid()
+    files, z = {}, 300 + 0 * x
+    for i, name in enumerate(("jan", "feb", "mar")):                                # each month 1,600 m³ out of the pit; the dump gets 400 m³ in the second
+        z = z - (i > 0) * 1.0 * ((x > 20) & (x < 60) & (y > 20) & (y < 60)) + (i == 2) * 1.0 * ((x > 90) & (x < 110) & (y > 20) & (y < 40))
+        files[name] = inspect_dem(dem(tmp_path / f"{name}.tif", z), "DTM", "EGM96")
+    said, asked, warned = {"why": ""}, [], []
+    monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: said["why"])
+    monkeypatch.setattr(RU.messagebox, "askyesno", lambda t, text, **k: asked.append(text) or said.get("yes", True))
+    monkeypatch.setattr(RU.messagebox, "showwarning", lambda t, text, **k: warned.append(text))
+    _show(app)
+    try:
+        proj = tmp_path / "qr" / "q.mpsurvey"
+        shell.open_survey_image(str(img), project_path=str(proj))
+        ss = shell.survey
+        rect = lambda a, b, c, d: [[p / 0.05, q / 0.05] for p, q in ((a, b), (c, b), (c, d), (a, d))]
+        uid = {}
+        for name, shape in (("Final pit", rect(10, 10, 80, 80)), ("Dump", rect(85, 10, 118, 80)), ("Road", rect(2, 90, 118, 118))):
+            uid[name] = ss.project.add_feature("polygon", shape, name=name, category="other")
+            ss.project.set_status(uid[name], "accepted")
+        shell.show("survey_register")
+        page, two = shell.pages["survey_register"], shell.pages["survey_compare"]
+        assert shell.primary_btn.cget("text") == "Go to Two surveys" and "The register is empty" in page.head.cget("text") and shell._survey_marks()["survey_register"] == ""
+        page.add()
+        assert "Compare two surveys in step 8 first" in shell.boxes["error"][-1][1]
+        page.make_report()
+        assert "The register is empty" in shell.boxes["info"][-1][1]
+
+        def compare(a, b, da, db):
+            ss.set_dem(files[a])
+            ss.set_other_dem(files[b])
+            shell.show("survey_compare")
+            two.vars["date"].set(da)
+            two.vars["other_date"].set(db)
+            two.steady.selection_clear(0, "end")
+            two.steady.selection_set(two._uids.index(uid["Road"]))
+            two.run()
+            _pump(app)
+        compare("jan", "feb", "31-01-2026", "28-02-2026")
+        shell.show("survey_register")
+        assert shell.primary_btn.cget("text") == "Add the comparison of step 8" and "is not in the register yet" in page.waiting.cget("text")
+        shell._primary()
+        assert [q["whole"]["dug_m3"] for q in ss.register()["lines"]] == [pytest.approx(1600, rel=2e-3)] and "is in the register" in page.waiting.cget("text")
+        page.add()
+        assert "is in the register already" in shell.boxes["error"][-1][1] and len(ss.register()["lines"]) == 1
+        # an outline is changed: the old comparison cannot be added, the line that is kept does not change
+        ss.project.edit(uid["Dump"], coords=rect(85, 10, 118, 82))
+        ss.project.set_status(uid["Dump"], "accepted")
+        ss.changed("features")
+        page.add()
+        assert "out of date" in shell.boxes["error"][-1][1] and "out of date" in page.waiting.cget("text") and shell._survey_marks()["survey_register"] == "✓ 1"
+        # the later file may be the one of step 5
+        compare("mar", "feb", "31-03-2026", "28-02-2026")
+        page.add()                                                                  # the button on the page of step 8
+        assert shell.current == "survey_register"
+        q = ss.register()["lines"][1]
+        assert (q["earlier"]["name"], q["later"]["name"], q["later"]["file"]) == ("feb.tif", "mar.tif", files["mar"].fingerprint) and q["earlier"]["checked"].startswith("NOT CHECKED")
+        compare("jan", "mar", "31-01-2026", "31-03-2026")
+        page.add()
+        assert "3,2" in page.head.cget("text") and "in 2 periods" in page.head.cget("text") and "was also compared directly" in page.notes.cget("text")
+        cells = [page.table.item(i, "values") for i in page.table.get_children()]
+        assert [c[8].split(":")[0] for c in cells] == ["yes", "no", "yes"] and cells[1][2] == "59"
+        assert [page.sums.item(i, "values")[0] for i in page.sums.get_children()] == ["February 2026", "March 2026"]
+        # by area, with tonnes
+        page.area.set("Final pit")
+        page._other_area()
+        page.weight.set("25")
+        page.set_weight()
+        assert "between 0.5 and 8" in shell.boxes["error"][-1][1] and not ss.register()["weights"]
+        page.weight.set("2.5")
+        page.set_weight()
+        page.unit.set("year (April to March)")
+        page.refresh()
+        row = page.sums.item(page.sums.get_children()[0], "values")
+        assert row[0] == "2025-26" and float(row[5].replace(",", "")) == pytest.approx(8000, rel=3e-3) and row[6] == "2 periods; 59 of 365 days"
+        page.area.set(RU.ALL)
+        page._other_area()
+        assert page.weight.get() == ""                                              # each area has its own
+        # the same period again: only after asking, and not when the answer is no
+        first = ss.register()["lines"][0]["id"]
+        compare("jan", "feb", "31-01-2026", "28-02-2026")
+        said["yes"] = False
+        page.add()
+        assert "already has 31-01-2026 to 28-02-2026" in asked[-1] and first in [q["id"] for q in ss.register()["lines"]]
+        said["yes"] = True
+        page.add()
+        assert first not in [q["id"] for q in ss.register()["lines"]] and len(ss.register()["lines"]) == 3
+        # left out: only with a reason; the direct comparison then takes its place
+        feb = next(q["id"] for q in ss.register()["lines"] if q["later"]["date"] == "28-02-2026")
+        page.table.selection_set(feb)
+        page.toggle()
+        assert all(q["use"] for q in ss.register()["lines"])
+        said["why"] = "wrong date typed"
+        page.toggle()
+        why = G.counted(ss.register()["lines"])
+        assert why[feb] == "wrong date typed" and sum(not v for v in why.values()) == 1 and "wrong date typed" in page.notes.cget("text")
+        page.table.selection_set(feb)
+        page.toggle()
+        assert sum(not v for v in G.counted(ss.register()["lines"]).values()) == 2
+        page.make_report()
+        _pump(app)
+        page.save_csv()
+        folder = proj.parent / "reports"
+        assert next(folder.glob("quantity_register_*.pdf")).read_bytes()[:5] == b"%PDF-"
+        assert "PERIOD,Final pit" in next(folder.glob("quantity_register_*.csv")).read_text(encoding="utf-8-sig")
+        assert "register-replace" in repr(ss.project.history())
+        # another project of the same site takes the lines in; this one is only read
+        lines = ss.register()["lines"]
+        img2 = tmp_path / "q2.tif"
+        img2.write_bytes(img.read_bytes())
+        shell.open_survey_image(str(img2), project_path=str(tmp_path / "q2" / "q2.mpsurvey"))
+        shell.show("survey_register")
+        assert "The register is empty" in page.head.cget("text") and not page.table.get_children()
+        before = proj.read_bytes()
+        monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(proj))
+        page.take_in()
+        assert len(shell.survey.register()["lines"]) == 3 and proj.read_bytes() == before and "3 lines taken in from q" in app.status.get()
+        page.take_in()
+        assert "Nothing new" in app.status.get() and not warned
+        state = shell.survey.register()
+        state["lines"][0]["whole"]["dug_m3"] += 100                                 # other figures for the same period: this project's own are kept, and it is said
+        shell.survey.save_register(state, "test", {})
+        page.take_in()
+        assert "Those of this project were kept" in warned[-1] and shell.survey.register()["lines"] == state["lines"]
+        page.table.selection_set(feb)
+        said["yes"] = False
+        page.remove()
+        assert len(shell.survey.register()["lines"]) == 3
+        said["yes"] = True
+        page.remove()
+        assert len(shell.survey.register()["lines"]) == 2 and "Remove 31-01-2026 to 28-02-2026" in asked[-1]
+        shell.open_survey_image(str(img), project_path=str(proj))                   # the first project again: as it was left
+        shell.show("survey_register")
+        assert shell.survey.register()["lines"] == lines and len(page.table.get_children()) == 3 and shell.survey.register()["weights"] == {"area:final pit": 2.5}
+        page.take_in()
+        assert "This is the project that is open" in shell.boxes["error"][-1][1]
+    finally:
+        app.withdraw()
+        app.attributes("-alpha", 1.0)
+
+
+def test_weighbridge_check_in_the_app(shell, tmp_path, monkeypatch):
+    """The books typed for two months beside a register of made-up surveys: what is not stated is asked for, the plan's values are only offered, figures are
+    kept month by month, a blank takes one away, areas that overlap are named, and the books go with the register into another project."""
+    from tkinter import filedialog
+    import survey.books_ui as BU
+    from survey import books as B
+    from survey import register as G
+    from test_survey_books import month
+    monkeypatch.setattr(BU, "open_path", lambda *a: None)
+    app = shell.app
+    img = SS.geotiff(tmp_path / "b.tif", width=2400, height=2400, striped=False, overviews=[2, 4, 8])       # 120 × 120 m
+    _show(app)
+    try:
+        proj = tmp_path / "bk" / "b.mpsurvey"
+        shell.open_survey_image(str(img), project_path=str(proj))
+        ss = shell.survey
+        rect = lambda a, b, c, d: [[p / 0.05, q / 0.05] for p, q in ((a, b), (c, b), (c, d), (a, d))]
+        uid = {}
+        for name, shape in (("Pit", rect(10, 10, 60, 60)), ("Dump", rect(65, 10, 100, 60)), ("Stock", rect(10, 70, 60, 100))):
+            uid[name] = ss.project.add_feature("polygon", shape, name=name, category="other")
+            ss.project.set_status(uid[name], "accepted")
+        shell.show("survey_books")
+        page = shell.pages["survey_books"]
+        assert shell.primary_btn.cget("text") == "Go to the quantity register" and "register is empty" in page.head.cget("text") and page.mark() == ""
+        page.apply()
+        assert "keep the comparison in step 10 first" in shell.boxes["error"][-1][1]
+        lines = []
+        for q in (month("31-03-2026", "30-04-2026", 10000, 2600, 500), month("30-04-2026", "31-05-2026", 8000, 1300, -200), month("31-05-2026", "12-06-2026", 100)):
+            lines = G.put_in(lines, q)
+        ss.save_register({"lines": lines, "weights": {}}, "test", {})
+        # the values of a year-wise plan are offered, not taken
+        plan = dict(pit=uid["Pit"], dump=uid["Dump"], design=dict(density=2.5, swell=1.3), stale=True, years=[], when="2026-01-01 10:00:00")
+        monkeypatch.setattr(ss, "yearplan", lambda: plan)
+        shell.show("survey_books")
+        assert (page.vars["pit"].get(), page.vars["density"].get(), page.vars["dump"].get(), page.vars["swell"].get()) == ("Pit", "2.5", "Dump", "1.3")
+        assert "plan of step 7" in page.offer.cget("text") and ss.books()["set"] == {} and shell.primary_btn.cget("text") == "Use these values"
+        shell._primary()
+        assert "production or despatches" in shell.boxes["error"][-1][1] and ss.books()["set"] == {}
+        page.vars["basis"].set(B.WHAT[B.DESPATCHES])
+        page.vars["waste"].set(B.WASTE[B.DUMP])
+        page.apply()
+        assert "say that there is none" in shell.boxes["error"][-1][1]
+        page.vars["stock"].set("Stock")
+        page.vars["stock_density"].set("1.6")
+        page.vars["limit"].set("5")
+        assert page.apply() and ss.books()["set"]["stock"] == "area:stock" and page.offer.cget("text") == ""
+        assert "no tonnes typed for April 2026" in page.head.cget("text") and "30-04" not in page.head.cget("text")
+        # the months are typed one after the other
+        assert list(page.months.get_children()) == ["2026-04", "2026-05", "2026-06"]
+        page.months.selection_remove(*page.months.selection())
+        page.set_month()
+        assert "Choose a month" in shell.boxes["error"][-1][1]
+        page.months.selection_set("2026-04")
+        page._chosen_month()
+        page.t.set("19,200")
+        page.set_month()
+        assert page.months.selection() == ("2026-05",) and page.t.get() == "" and ss.books()["months"] == {"2026-04": {"t": 19200.0, "waste_m3": None}}
+        page.t.set("-5")
+        page.set_month()
+        assert "0 or more" in shell.boxes["error"][-1][1] and "2026-05" not in ss.books()["months"]
+        due = (8000 - 1300 / 1.3) * 2.5 + 200 * 1.6
+        page.t.set("14000")
+        page.set_month()
+        cells = [page.table.item(i, "values") for i in page.table.get_children()]
+        assert [c[0] for c in cells] == ["April 2026", "May 2026", "Together"] and cells[0][7] == "0" and cells[1][4] == f"{due:,.0f}" and cells[1][8].endswith("MORE than the limit")
+        assert "MORE than the 5 %" in page.head.cget("text") and shell._survey_marks()["survey_books"] == "⚠" and "31-05-2026 to 12-06-2026 is not compared" in page.notes.cget("text")
+        page.vars["limit"].set("12")
+        page.apply()
+        assert shell._survey_marks()["survey_books"] == "✓" and "within the 12 %" in page.head.cget("text")
+        ss.project.edit(uid["Stock"], coords=rect(10, 40, 60, 100))
+        ss.project.set_status(uid["Stock"], "accepted")
+        ss.changed("features")
+        assert "Pit and Stock lie partly on one another" in page.notes.cget("text")
+        page.make_report()
+        _pump(app)
+        page.save_csv()
+        folder = proj.parent / "reports"
+        assert next(folder.glob("survey_and_books_*.pdf")).read_bytes()[:5] == b"%PDF-" and "SPAN,May 2026" in next(folder.glob("survey_and_books_*.csv")).read_text(encoding="utf-8-sig")
+        # typed waste; a blank takes the figure away
+        page.vars["waste"].set(B.WASTE[B.TYPED])
+        page.apply()
+        assert "no waste typed for April 2026" in page.head.cget("text")
+        page.vars["waste"].set(B.WASTE[B.DUMP])
+        page.apply()
+        kept = ss.books()
+        page.months.selection_set("2026-05")
+        page._chosen_month()
+        assert page.t.get() == "14000"
+        page.t.set("")
+        page.set_month()
+        assert list(ss.books()["months"]) == ["2026-04"] and "no tonnes typed for May 2026" in page.notes.cget("text")
+        ss.save_books(kept, "test", {})
+        # another project of the site: the register and the books come together, and what is typed there stays
+        img2 = tmp_path / "b2.tif"
+        img2.write_bytes(img.read_bytes())
+        shell.open_survey_image(str(img2), project_path=str(tmp_path / "b2" / "b2.mpsurvey"))
+        shell.show("survey_books")
+        assert not page.months.get_children() and page.vars["limit"].get() == "" and page.t.get() == ""
+        two = shell.survey
+        two.save_books({"set": {}, "months": {"2026-04": {"t": 1.0, "waste_m3": None}}}, "test", {})
+        monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(proj))
+        shell.show("survey_register")
+        shell.pages["survey_register"].take_in()
+        assert "The books of 1 month came with them" in app.status.get() and two.books()["months"]["2026-04"]["t"] == 1.0 and two.books()["months"]["2026-05"]["t"] == 14000.0
+        assert two.books()["set"] == kept["set"]
+        shell.open_survey_image(str(img), project_path=str(proj))                   # the first project again: as it was left
+        shell.show("survey_books")
+        assert ss.books() == kept and page.vars["limit"].get() == "12" and page.vars["stock"].get() == "Stock" and page.vars["basis"].get() == B.WHAT[B.DESPATCHES]
     finally:
         app.withdraw()
         app.attributes("-alpha", 1.0)

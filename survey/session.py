@@ -420,13 +420,15 @@ class SurveySession:
         self.changed("yearplan")
 
     def yearplan(self):
-        """The latest plan with 'stale': whether something it rests on has changed. None when there is none."""
+        """The latest plan with 'stale': whether something it rests on has changed, and 'newer_file': whether that is the elevation file alone (what
+        was planned still stands beside what is dug later). None when there is none."""
         import json
         rec = self.project.get("yearplan") if self.project else None
         if not rec:
             return None
         now = json.loads(json.dumps(self._plan_basis(rec["pit"], rec.get("dump"), rec.get("road_from"))))
-        return dict(rec, stale=rec["basis"] != now)
+        rest = lambda b: b[:3] + b[4:]                           # the fourth is the elevation file: see _plan_basis
+        return dict(rec, stale=rec["basis"] != now, newer_file=rec["basis"] != now and rest(rec["basis"]) == rest(now))
 
     # ------------------------------------------------------------------ two surveys (survey.compare)
     def other_dem(self):
@@ -510,6 +512,31 @@ class SurveySession:
         own, other = self.project.get("dem"), self.project.get("other_dem")
         pair = (own, other) if parse_date(rec["typed"]["date"]) < parse_date(rec["typed"]["other_date"]) else (other, own)
         return G.line(rec, [d["fingerprint"] for d in pair], [known(self.accuracy(d)[1]) for d in pair], G.place(own), self.project.name)
+
+    # ------------------------------------------------------------------ the mine's books (survey.books)
+    def books(self):
+        """{'set': the stated values ({} when none), 'months': {'2026-04': {'t', 'waste_m3'}}} of this project."""
+        d = (self.project.get("books") or {}) if self.project else {}
+        return {"set": dict(d.get("set") or {}), "months": dict(d.get("months") or {})}
+
+    def save_books(self, state, what, detail):
+        import json
+        with self.project._tx():
+            self.project._set("books", json.loads(json.dumps(state)))
+            self.project._log(None, f"books-{what}", detail)
+        self.changed("books")
+
+    def take_in_books(self, theirs, name):
+        """Take in the books of another project of the site: only months that are not typed here, and its stated values when there are none here. Returns
+        how many months."""
+        if not theirs:
+            return 0
+        now = self.books()
+        new = {k: v for k, v in (theirs.get("months") or {}).items() if k not in now["months"]}
+        if not new and (now["set"] or not theirs.get("set")):
+            return 0
+        self.save_books({"set": now["set"] or theirs.get("set") or {}, "months": now["months"] | new}, "take-in", {"project": name, "months": sorted(new)})
+        return len(new)
 
     def show_plan_layers(self, records, kind="PLAN"):
         """Put the years (or, kind CHANGE, the differences of two surveys; kind POINTS, the checkpoints) on the map as overlay layers, in place of the

@@ -33,6 +33,7 @@ A Qualified Person must confirm all of them.
 | MCDR 34A(1) | leases with an annual excavation plan of 1 million tonnes or more, or of 50 ha or more: a drone survey of the lease and up to 100 m outside it every year in April or May; elevation model and orthomosaic to be submitted by 1 July | these leases have two surveys to compare every year (step 8) |
 | MCDR 34A(3) | every lessee: a drone survey within six months before a mining plan or its modification is submitted, unless the images of 34A(1) were submitted by the 1 July just before | the date of survey on the sheets matters |
 | IBM procedure under MCDR 34A(5), version 2, March 2023 | at least 5 ground control points per sq km (4 below 1 sq km), 3 of them permanent on undisturbed ground, control points better than 5 cm, elevation cells of 15 cm, a report with the RMSE | step 9 counts and quotes them; the procedure names NO limit for the height error, so none is assumed |
+| MCDR 45 and its monthly return | production, despatches, opening and closing stock at the mine-head in tonnes, before the tenth of the next month; no allowed difference between returns and surveys was found | step 11 compares production or despatches, and the user types the limit |
 | MCDR 32(1)(a) | surface plan with every surface feature, and the boundary pillars with latitude and longitude | the surface plan shows accepted features and lists marks with their position as drawn on the photo, and says that undrawn features are missing |
 
 Correction of 26 December 2026: rule 34A was in the text read on 25 December and was missed then; it is added above. It is a rule for major
@@ -151,9 +152,47 @@ true error in 388.
 
 Not checked by it: the position sideways, ground much deeper or higher than the points, and areas outside them (the report says all three).
 
+## Built (step 10, Quantity register)
+
+`survey/register.py` keeps copies of comparisons made in step 8 and adds them up; `survey/registersheet.py` makes the PDF and the CSV;
+`survey/register_ui.py` is the page. A line is never worked out again: it holds the figures, dates and files of the day it was kept.
+
+* Overlapping periods: the set of lines that covers the most days without overlap is added up, of equal cover the one with the shorter periods.
+  A line over exactly the days of several others is their check: its net change is compared with their sum, and with the +/- of all of them
+  (5 % of what was moved when no +/- is known).
+* Months and years: a line inside a month counts as measured there. Survey dates within 3 days of the first of a month count as that day. A line
+  over the end of a month or year is divided by days, has no +/- there and is called an estimate. Months without a survey are printed as such.
+* The +/- of a sum is the plain sum, because the shifts of surveys that follow one another share a survey.
+* Areas are matched by name, also between projects. A changed outline, a missing area, another file for the same date, a DSM, missing unchanged
+  ground, volumes outside the lease and small changes that add up are all said.
+* Another project's register can be taken in. Its file is opened for reading only; lines of another site (no overlap of the elevation files) are
+  refused; for a period that is in both, this project's figures stay and the difference is said.
+* The year plan is set beside the years dug also when a newer elevation file stands in step 5, but not when the pit was changed.
+
+The report adds everything up again by line, month and year and is refused when the sums differ. Checked with 60 sets of random periods against
+all possible choices, and with 25 random registers for the sums. Like the rest, it has only seen made-up ground.
+
+## Built (step 11, Weighbridge check)
+
+`survey/books.py` sets the tonnes typed from the mine's books beside those that follow from the register; `survey/booksheet.py` makes the PDF and
+the CSV; `survey/books_ui.py` is the page.
+
+    tonnes dug       = (dug in the pit - waste) x t/m3 in the ground
+    tonnes sent away = tonnes dug - growth of the stockpile x its loose t/m3
+
+* The waste is the growth of the dump divided by the swell factor, or typed by month, or stated to be none. Every value is stated by the user;
+  density and swell of the year plan are only offered.
+* Compared are the shortest spans of whole months with a survey at both ends. No volume is divided by days. Parts of months, months without typed
+  tonnes and periods without one of the areas are named with the reason and left out.
+* The +/- holds the height shift only. How much 0.1 t/m3 moves the result is printed, and the t/m3 at which both would agree.
+* With three spans or more it says whether the difference is about the same every time (mean above 2 %, scatter below half of it, one sign) or
+  cancels out. Forty made-up sets of honest books with 1.5 % scatter raised neither.
+* Areas that lie on one another are named. The typed books go along when another project takes the register in.
+
 ## Next, in order
 
-1. A register of quantities: every comparison of two surveys kept by date, with the sum by month and year.
+1. A trial with real files: two elevation models of one site, a surveyor's list of points, and a few months of books. Steps 5 to 11 have only seen
+   made-up ground.
 2. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some

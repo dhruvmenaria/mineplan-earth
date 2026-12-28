@@ -161,14 +161,19 @@ class SurveyRegisterPage(Page):
         try:
             if Path(path).resolve() == Path(self.ss.project.path).resolve():
                 raise ValueError("This is the project that is open. Choose the other one.")
-            state = self.ss.register()
-            state["lines"], new, other = G.merge(state["lines"], G.read_project(path))
-            if new:
-                self.ss.save_register(state, "take-in", {"project": Path(path).stem, "new": new, "kept_own": other})
+            state, theirs = self.ss.register(), G.read_project(path)
+            state["lines"], new, other = G.merge(state["lines"], theirs["lines"])
+            weights = {k: v for k, v in theirs["weights"].items() if k not in state["weights"]}
+            state["weights"].update(weights)
+            if new or weights:
+                self.ss.save_register(state, "take-in", {"project": Path(path).stem, "new": new, "kept_own": other, "weights": weights})
+            typed = self.ss.take_in_books(theirs["books"], Path(path).stem)
         except Exception as exc:
             self._error(exc)
             return
         text = f"{new} line{'s' * (new != 1)} taken in from {Path(path).stem}." if new else f"Nothing new in {Path(path).stem}: every period is here already."
+        if typed:
+            text += f" The books of {typed} month{'s' * (typed != 1)} came with them (step 11)."
         if other:
             messagebox.showwarning(self.title, f"{text}\n\nThese periods are in both registers with other figures. Those of this project were kept:\n" + "\n".join(other[:12]), parent=self)
         self.app.status.set(text)
@@ -228,7 +233,7 @@ class SurveyRegisterPage(Page):
         self.weight.set("" if w is None else f"{w:g}")
 
     def _planned(self):
-        """(m³ the plan of step 7 digs by year, key of its pit), when the plan holds."""
+        """What the plan of step 7 digs by year (survey.register.planned), or None."""
         plan = self.ss.yearplan()
         pit = next((f.name for f in self.ss.project.features() if plan and f.uid == plan["pit"]), None)
         return G.planned(plan, pit)

@@ -161,8 +161,10 @@ def test_what_is_missing_or_doubtful_is_said():
 def test_areas_are_known_by_name():
     ls = register(line("01-01-2026", "01-02-2026", 300, areas=[("Final Pit", fig(100, 0)), ("final  pit", fig(50, 1))]), line("01-02-2026", "01-03-2026", 70, areas=[("FINAL PIT", fig(70, 0))]))
     assert G.names(ls) == [("area:final pit", "FINAL PIT")] and G.total(ls, G.key("Final pit"))["dug_m3"] == 220
-    plan = dict(stale=False, years=[dict(year="2025-26", mineral_m3=100.0, cover_m3=20.0), dict(year="Year 2", mineral_m3=1.0, cover_m3=1.0)])
-    assert G.planned(plan, "Final pit") == ({"2025-26": 120.0}, "area:final pit") and G.planned(dict(plan, stale=True), "Final pit") == ({}, None)
+    plan = dict(stale=False, when="2026-02-01 09:00:00", years=[dict(year="2025-26", mineral_m3=100.0, cover_m3=20.0), dict(year="Year 2", mineral_m3=1.0, cover_m3=1.0)])
+    want = {"years": {"2025-26": 120.0}, "pit": "area:final pit", "when": "01-02-2026"}
+    assert G.planned(plan, "Final pit") == G.planned(dict(plan, stale=True, newer_file=True), "Final  Pit") == want        # a newer survey does not change what was planned
+    assert G.planned(dict(plan, stale=True, newer_file=False), "Final pit") is None and G.planned(plan, None) is None and G.planned(dict(plan, years=plan["years"][1:]), "Final pit") is None
 
 
 # ------------------------------------------------------------------------------------------------ another project
@@ -174,11 +176,13 @@ def test_another_projects_register_is_only_read(tmp_path):
     con.commit()
     with pytest.raises(SurveyError, match="is empty"):
         G.read_project(p)
-    con.execute("INSERT INTO meta VALUES('register', ?)", (json.dumps({"lines": theirs}),))
+    con.execute("INSERT INTO meta VALUES('register', ?)", (json.dumps({"lines": theirs, "weights": {"area:pit": 2.4}}),))
     con.commit()
     con.close()
     before = p.read_bytes()
-    got = G.read_project(p)
+    all_of_it = G.read_project(p)
+    got = all_of_it["lines"]
+    assert all_of_it["weights"] == {"area:pit": 2.4} and all_of_it["books"] is None
     mine = register(line("01-02-2026", "01-03-2026", 230), line("01-03-2026", "01-04-2026", 300))
     ls, new, other = G.merge(mine, got)
     assert new == 1 and other == ["01-02-2026 to 01-03-2026"] and [q["whole"]["dug_m3"] for q in ls] == [100, 230, 300] and p.read_bytes() == before
@@ -203,7 +207,7 @@ def years(n=30, areas=2, name="Area"):
 
 
 def facts(lines, **k):
-    return dict(dict(state=dict(lines=lines, weights={}), when="26-12-2026", sheet={}, names=NAMES, planned=({}, None)), **k)
+    return dict(dict(state=dict(lines=lines, weights={}), when="26-12-2026", sheet={}, names=NAMES, planned=None), **k)
 
 
 def said(data):
@@ -212,11 +216,11 @@ def said(data):
 
 def test_the_report_says_what_is_measured_and_what_is_estimated():
     ls = years()
-    plan = ({"2024-25": 60000.0, "2025-26": 50000.0, "2040-41": 5.0}, "area:area 0")
+    plan = dict(years={"2024-25": 60000.0, "2025-26": 50000.0, "2040-41": 5.0}, pit="area:area 0", when="01-02-2026")
     t = said(facts(ls, planned=plan, state=dict(lines=ls, weights={"area:area 0": 2.5})))
-    for q in ("Quantity register", "By year, April to March", "2024-25", "April 2024", "divided by days", "NOT SURVEYED", "Against the year-wise plan: Area 0", "60,000",
+    for q in ("Quantity register", "By year, April to March", "2024-25", "April 2024", "divided by days", "NOT SURVEYED", "Against the year-wise plan of 01-02-2026: Area 0", "60,000",
               "Each area by year", "Tonnes are everything dug in the area, waste and cover included", " at 2.5", "it is not the accuracy of the surveys",
-              "not tonnes sold or despatched", "Not stated for this report: name of mine, lease holder, purpose.", "None of the" if False else "RMSE 4 cm at 31 independent points"):
+              "not tonnes sold or despatched", "Not stated for this report: name of mine, lease holder, purpose.", "RMSE 4 cm at 31 independent points"):
         assert q in t, q
     assert "2040-41" not in t and "step 8" not in t and "step 10" not in t                         # years not reached; the reader does not have the app
     s = G.total([q for q in ls if not G.counted(ls)[q["id"]]], "area:area 0")
@@ -240,7 +244,7 @@ def test_all_text_stays_on_the_paper(tmp_path):
     big = [dict(q, whole={k: (v or 0) * 1e4 for k, v in q["whole"].items()}) if i == 3 else q for i, q in enumerate(ls)]
     big[5] = dict(big[5], use=False, reason="$x$ " + "a long reason " * 30)
     big[2]["later"]["name"], big[2]["project"] = long, long
-    data = facts(big, sheet=dict(mine=long * 5, holder="$a$ $b^", purpose="P " * 800), planned=({"2024-25": 1e9}, G.key(long + " 0")))
+    data = facts(big, sheet=dict(mine=long * 5, holder="$a$ $b^", purpose="P " * 800), planned=dict(years={"2024-25": 1e9}, pit=G.key(long + " 0"), when="01-02-2026"))
     pages, pdf = R.text_pages(data), RendererPdf(PdfFile(io.BytesIO()), 72, P.H / 25.4, P.W / 25.4)
     size = lambda t: pdf.get_text_width_height_descent(t.get_text(), t.get_fontproperties(), False)[0] * 25.4 / 72
     for no, q in enumerate(pages):
@@ -253,14 +257,15 @@ def test_all_text_stays_on_the_paper(tmp_path):
                 put.append((x0, y, x0 + w, y + 0.25 * t.get_fontsize(), t.get_text()))
         over = [(a[4], b[4]) for i, a in enumerate(put) for b in put[:i] if a[0] < b[2] - 0.1 and b[0] < a[2] - 0.1 and a[1] < b[3] and b[1] < a[3]]
         assert over == [], (no, over[:3])
-    ax = next(a for q in pages for a in q.fig.axes[1:])                                            # the figures at the bars do not stand on one another
-    (x0, x1), (y0, y1), box = ax.get_xlim(), ax.get_ylim(), ax.get_position()
-    kx, ky, put = box.width * P.W / (x1 - x0), box.height * P.H / (y1 - y0), []
-    for t in ax.texts:
-        (x, y), w = t.get_position(), size(t)
-        put.append((x * kx - w / 2, y * ky, x * kx + w / 2, y * ky + 0.25 * t.get_fontsize(), t.get_text()))
-        assert y0 <= y <= y1
-    assert len(put) > 5 and [(a[4], b[4]) for i, a in enumerate(put) for b in put[:i] if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]] == []
+    for some, least in ((pages, 4), (R.text_pages(facts(years(18))), 30)):                         # the figures at the bars do not stand on one another
+        ax = next(a for q in some for a in q.fig.axes[1:])
+        (x0, x1), (y0, y1), box = ax.get_xlim(), ax.get_ylim(), ax.get_position()
+        kx, ky, put = box.width * P.W / (x1 - x0), box.height * P.H / (y1 - y0), []
+        for t in ax.texts:
+            (x, y), w = t.get_position(), size(t)
+            put.append((x * kx - w / 2, y * ky, x * kx + w / 2, y * ky + 0.25 * t.get_fontsize(), t.get_text()))
+            assert y0 <= y <= y1
+        assert len(put) >= least and [(a[4], b[4]) for i, a in enumerate(put) for b in put[:i] if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]] == []
     out, info = R.write(tmp_path / "a", data)
     assert out.name == "a.pdf" and len(re.findall(rb"/Type /Page\b", out.read_bytes())) == len(info) == len(pages) and list(tmp_path.iterdir()) == [out]
 

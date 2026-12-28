@@ -113,13 +113,13 @@ def _by_time(f, state, data):
     lines, w = state["lines"], G.weight(state, G.SITE)
     f.title("1  By year, April to March", 45)
     _time_table(f, "Year", G.by(lines, unit=G.YEAR), w)
-    plan, pit = data["planned"]
-    if plan:
+    if data["planned"]:
+        plan, pit = data["planned"]["years"], data["planned"]["pit"]
         got = {r["label"]: r for r in G.by(lines, pit, G.YEAR)}
         name = dict(G.names(lines)).get(pit)
         if name and set(got) & set(plan):
             f.need(35)
-            f.text(f"Against the year-wise plan: {name}", size=9, bold=True)
+            f.text(f"Against the year-wise plan of {data['planned']['when']}: {one_line(name, 90, 9, True)}", size=9, bold=True)
             f.table([("Year", 34, "l"), ("The plan digs m³", 32, "r"), ("Dug m³", 30, "r"), ("Dug, of the plan", 30, "r"), ("Days surveyed, of the year", 40, "r")], against(plan, got))
             f.text("Mineral, waste and cover together, as they lie in the ground. A year that is surveyed only in part shows only what was dug in that part. Whether it was dug at the right place does not show here: that is in the comparison of two surveys "
                    "with the plan.", size=7.5, color=MUTED)
@@ -156,8 +156,7 @@ def _by_area(f, state):
         f.need(35)
         f.text("Each area by year", size=9, bold=True)
         f.table([("Area", 46, "l"), ("Year", 17, "l"), ("Dug m³", 23, "r"), ("Put down m³", 24, "r"), ("How sure m³", 23, "r"), ("Based on", 47, "l")],
-                [[t if i == 0 else "", r["label"], n(r["dug_m3"]), n(r["put_m3"]), _sure(r["sure_m3"]), G.basis(r)]
-                 for k, t in areas[:MOST_AREAS] for i, r in enumerate(G.by(lines, k, G.YEAR))])
+                [[t, r["label"], n(r["dug_m3"]), n(r["put_m3"]), _sure(r["sure_m3"]), G.basis(r)] for k, t in areas[:MOST_AREAS] for r in G.by(lines, k, G.YEAR)])
     if len(areas) > MOST_AREAS and len(years) > 1:
         f.text(f"The {MOST_AREAS} areas with the most moved are listed; the other {len(areas) - MOST_AREAS} are in the CSV.", size=7.5, color=MUTED)
 
@@ -208,7 +207,7 @@ def _how(f):
 
 
 def text_pages(data):
-    """The A4 pages. data: state (lines and weights of survey.register), when, sheet and names (as for survey.planreport), planned (survey.register.planned)."""
+    """The A4 pages. data: state (lines and weights of survey.register), when, sheet and names (as for survey.planreport), planned (what survey.register.planned gives)."""
     state = data["state"]
     lines = state["lines"]
     G.check_sums(lines)
