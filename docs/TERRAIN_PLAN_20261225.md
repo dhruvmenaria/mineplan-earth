@@ -124,8 +124,8 @@ Faults found while building it, now corrected:
 `survey/compare_ui.py` is the page. Both files are read on one grid (the cells of the coarser one), also when they are in two coordinate
 systems. The height shift is the middle value of 10 m blocks on ground the user marks as unchanged. A place counts when its difference,
 averaged over about 2 m, is more than 1.96 times the scatter on that ground (or a typed limit) and it is at least 10 m2 large; its volume
-is the sum of its own differences. The +/- printed is the changed area times the scatter between the blocks. It is not the accuracy of the
-survey, which needs independent checkpoints. Files with different or unstated height references are refused without unchanged ground.
+is the sum of its own differences. The +/- printed is what the volume moves by when the shift is out by the scatter between the blocks. It is
+not the accuracy of the survey, which needs independent checkpoints. Files with different or unstated height references are refused without unchanged ground.
 
 Against the year plan, the later survey is set against the pit at the end of a chosen year: not dug yet, dug early, dug where the plan never
 digs. The plan has upright faces, so strips narrower than 3 m along them are not counted. Ground the plan has filled back by then is taken as
@@ -191,10 +191,11 @@ the CSV; `survey/books_ui.py` is the page.
 
 ## Next, in order
 
-1. A trial with real files: two elevation models of one site, a surveyor's list of points, and a few months of books. Steps 5 to 11 have only seen
-   made-up ground.
+1. The trial with real files goes on. Steps 5, 8 and 10 were run on ten public drone surveys of a beach on 27 December 2026; seven faults were
+   found and fixed (`TRIAL_BEACH_20261227.md`). Next: a public quarry, then a set with ground points, then two surveys of the own lease with a
+   surveyor's list and a few months of books. Steps 7, 9 and 11 have still only seen made-up ground.
 2. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
-other way to compare with. So far it has only been checked against made-up terrain of known volume. The comparison
+other way to compare with. So far it has been checked against made-up terrain of known volume and one public survey. The comparison
 needs two surveys of one site, and the accuracy check a surveyor's list of points on it.

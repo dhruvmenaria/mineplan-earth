@@ -173,3 +173,23 @@ def test_files_that_cannot_give_metres_are_refused(tmp_path):
         T.inspect_dem(SS.geotiff(tmp_path / "ortho.tif", width=64, height=64))
     with pytest.raises(SurveyError, match="No file"):
         T.inspect_dem(tmp_path / "absent.tif")
+
+
+def test_heights_never_come_from_the_small_copies_stored_in_a_file(tmp_path):
+    """Found on a real survey, 27-12-2026: a large area was read from the file's overviews, which hold single cells picked out."""
+    from rasterio.enums import Resampling
+    x, y = grid(400)
+    z = 300 + 0.05 * x + np.random.default_rng(4).uniform(0, 3, x.shape)
+    for i, marker in enumerate((-999.0, 0.0, -32767.0)):                          # markers above and below the level that is refused anyway
+        z2 = z.copy()
+        z2[100:200, 100:200] = marker
+        z2[300:302, 300:302] = marker                                             # smaller than an averaged cell: the rest of the cell counts
+        p = dem(tmp_path / f"o{i}.tif", z2, nodata=marker)
+        with rasterio.open(p, "r+") as ds:
+            ds.build_overviews([2, 4, 8], Resampling.nearest)
+        info = T.inspect_dem(p, "DSM", "x")
+        s = T.read_surface(info, at(0, 0, 200, 200).bounds, margin=0, max_cells=100 * 100)
+        real = np.where(z2 == marker, np.nan, z2).reshape(100, 4, 100, 4).swapaxes(1, 2).reshape(100, 100, 16)
+        assert s.z.shape == (100, 100) and np.isnan(s.z[25:50, 25:50]).all() and np.isfinite(s.z).sum() == 10_000 - 625
+        ok = np.isfinite(s.z)
+        assert np.abs(s.z[ok] - np.nanmean(real[ok], axis=1)).max() < 1e-3

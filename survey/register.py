@@ -73,7 +73,7 @@ def line(saved, files, checked=("", ""), where=None, project=""):
             "earlier": side(r["earlier"], files[0], checked[0]), "later": side(r["later"], files[1], checked[1]),
             "limit_m": r["limit_m"], "shift_m": r["shift_m"], "spread_m": r["spread_m"], "cell_m": r["cell_m"],
             "areas": areas, "whole": take(r["whole"]), "rest": take(r["rest"]) if r["rest"] else None,
-            "notes": [t for t in r["notes"] if "OUTSIDE the lease boundary" in t], "use": True, "reason": ""}
+            "notes": [t for t in r["notes"] if "OUTSIDE the lease boundary" in t or t.startswith("ONLY CHANGES")], "use": True, "reason": ""}
 
 
 def span(q):

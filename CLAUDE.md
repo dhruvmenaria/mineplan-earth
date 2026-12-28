@@ -1,22 +1,42 @@
 # MinePlan Earth project context
 
-## Current entry point — PC migration, 15 December 2026
+Updated 27 December 2026. Check `git log` and `git status` first: later work may have changed what is written here.
 
-Read `NEW_PC_SETUP.md` and `docs/PROJECT_STATUS_20261215.md` first. The reviewed guided-workflow and geometry fixes are being integrated for the user's new PC; inspect current Git refs rather than relying on the historical folder/branch descriptions below. `docs/ORTHOMOSAIC_ROADMAP.md` describes the drone-survey workflow; its M1 (viewer, positioning, reviewed KML/KMZ) is implemented in `survey/` on branch `feat/survey-m1-viewer` (see `docs/SURVEY_M1_20261215.md`), not merged; M2+ is not implemented. Survey image file names, positions and hashes stay out of Git (local `inspection/` only). Large survey images, private review stores and environments are not in Git. The latest long-drawing validation remains incomplete after an interrupted run; do not claim it passed.
+## What this is
 
-The sections below preserve older recovery context and may describe a state superseded by the current status document. Keep source data unchanged and treat coverage separately from independently measured accuracy.
+One Tk desktop app (`app.py`, Python 3.13 in `.venv`), all on branch `main`:
 
-Read `docs/PROJECT_HANDOFF.md` and `docs/INTEGRATION_STATUS.md` before IBM-engine work. They recover the deleted Claude conversation, project history, verified results, known defects and next steps as of 1 December 2026. Check current Git state because later changes may supersede that snapshot.
+* **Drawings:** CAD drawing to reviewed KML/KMZ. The engine is in `ibm_engine/`, the older tools are under Advanced.
+* **Drone survey:** `survey/`. Photo viewer, positioning, drawing and assisted drawing, KML/KMZ/DXF export.
+* **Mine planning:** also `survey/`. Heights and volumes, distance checks, year-wise plan, sheets and report, two surveys compared, accuracy check, quantity register, weighbridge check.
 
-The original working folder is:
-`C:/Users/Dhruv/Documents/Codex/2026-10-13/ju/work/mineplan-earth`
+Automatic proposals (M3 in `docs/ORTHOMOSAIC_ROADMAP.md`) are not built.
 
-The prepared IBM integration worktree is:
-`C:/Users/Dhruv/Documents/Codex/2026-10-13/ju/work/mineplan-earth-ibm-integration`
-Branch: `integration/ibm-v52-20261201`.
+## What to read
 
-If this checkout has no `ibm_engine/`, it is the old application: continue IBM work in the integration folder rather than replacing this folder from a ZIP. Do not check out a branch already held by another worktree. If the engine has since been merged, inspect its current fixes and continue from that state.
+* `docs/USER_GUIDE.md`: what the app does, step by step.
+* `docs/TERRAIN_PLAN_20261225.md`: the mine-planning side, the rules it follows and what comes next.
+* `docs/TRIAL_BEACH_20261227.md`: the first trial on a real public survey.
+* `NEW_PC_SETUP.md`: setting up a PC.
+* Before IBM-engine work: `docs/INTEGRATION_STATUS.md`, then `docs/PROJECT_HANDOFF.md`.
 
-In the integration folder, read `docs/reviews/ibm-v52-windows/REVIEW.md` and run `reproduce_bounds.py` there. Immediate baseline issues: tilted-ellipse bounds, full 3D INSERT bounds and propagation of unmeasured block-child bounds. Preserve the successful streaming indexer and legacy behavior; then implement bounded within-plate processing with frozen calibration and classification context.
+The handoff, integration and status documents of early and mid December are history. Folders under `C:/Users/Dhruv/` and the `integration/`, `review/` and `feat/` branches they name are not on this PC. The three bounds defects in `docs/reviews/ibm-v52-windows/REVIEW.md` are fixed (`tests/test_ibm_bounds.py`).
 
-Keep original survey drawings unchanged. Preserve source handles/types, honest omissions and review status. Coverage is not accuracy, and internal checks are not IBM approval. No API key is required for the deterministic engine.
+## Testing
+
+* While working, run only the tests for what you changed, once.
+* At the end, run the full suite once.
+* One run at a time. This PC crashes under load, so split a long run into parts and run them one after another, never side by side. This holds until the owner says the memory was tested or replaced.
+* Do not repeat tests that passed unless the code changed since.
+* For a bug that is hard to reproduce, or a risky change, check as much as it needs.
+* A run that was cut off is not a pass. Say what was not run.
+
+GitHub also runs the full suite on every push to `main` (`.github/workflows/tests.yml`).
+
+## Rules that always hold
+
+* Keep original survey drawings and images unchanged. Preserve source handles and types, honest omissions and review status.
+* Coverage is not accuracy, and internal checks are not IBM approval. Accuracy is measured only against independent survey points.
+* No API key is required for the deterministic engine.
+* Survey image names, positions and hashes stay out of Git (local `inspection/` only). So do large images, private review stores and environments.
+* The 1.75 GB drawing export was interrupted while writing the KMZ and has not been completed since. Do not claim it passed, and do not restart it without the owner's word.

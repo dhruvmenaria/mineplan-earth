@@ -1,7 +1,9 @@
 """Heights and volumes from a MEASURED elevation model (DSM or DTM GeoTIFF). Nothing here reads heights from colours.
 
 The elevation file is only read, in bounded windows: at its own cell size while the area holds at most MAX_CELLS
-cells, otherwise averaged to a coarser cell (the cell used is always reported). It must be a single band of real
+cells, otherwise averaged to a coarser cell (the cell used is always reported). The average is always made from the
+file's own cells, never from the small copies (overviews) stored in it for display: those are often single cells picked
+out, and put a real beach 1 to 8 cm too high. It must be a single band of real
 values in a projected CRS in metres; a picture of a DSM (8-bit colours) is refused. The height reference (datum) is
 what the user states: a GeoTIFF seldom says it, and levels from two references must not be mixed.
 
@@ -149,13 +151,17 @@ def read_surface(dem, bounds, margin=3, max_cells=MAX_CELLS):
     w, h = c1 - c0, r1 - r0
     k = max(1, math.ceil(math.sqrt(w * h / max_cells)))
     ow, oh = max(2, w // k), max(2, h // k)
+    how = dict(window=Window(c0, r0, w, h), out_shape=(oh, ow), resampling=Resampling.average if k > 1 else Resampling.nearest)
     try:
-        with rasterio.Env(**READ_ENV), open_read(dem.path) as ds:
-            z = ds.read(1, window=Window(c0, r0, w, h), out_shape=(oh, ow), masked=True,
-                        resampling=Resampling.average if k > 1 else Resampling.nearest)
+        with rasterio.Env(**READ_ENV), open_read(dem.path, OVERVIEW_LEVEL="NONE") as ds:
+            if ds.nodata is None:
+                z = ds.read(1, masked=True, **how).astype(np.float64).filled(np.nan)
+            else:                                       # the mask of an averaged read is that of single cells: the marker itself is sure
+                z = ds.read(1, **how)
+                gone = z == np.asarray(ds.nodata, z.dtype)
+                z = np.where(gone, np.nan, z.astype(np.float64))
     except rasterio.errors.RasterioError as exc:
         raise SurveyError(f"{dem.name} could not be read here: {str(exc).splitlines()[0][:200]}") from exc
-    z = z.astype(np.float64).filled(np.nan)
     z[~np.isfinite(z) | (z <= SENTINEL)] = np.nan
     return Surface(z, c + c0 * a, f + r0 * e, a * w / ow, -e * h / oh, k == 1)
 

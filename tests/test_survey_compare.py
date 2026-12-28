@@ -81,7 +81,8 @@ def test_noise_is_not_counted_and_the_uncertainty_is_said(make):
     r = C.compare(a, b, OLD, NEW, AREAS, [ROAD])["record"]
     assert 0.1 < r["limit_m"] < 0.16 and r["noise_m"] == pytest.approx(0.064, abs=0.01) and r["blocks"] >= 30
     assert r["place_count"] == 2 and r["rows"][0]["dug_m3"] == pytest.approx(2000, rel=0.004) and r["rows"][1]["put_m3"] == pytest.approx(900, rel=0.004)
-    assert r["rows"][0]["sure_m3"] == pytest.approx(r["spread_m"] * r["rows"][0]["changed_m2"]) and r["rows"][0]["sure_m3"] > 0.5
+    least = r["spread_m"] * r["rows"][0]["changed_m2"]                              # and what comes in or drops out along the edges
+    assert 0.5 < least <= r["rows"][0]["sure_m3"] < 1.5 * least
     # nothing changed at all: nothing is reported
     r = C.compare(a, make(ground(x, y) + rng.normal(0, 0.05, x.shape)), OLD, NEW, AREAS, [ROAD])["record"]
     assert r["place_count"] == 0 and r["whole"]["dug_m3"] == r["whole"]["put_m3"] == 0
@@ -126,6 +127,96 @@ def test_offset_tilt_and_changed_reference_ground_are_found(make, pair):
     assert "unchanged did change: by -2.00 m" in t
     t = say(*pair, ROAD)
     assert not re.search("sideways|tilted|did change", t)
+
+
+# ------------------------------------------------------------------------------------------------ faults found on a real survey, 27-12-2026
+def leaves(x, y, seed, at=(0, 120, 60, 78)):
+    """Heights over trees or water: every survey sees other ones."""
+    on = (x > at[0]) & (x < at[1]) & (y > at[2]) & (y < at[3])
+    return np.where(on, np.random.default_rng(seed).normal(3, 2.5, x.shape), 0.0)
+
+
+def test_unchanged_ground_drawn_over_trees_does_not_hide_the_work(make):
+    """It once made the smallest change that counts 4 m, and a page that said 0 m³ dug."""
+    x, y = grid()
+    a, b = make(ground(x, y) + leaves(x, y, 1)), make(worked(x, y) + 0.12 + leaves(x, y, 2))
+    woods = at(2, 60, 118, 77)
+    for steady, names in (([ROAD, woods], ["Road", "Woods"]), ([at(2, 66, 118, 96)], ["Edge"])):         # beside a good piece; and one that is half in the trees
+        r = C.compare(a, b, OLD, NEW, AREAS, steady, names=names)["record"]
+        t = " ".join(r["notes"])
+        assert r["shift_m"] == pytest.approx(0.12, abs=2e-3) and r["limit_m"] < 0.05
+        assert r["rows"][0]["dug_m3"] == pytest.approx(2000, rel=3e-3) and r["rows"][1]["put_m3"] == pytest.approx(900, rel=3e-3)
+        assert re.search(rf"Unchanged ground '{names[-1]}': [\d,]+ of [\d,]+ m² were left out, because the heights there jump", t)
+        last = r["pieces"][-1]
+        assert last["name"] == names[-1] and last["used_m2"] < 0.7 * last["m2"]
+    assert "'Road'" not in t
+    with pytest.raises(SurveyError, match="is not steady: .* as on trees, water"):
+        C.compare(a, b, OLD, NEW, AREAS, [woods])
+    page = flat(said(facts(C.compare(a, b, OLD, NEW, AREAS, [ROAD, woods], names=["Road", "Woods"]))))
+    assert "Unchanged ground, piece by piece" in page and "Woods" in page
+
+
+def test_pieces_that_do_not_agree_are_refused_with_their_names(make):
+    x, y = grid()
+    a, b = make(ground(x, y)), make(worked(x, y) + 0.7 * (y > 100))
+    with pytest.raises(SurveyError, match=r"do not agree .*'North' \+0.00 m; 'South' \+0.70 m"):
+        C.compare(a, b, OLD, NEW, AREAS, [at(2, 80, 118, 98), at(2, 102, 118, 119)], names=["North", "South"])
+
+
+def test_a_narrow_path_is_read_at_the_files_own_cells_on_a_large_site(make):
+    """On the coarse cells of a large site a path 3 m wide took in the trees beside it, and the shift was centimetres out."""
+    x, y = grid()
+    path = (x > 2) & (x < 118) & (y > 80) & (y < 83)
+    trees = lambda seed, high: np.where((y > 70) & (y < 95) & ~path, np.random.default_rng(seed).uniform(0, high, x.shape), 0.0)       # and they grew
+    a, b = make(ground(x, y) + trees(1, 1)), make(worked(x, y) + 0.12 + trees(2, 3))
+    r = C.compare(a, b, OLD, NEW, AREAS, [at(2, 80, 118, 83)], max_cells=240 * 240 / 16)["record"]
+    assert r["cell_m"] == pytest.approx(2.0) and r["shift_m"] == pytest.approx(0.12, abs=2e-3) and r["limit_m"] < 0.05
+    assert r["rows"][0]["dug_m3"] == pytest.approx(2000, rel=0.02)
+
+
+def test_water_and_trees_are_left_out_and_it_is_said(make):
+    x, y = grid()
+    pond = (2, 24, 2, 24)
+    a, b = make(ground(x, y) + leaves(x, y, 1, pond)), make(worked(x, y) + 0.12 + leaves(x, y, 2, pond) + 2 * ((x > 2) & (x < 24) & (y > 2) & (y < 24)))
+    before = C.compare(a, b, OLD, NEW, AREAS, [ROAD])["record"]
+    assert before["rest"]["put_m3"] > 500 and before["left_out"] is None
+    sump = dict(name="Sump", geom=at(2, 2, 24, 24))
+    site = dict(uid="s", name="Site", category="", geom=at(1, 1, 60, 60))
+    r = C.compare(a, b, OLD, NEW, [*AREAS, site], [ROAD], leave_out=[sump])["record"]
+    assert r["rest"]["put_m3"] < 1 and r["whole"]["put_m3"] == pytest.approx(900, rel=3e-3) and r["whole"]["dug_m3"] == pytest.approx(2000, rel=3e-3)
+    assert r["rows"][2]["missing_m2"] == 0 and r["rows"][2]["left_out_m2"] == pytest.approx(484, abs=1)                      # water is not a hole in the survey
+    t = " ".join(r["notes"])
+    assert "Left out, as water or vegetation drawn on the map: Sump (484 m²)" in t and r["left_out"]["up_m3"] > 500 and "is not in both files" not in t
+    assert "left out: water and vegetation" in flat(said(facts(dict(record=r)))).lower()
+    with pytest.raises(SurveyError, match="nothing is left to compare"):
+        C.compare(a, b, OLD, NEW, AREAS, [ROAD], leave_out=[dict(name="All", geom=at(-5, -5, 125, 125))])
+    # not drawn, and more than the work itself: the way out is said
+    x2 = make(worked(x, y) + 0.12 + 9 * ((x > 2) & (x < 24) & (y > 2) & (y < 24)))
+    assert "draw it in Map & review as water or vegetation" in " ".join(C.compare(make(ground(x, y)), x2, OLD, NEW, AREAS, [ROAD])["record"]["notes"])
+
+
+def test_a_coarse_limit_is_said_first(make):
+    x, y = grid()
+    rng = np.random.default_rng(5)
+    r = C.compare(make(ground(x, y)), make(worked(x, y) + rng.normal(0, 0.35, x.shape)), OLD, NEW, AREAS, [ROAD])["record"]
+    assert r["limit_m"] > 0.5 and any(q.startswith("ONLY CHANGES OF MORE THAN 0.") for q in r["notes"])
+    assert not any("ONLY CHANGES" in q for q in C.compare(make(ground(x, y)), make(worked(x, y)), OLD, NEW, AREAS, [ROAD])["record"]["notes"])
+
+
+def test_a_site_of_three_kilometres_still_gets_its_coloured_map(tmp_path):
+    from survey.plansheet import choose
+    x, y = grid(320, 10.0)
+    files = [T.inspect_dem(dem(tmp_path / f"{i}.tif", 300 + 0.01 * x + z, cell=10.0), "DTM", "EGM96")
+             for i, z in enumerate((0 * x, -4.0 * ((x > 200) & (x < 2900) & (y > 300) & (y < 500)) + 3.0 * ((x > 2800) & (y > 2800))))]
+    long = at(150, 250, 3150, 3150)
+    res = C.compare(*files, OLD, NEW, [dict(uid="p", name="Pit", category="", geom=long)], [at(100, 1000, 700, 1300)])
+    ctx = context([feat("p", long, "Pit")], None, files[0], pit="p", limit=long, name="Pit", when="x")
+    maps, left = R.drawings(ctx, {}, res, [long])
+    assert left == [] and len(maps) == 1
+    m = maps[0][1]()
+    assert m.k == 5000 and m.size == "A0" and R.drawings(ctx, {}, res, [long], 10000)[0][0][1]().k == 10000
+    with pytest.raises(SurveyError, match="1:500, 1:1000 or 1:2000"):                          # the plan sheets keep to the scales of the rules
+        choose((0, 0, 3000, 2900), 5000)
 
 
 def test_what_cannot_be_compared_is_refused(pair, make, tmp_path):
@@ -350,6 +441,15 @@ def test_layers_and_csv(planned):
     kinds = [q[0] for q in rows]
     assert {"AREA", "PLACE", "PLAN", "VALUE", "NOTE"} == set(kinds)
     assert next(q for q in rows if q[1] == "Pit")[2] == pytest.approx(res["record"]["rows"][0]["dug_m3"])
+
+
+def test_water_left_out_inside_the_planned_pit_is_said(planned):
+    _f, t, res = planned(1, 1)
+    assert "nothing is known there" not in t
+    c = res["change"]
+    r = C.compare(c.base, c.other, OLD, NEW, [], [at(2, 104, 118, 118)], plan=planned.plan, year=1, leave_out=[dict(name="Sump", geom=at(30, 30, 60, 60))])["record"]
+    m = re.search(r"(\d+) m² of the pit are not in both files, or are water or vegetation that is left out: nothing is known there", " ".join(r["plan_words"]))
+    assert m and 900 <= int(m[1]) <= 31 * 31                                        # and the cells touching the pond
 
 
 def test_the_dump_of_the_plan_is_set_beside_what_was_put_down(planned, make):

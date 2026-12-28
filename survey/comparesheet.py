@@ -84,7 +84,12 @@ def _surveys(f, r, data):
         ["Ground marked as unchanged", f"{r['unchanged_m2']:,.0f} m² in {r['blocks']} block{'s' * (r['blocks'] != 1)} of 10 m" if r["shift_m"] is not None else "NONE"],
         ["Height shift found there and taken out (later − earlier)", "none could be found" if r["shift_m"] is None else f"{r['shift_m']:+.2f} m"],
         ["Scatter of single cells there", cm(r["noise_m"])], ["Scatter between the blocks", cm(r["spread_m"])],
-        ["Smallest change that counts", f"{r['limit_m']:.2f} m, {how}"], ["If one survey is 10 cm out at the working, the volumes move by", f"about {0.1 * r['whole']['changed_m2']:,.0f} m³ in all"], ["Cells", f"{r['cell_m']:.2f} m"]])
+        ["Smallest change that counts", f"{r['limit_m']:.2f} m, {how}"],
+        *([["Left out: water and vegetation drawn on the map", f"{r['left_out']['m2']:,.0f} m²"]] if r.get("left_out") else []),
+        ["If one survey is 10 cm out at the working, the volumes move by", f"about {0.1 * r['whole']['changed_m2']:,.0f} m³ in all"], ["Cells", f"{r['cell_m']:.2f} m"]])
+    if r.get("pieces"):                                     # not in comparisons kept before 28-12-2026
+        f.table([("Unchanged ground, piece by piece", 60, "l"), ("Marked m²", 24, "r"), ("Used m²", 24, "r"), ("Height difference there", 38, "r"), ("Scatter of single cells", 34, "r")],
+                [[q["name"], n(q["m2"]), n(q["used_m2"]), f"{q['shift_m']:+.2f} m", cm(q["scatter_m"])] for q in r["pieces"]])
 
 
 def text_pages(data):
@@ -148,7 +153,7 @@ def change_map(ctx, sheet, change, record, scale=None):
     """The coloured map as a sheet. ctx: survey.session.sheet_inputs with 'area' set."""
     from survey.plansheet import _Map
     r = record
-    m = _Map(f"WHAT CHANGED, {r['earlier']['date']} TO {r['later']['date']}", ctx["area"], sheet, ctx, scale, None)
+    m = _Map(f"WHAT CHANGED, {r['earlier']['date']} TO {r['later']['date']}", ctx["area"], sheet, ctx, scale, None, small=True)
     rgba, extent = _colour_grid(change, m.frame)
     if rgba.size:
         m.ax.imshow(rgba, extent=extent, interpolation="nearest", aspect="auto", zorder=1.2)
@@ -167,7 +172,7 @@ def change_map(ctx, sheet, change, record, scale=None):
     for what, ramp, t in ((DUG, REDS, "lower by"), (PUT, BLUES, "higher by")):
         for i, (a, b) in enumerate(bands):
             m.key(f"{t} {_say(a, b)}", ramp[i + len(ramp) - len(bands)], 1)
-    m.key("no heights in one of the files", "#dedede", 1)
+    m.key("no heights in one of the files" + (", or left out" if r.get("left_out") else ""), "#dedede", 1)
     legend()
     m.heading("Volumes")
     m.table(["Area", "Dug m³", "Put down m³", "± m³"], [[q["name"][:22], n(q["dug_m3"]), n(q["put_m3"]), n(q["sure_m3"])] for q in
@@ -218,7 +223,7 @@ def drawings(ctx, sheet, result, areas, scale=None):
     tries = [[shapely.union_all(near).buffer(10).bounds] if near else [], [c.bounds]]
     for box in (q for t in tries for q in t):
         try:
-            choose(box, scale)
+            choose(box, scale, small=True)
         except SurveyError as exc:
             why = str(exc)
             continue
@@ -281,6 +286,7 @@ def csv_rows(r):
              for k, t in (("earlier", "Earlier"), ("later", "Later"))]
     rows += [["VALUE", f"Shift taken out: {'none could be found' if r['shift_m'] is None else format(r['shift_m'], '+.3f') + ' m'}"],
              ["VALUE", f"Smallest change that counts: {r['limit_m']:.3f} m"]]
+    rows += [["VALUE", f"Unchanged ground '{q['name']}': {q['used_m2']:.0f} of {q['m2']:.0f} m² used, height difference there {q['shift_m']:+.3f} m"] for q in r.get("pieces") or []]
     return ["what", "name", *keys], rows + [["NOTE", t] for t in [*r["plan_words"], *r["notes"]]]
 
 

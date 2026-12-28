@@ -463,10 +463,12 @@ class SurveySession:
 
     def _compare_basis(self, rec):
         """What a comparison rests on besides the typed values: both files, the accepted polygons and their kinds, and the plan."""
+        from survey.compare import LEAVE
         kinds, plan = self.setback_state()["kinds"], self.yearplan() if rec.get("year") is not None else None
+        left = [sorted(f.uid for f in self.project.features("accepted") if f.kind == "polygon" and f.category in LEAVE)] if rec.get("leave") else []
         return [self.project.get("dem"), self.project.get("other_dem"), str(self.positioning_key()),
                 sorted([f.uid, f.coords, f.holes, kinds.get(f.uid, {}).get("kind", "")] for f in self.project.features("accepted") if f.kind == "polygon"),
-                [plan["when"], plan["stale"]] if plan else None]
+                [plan["when"], plan["stale"]] if plan else None, *left]
 
     def save_comparison(self, rec):
         """Keep the latest comparison (figures and typed values, not the grids)."""

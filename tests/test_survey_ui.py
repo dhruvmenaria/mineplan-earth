@@ -1735,6 +1735,25 @@ def test_two_surveys_compared_in_the_app(shell, tmp_path, monkeypatch):
         shell._primary()
         _pump(app)
         assert not ss.comparison()["stale"] and ss.comparison()["record"]["typed_limit"] and "did change" in page.notes.cget("text")
+        # water drawn on the map is left out, unless the box is cleared; giving a shape that category makes the comparison out of date
+        assert page.leave.get() and "none drawn yet" in page.leave_box.cget("text") and ss.comparison()["leave"] and ss.comparison()["record"]["left_out"] is None
+        pond = ss.project.add_feature("polygon", rect(85, 85, 118, 98), name="Pond", category="other")
+        ss.project.set_status(pond, "accepted")
+        for box, category, listed in ((True, "other", True), (True, "water (candidate)", False), (False, "water (candidate)", True)):
+            ss.project.edit(pond, category=category)
+            ss.project.set_status(pond, "accepted")
+            shell.refresh()
+            assert ss.comparison()["stale"] == (category != "other" and box or category == "other")
+            page.leave.set(box)
+            shell._primary()
+            _pump(app)
+            r = ss.comparison()["record"]
+            assert ("Pond" in [q["name"] for q in r["rows"]]) == listed and (r["left_out"] is None) == listed and not ss.comparison()["stale"]
+        assert "1 accepted area with" in page.leave_box.cget("text")
+        page._proj = None                                                           # the box is as it was when the project is opened again
+        page.leave.set(True)
+        page.refresh()
+        assert not page.leave.get()
         ss.project.edit(uid["Final pit"], coords=rect(10, 10, 70, 80))              # another pit: the plan was not made for it
         assert ss.yearplan()["stale"] and reg._planned() is None
         ss.project.edit(uid["Final pit"], coords=rect(10, 10, 80, 80))

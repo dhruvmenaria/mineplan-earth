@@ -6,11 +6,14 @@ Both are measured elevation models (survey.terrain). How it is worked out:
 * One grid: the project's own model, or cells as large as those of the coarser file. The other model is read at the same places.
 * The shift. Two surveys never agree exactly in height. On ground the user says did NOT change (a road, a yard, rock) the difference is
   measured in blocks of 10 m, and its middle value is taken out everywhere. Without such ground nothing can be taken out, and it is said.
+  It is read at the files' own cell size whatever the size of the site. Blocks whose heights jump from cell to cell (trees, water, the edge
+  of a survey) and blocks that moved against the others are left out and named; with too little left, nothing is compared.
+* Water and trees. Heights on water are not ground, and trees grow. Polygons given to leave out count nowhere; what was seen there is said.
 * What counts. The difference is averaged over about 2 m; a place counts when that average is more than the smallest change that counts
   and the place is at least 10 m² large. The limit comes from the scatter on the unchanged ground, or is typed. The volume of a place is
   the sum of its own differences, not of the averages.
-* The uncertainty printed beside a volume is the changed area times the scatter of the shift between the blocks of unchanged ground:
-  what the volume moves by if the shift at the working is out as much as it differs between those blocks. It is not a statement of the
+* The uncertainty printed beside a volume is what the volume moves by if the shift at the working is out as much as it differs between the
+  blocks of unchanged ground, with the places that then come in or drop out at the smallest change that counts. It is not a statement of the
   survey's accuracy, which needs independent checkpoints.
 
 What it cannot see: what was dug and filled again between the two dates, trees and vehicles in a DSM, and why the ground changed.
@@ -31,7 +34,10 @@ from survey.terrain import MAX_CELLS, Surface, read_surface
 WINDOW_M, PATCH_M2, BLOCK_M = 2.0, 10.0, 10.0
 STRIP_M = 3.0                   # against the plan: the plan draws faces upright, so narrower strips along them mean nothing
 LEAST = 0.02                    # metres: no elevation model says anything about less
+JUMPY = (0.15, 0.5)             # metres: scatter inside a block of 10 m that steady ground may always have, and may never have
+COARSE = 0.5                    # metres: a smallest change that counts above this hides real work, so it is said first
 SURE = 1.96                     # 95 of 100 differences of unchanged ground lie within this many times their scatter
+LEAVE = ("water (candidate)", "vegetation")       # categories whose heights are not ground
 DUG, PUT = 1, 2                 # in Change.code
 BEHIND, EARLY, NEVER, AS_PLANNED = 1, 2, 3, 4                 # in Against.code
 
@@ -67,6 +73,23 @@ def _overlap(base, other):
         raise SurveyError(f"{base.name} and {other.name} do not cover the same ground. They are of two sites, or one of them is in the wrong "
                           "coordinate system.")
     return out, there
+
+
+def _levels(base, other, there, bounds, cell, margin=0, tick=None):
+    """(the base file's Surface over the bounds, the other file's Surface, its levels at the cells of the first)."""
+    a = _read(base, bounds, cell, margin)
+    if tick:
+        tick(0.2)
+    x, y = a.centres()
+    q = x[0] - a.dx / 2, y[-1] - a.dy / 2, x[-1] + a.dx / 2, y[0] + a.dy / 2
+    b = _read(other, q if there is None else there.transform_bounds(*q, densify_pts=21), max(a.dx, a.dy), margin=3)
+    if tick:
+        tick(0.4)
+    z = np.empty(a.z.shape)
+    for i in range(0, len(y), 256):                                           # in strips: a large site is 4 million points
+        X, Y = np.meshgrid(x, y[i:i + 256])
+        z[i:i + 256] = b.sample(*((X, Y) if there is None else there.transform(X, Y)))
+    return a, b, z
 
 
 def _read(dem, bounds, cell, margin=0):
@@ -115,66 +138,132 @@ class Shift:
     spread: float | None = None          # scatter between the 10 m blocks; None with fewer than three
     blocks: int = 0
     area_m2: float = 0.0
+    pieces: list = field(default_factory=list)            # [{'name', 'm2', 'used_m2', 'shift_m', 'scatter_m'}]
     warnings: list = field(default_factory=list)
 
 
-def _shift(d, ground, geoms):
-    """The Shift from the raw difference d (a Surface) on the unchanged polygons. ground: the earlier levels, to see a sideways offset."""
-    on = _inside(d, geoms) & np.isfinite(d.z)
-    if on.sum() * d.cell_area < 25:
+def _ground(base, other, there, base_is_earlier, bounds, geoms, max_cells):
+    """The cells of the unchanged polygons at the files' own cell size (a path 3 m wide is lost among the trees beside it on the cells of 2 m
+    a large site is compared on): {'v' later - earlier, 'X', 'Y', 'gx', 'gy' the slope of the earlier ground, 'm2', 'piece'}."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    both, seen, out = box(*bounds), [], []
+    near = [g.intersection(both) for g in geoms]
+    size = sum((g.bounds[2] - g.bounds[0]) * (g.bounds[3] - g.bounds[1]) for g in near if g.area > 0)
+    cell = max(*base.cell, *other.cell, math.sqrt(size / max_cells))
+    for i, g in enumerate(near):
+        g = g.difference(unary_union(seen)) if seen else g
+        if g.area <= 0:
+            continue
+        seen.append(g)
+        try:
+            a, _b, z = _levels(base, other, there, g.bounds, cell, margin=2)
+        except SurveyError:                                                   # a corner of the files: nothing to read
+            continue
+        d, first = (z - a.z, a.z) if base_is_earlier else (a.z - z, z)
+        on = _inside(a, [g]) & np.isfinite(d)
+        if not on.any():
+            continue
+        r, c = np.nonzero(on)
+        if min(d.shape) > 1:
+            gy, gx = np.gradient(_blur(first, 3), -a.dy, a.dx)
+        else:
+            gy = gx = np.full(d.shape, np.nan)
+        out.append((d[r, c], a.x0 + (c + 0.5) * a.dx, a.y0 - (r + 0.5) * a.dy, gx[r, c], gy[r, c], np.full(len(r), a.cell_area), np.full(len(r), i)))
+    return dict(zip(("v", "X", "Y", "gx", "gy", "m2", "piece"), map(np.concatenate, zip(*out)))) if out else None
+
+
+def _shift(q, names):
+    """The Shift from the cells of the unchanged ground (see _ground); names: of its polygons."""
+    if q is None or q["m2"].sum() < 25:
         raise SurveyError("The two files hold less than 25 m² of the ground marked as unchanged. Choose a larger or another piece.")
-    r, c = np.nonzero(on)
-    v, X, Y = d.z[r, c], d.x0 + (c + 0.5) * d.dx, d.y0 - (r + 0.5) * d.dy
-    key = np.stack([np.floor(X / BLOCK_M), np.floor(Y / BLOCK_M)])
+    v, X, Y, piece = q["v"], q["X"], q["Y"], q["piece"].astype(int)
+    key = np.stack([piece, np.floor(X / BLOCK_M), np.floor(Y / BLOCK_M)])
     _u, at, count = np.unique(key, axis=1, return_inverse=True, return_counts=True)
     at = at.ravel()
     order = np.argsort(at, kind="stable")
-    parts = np.split(v[order], np.cumsum(count)[:-1])
-    full = count * d.cell_area >= 0.25 * BLOCK_M ** 2
+    parts = np.split(order, np.cumsum(count)[:-1])
+    m2 = np.array([q["m2"][p].sum() for p in parts])
+    full = m2 >= 0.25 * BLOCK_M ** 2
     if not full.any():
         full[:] = True
-    mids = np.array([np.median(q) for q in parts])[full]
-    shift = float(np.median(mids))
-    noise = float(1.4826 * np.median(np.abs(v - np.median(v))))
-    out = Shift(shift, noise, float(np.std(mids, ddof=1)) if len(mids) >= 3 else None, int(len(mids)), float(on.sum() * d.cell_area))
-    bx, by = (np.bincount(at, q)[full] / count[full] for q in (X, Y))
-    far = np.abs(mids - shift)
-    if far.max() > max(0.15, 4 * noise):
-        i = int(far.argmax())
-        out.warnings.append(f"Part of the ground marked as unchanged did change: by {mids[i] - shift:+.2f} m near {bx[i]:.0f} E, {by[i]:.0f} N. Leave that "
-                            "part out.")
-    if len(mids) >= 6 and out.spread:
-        A = np.column_stack([bx - bx.mean(), by - by.mean(), np.ones(len(mids))])
-        if np.linalg.matrix_rank(A, tol=1e-6 * len(mids) * np.ptp(A, axis=0).max()) == 3:
-            co = np.linalg.lstsq(A, mids, rcond=None)[0]
-            left = np.std(mids - A @ co, ddof=3)
-            tilt = float(np.hypot(*co[:2])) * 100
-            if tilt > 0.03 and left < 0.6 * out.spread:
-                out.warnings.append(f"The shift changes by about {100 * tilt:.0f} cm every 100 m, so one of the surveys is tilted. The volumes far from the "
-                                    "unchanged ground are less sure: choose unchanged ground on every side of the working.")
-    s = _blur(ground, 3)
-    gy, gx = np.gradient(s, -d.dy, d.dx)
-    G = np.column_stack([gx[r, c], gy[r, c]])
-    ok = np.isfinite(G).all(axis=1) & (np.abs(v - shift) < 5 * max(noise, 0.02) + 1)
-    if ok.sum() > 200:                                       # a sideways offset shows on slopes: down on one side, up on the other
+    mids = np.array([np.median(v[p]) for p in parts])
+    rough = np.array([1.4826 * np.median(np.abs(v[p] - m)) for p, m in zip(parts, mids)])
+    of = np.array([piece[p[0]] for p in parts])
+    bx, by = (np.bincount(at, w) / count for w in (X, Y))
+    out = Shift()
+    area = lambda on: float(m2[on].sum())
+
+    # 1. blocks that jump from cell to cell are no ground at all
+    steady = full & (rough <= np.clip(3 * np.quantile(rough[full], 0.25), *JUMPY))
+    if not steady.any() or area(steady) < 25:
+        raise SurveyError(f"The ground marked as unchanged is not steady: between the two surveys its heights jump by about {np.median(rough[full]):.1f} m from cell to "
+                          "cell, as on trees, water or the edge of a survey. Mark bare, hard ground instead: a road, a yard, rock.")
+    for i in np.unique(of[full & ~steady]):
+        bad = full & ~steady & (of == i)
+        out.warnings.append(f"Unchanged ground '{names[i]}': {area(bad):,.0f} of {area(of == i):,.0f} m² were left out, because the heights there jump by about "
+                            f"{np.median(rough[bad]):.1f} m from cell to cell, as on trees, water or the edge of a survey. Draw it on bare ground only.")
+
+    # 2. a sideways offset shows on slopes: down on one side, up on the other
+    noise, middle, sideways = max(1e-9, float(np.median(rough[steady]))), float(np.median(mids[steady])), False
+    G = np.column_stack([q["gx"], q["gy"]])
+    ok = steady[at] & np.isfinite(G).all(axis=1) & (np.abs(v - middle) < 5 * max(noise, 0.02) + 1)
+    if ok.sum() > 200:
         A = np.column_stack([G[ok], np.ones(ok.sum())])
-        w = v[ok] - shift
+        w = v[ok] - middle
         co = np.linalg.lstsq(A, w, rcond=None)[0]
         left = float(np.std(w - A @ co))
         sd = np.sqrt(np.clip(np.diag(np.linalg.pinv(A.T @ A)), 0, None))[:2] * max(left, 1e-3) * 5
         off = float(np.hypot(*co[:2]))
-        if G[ok].std(axis=0).min() > 0.02 and sd.max() < 0.3 and off > max(0.3, d.dx) and left < 0.8 * float(np.std(w)):
+        if G[ok].std(axis=0).min() > 0.02 and sd.max() < 0.3 and off > max(0.3, math.sqrt(q["m2"][0])) and left < 0.8 * float(np.std(w)):
+            sideways = True
             out.warnings.append(f"The two surveys lie about {off:.1f} m apart sideways. On steep faces this looks like digging and filling side by side. Have "
                                 "one of them moved onto the other (the same ground control points for both).")
+    # 3. a tilt goes through all of the blocks; without one, blocks far from the rest did change
+    use, reach = steady.copy(), max(0.15, 4 * noise)
+    tilt = _tilt(bx[steady], by[steady], mids[steady], reach)
+    if tilt is None and not sideways:
+        far = steady & (np.abs(mids - middle) > reach)
+        if far.sum() > 0.4 * steady.sum():
+            each = "; ".join(f"'{names[i]}' {np.median(mids[steady & (of == i)]):+.2f} m" for i in np.unique(of[steady]))
+            raise SurveyError(f"The pieces of unchanged ground do not agree on the height difference between the surveys ({each}), so some of it did change. Keep only the "
+                              "pieces that are sure.")
+        use &= ~far
+        if far.any():
+            i = int(np.where(far, np.abs(mids - middle), -1).argmax())
+            out.warnings.append(f"Part of the ground marked as unchanged did change: by {mids[i] - np.median(mids[use]):+.2f} m near {bx[i]:.0f} E, {by[i]:.0f} N, in "
+                                f"'{names[of[i]]}'. {area(far):,.0f} m² like that were left out.")
+    elif tilt and tilt[1]:
+        out.warnings.append(f"The shift changes by about {100 * tilt[0]:.0f} cm every 100 m, so one of the surveys is tilted. The volumes far from the "
+                            "unchanged ground are less sure: choose unchanged ground on every side of the working.")
+    out.metres, out.blocks, out.area_m2 = float(np.median(mids[use])), int(use.sum()), area(use)
+    out.noise = float(np.median(rough[use]))
+    out.spread = float(np.std(mids[use], ddof=1)) if use.sum() >= 3 else None
+    out.pieces = [{"name": names[i], "m2": area(of == i), "used_m2": area(use & (of == i)), "shift_m": float(np.median(v[piece == i])),
+                   "scatter_m": float(np.median(rough[full & (of == i)])) if (full & (of == i)).any() else None} for i in np.unique(piece)]
     return out
+
+
+def _tilt(x, y, mids, near):
+    """(metres per 100 m, whether it is worth saying) when a plane explains the differences between the blocks, every one of them within
+    `near` metres; None when it does not."""
+    if len(mids) < 6 or np.std(mids) == 0:
+        return None
+    A = np.column_stack([x - x.mean(), y - y.mean(), np.ones(len(mids))])
+    if np.linalg.matrix_rank(A, tol=1e-6 * len(mids) * np.ptp(A, axis=0).max()) < 3:
+        return None
+    co = np.linalg.lstsq(A, mids, rcond=None)[0]
+    metres = float(np.hypot(*co[:2])) * 100
+    left = mids - A @ co
+    return (metres, metres > 0.03) if np.std(left, ddof=3) < 0.6 * np.std(mids, ddof=1) and np.abs(left).max() <= near else None
 
 
 class Change:
     """The difference later − earlier with the shift taken out, and the places that count."""
 
-    def __init__(self, base, other, base_is_earlier, unchanged=(), limit=None, max_cells=MAX_CELLS, tick=None):
-        """base: the project's own DemInfo (its coordinates are used); other: the second file. unchanged: polygons. limit: the smallest change
-        that counts, in metres; None: from the unchanged ground."""
+    def __init__(self, base, other, base_is_earlier, unchanged=(), limit=None, max_cells=MAX_CELLS, tick=None, names=(), leave_out=()):
+        """base: the project's own DemInfo (its coordinates are used); other: the second file. unchanged: polygons, names: theirs. limit: the
+        smallest change that counts, in metres; None: from the unchanged ground. leave_out: [{'name', 'geom'}] of water and trees."""
         import cv2
         tick = tick or (lambda f: None)
         if base.fingerprint == other.fingerprint and base.size == other.size:
@@ -193,27 +282,32 @@ class Change:
         cell = max(cell, math.sqrt((self.bounds[2] - self.bounds[0]) * (self.bounds[3] - self.bounds[1]) / max_cells))
         if cell > max(*base.cell, *other.cell):
             cell = min(base.cell) * math.ceil(cell / min(base.cell))
-        a = _read(base, self.bounds, cell)
-        tick(0.2)
-        q = self.bounds if there is None else there.transform_bounds(*self.bounds, densify_pts=21)
-        b = _read(other, q, max(a.dx, a.dy), margin=3)
-        tick(0.4)
-        x, y = a.centres()
-        z = np.empty(a.z.shape)
-        for i in range(0, len(y), 256):                                       # in strips: a large site is 4 million points
-            X, Y = np.meshgrid(x, y[i:i + 256])
-            z[i:i + 256] = b.sample(*((X, Y) if there is None else there.transform(X, Y)))
+        a, b, z = _levels(base, other, there, self.bounds, cell, tick=tick)
         tick(0.6)
         raw = (z - a.z) if base_is_earlier else (a.z - z)
         if not np.isfinite(raw).any():
             raise SurveyError("There is no place where both files have heights.")
         self.surf = Surface(raw, a.x0, a.y0, a.dx, a.dy, a.native and b.native)
         self.cell, self.area = (a.dx + a.dy) / 2, a.cell_area
-        self.shift = _shift(self.surf, a.z if base_is_earlier else z, unchanged) if unchanged else Shift()
+        if unchanged:
+            names = [n or f"piece {i}" for i, n in enumerate([*names, *[""] * len(unchanged)][:len(unchanged)], 1)]
+            unchanged = [g if g.is_valid else g.buffer(0) for g in unchanged]
+        self.shift = _shift(_ground(base, other, there, base_is_earlier, self.bounds, unchanged, max_cells), names) if unchanged else Shift()
         s = self.shift
         self.limit = float(limit if limit is not None else max(LEAST, SURE * math.hypot(s.noise, s.spread or 0.0)))
         self.typed_limit = limit is not None
         d = self.surf.z = raw - (s.metres or 0.0)
+        self.skip, self.left_out = np.zeros(d.shape, bool), None
+        if leave_out:
+            self.skip = _inside(self.surf, [q["geom"] for q in leave_out])
+            v = d[self.skip & np.isfinite(d)]
+            seen = v.size * self.area
+            v = v[np.abs(v) > self.limit]
+            self.left_out = {"names": [q["name"] for q in leave_out], "m2": float(seen), "down_m3": float(-v[v < 0].sum()) * self.area,
+                             "up_m3": float(v[v > 0].sum()) * self.area}
+            d[self.skip] = np.nan
+            if not np.isfinite(d).any():
+                raise SurveyError("Everything both files cover is drawn as water or vegetation, so nothing is left to compare.")
         self.ok = np.isfinite(d)
         self.mean, near = _blur(d, max(3, round(WINDOW_M / self.cell) | 1)), np.nan_to_num(_blur(d, 3))      # near: keeps the edges in place
         self.clear = self.ok & (np.abs(np.where(self.ok, d, 0.0)) > self.limit)
@@ -250,6 +344,9 @@ class Change:
 
     def _warn(self):
         w, s, b, o = self.warnings, self.shift, self.base, self.other
+        if not self.typed_limit and self.limit > COARSE:
+            w.append(f"ONLY CHANGES OF MORE THAN {self.limit:.2f} m ARE COUNTED, because the unchanged ground itself differs by that much between the surveys. Whatever was dug "
+                     "or put down in a thinner layer is not in the figures. Mark better unchanged ground, or type the smallest change that counts.")
         if s.metres is None:
             w.append("No unchanged ground was marked, so a difference in height between the two surveys is NOT found or taken out: every 10 cm of it "
                      f"moves the volumes by about {0.1 * float((self.clear & (self.code > 0)).sum()) * self.area:,.0f} m³ in all.")
@@ -266,6 +363,10 @@ class Change:
                          "what is counted is not real.")
         if self.mixed:
             w.append(f"The height references are {b.datum or 'NOT STATED'} and {o.datum or 'NOT STATED'}: the two are only brought together by the unchanged ground.")
+        if self.left_out:
+            q = self.left_out
+            w.append(f"Left out, as water or vegetation drawn on the map: {', '.join(q['names'][:6])}{' …' if len(q['names']) > 6 else ''} ({q['m2']:,.0f} m²). The heights there went "
+                     f"down by {q['down_m3']:,.0f} m³ and up by {q['up_m3']:,.0f} m³. That is not counted: heights on water and on trees are not ground.")
         kinds = {b.kind, o.kind}
         if kinds != {"DTM"}:
             w.append("One file is a DSM and the other a DTM: trees, sheds and vehicles appear as changes." if kinds == {"DSM", "DTM"} else
@@ -285,8 +386,16 @@ class Change:
         changed = float(share[(code > 0) & self.clear[at]].sum()) * self.area
         m = np.where(share > 0.5, np.nan_to_num(self.mean[at]), 0.0)
         down, up = m[code == DUG], m[code == PUT]
+        sure = self.shift.spread
+        if sure is not None:                    # a thin layer near the limit comes in or drops out as a whole when the shift is out
+            hold, w = np.nan_to_num(self.mean[at]), share * self.area
+            far = np.abs(hold) > self.limit - sure
+            hold, x, w = hold[far & ok], d[far & ok], w[far & ok]
+            vol = lambda e: np.array([((x + e) * w)[hold + e > self.limit].sum(), ((x + e) * w)[hold + e < -self.limit].sum()])
+            now = vol(0.0)
+            sure = max(sure * changed, *(float(np.abs(vol(e) - now).max()) for e in (sure, -sure)))
         return {"dug_m3": max(0.0, -float(v[code == DUG].sum())), "put_m3": max(0.0, float(v[code == PUT].sum())), "all_net_m3": float(v.sum()), "have_m2": have,
-                "changed_m2": changed, "sure_m3": None if self.shift.spread is None else self.shift.spread * changed,
+                "changed_m2": changed, "sure_m3": sure,
                 "deepest_m": max(0.0, -float(down.min())) if down.size else 0.0, "highest_m": max(0.0, float(up.max())) if up.size else 0.0}
 
     def of(self, geom):
@@ -297,8 +406,10 @@ class Change:
         out = self._sum(got)
         if out["have_m2"] <= 0:
             return None
-        gone = max(0.0, geom.area - out["have_m2"])
-        return dict(out, area_m2=float(geom.area), missing_m2=gone if gone > 0.005 * geom.area + 2 * self.area else 0.0)
+        at, share = got
+        skip = float(share[self.skip[at]].sum()) * self.area
+        gone = max(0.0, geom.area - out["have_m2"] - skip)
+        return dict(out, area_m2=float(geom.area), missing_m2=gone if gone > 0.005 * geom.area + 2 * self.area else 0.0, left_out_m2=skip)
 
     def whole(self):
         every = (slice(None), slice(None))
@@ -379,7 +490,7 @@ class Against:
             "rom_due_t": float(cum[year]), "rom_done_t": done_t, "rom_all_t": float(cum[-1]), "cover_due_m3": float(sum(y["cover_m3"] for y in rows[:year + 1])),
             "cover_done_m3": vol(done - rock), "reached_year": rows[i]["year"] if i < len(rows) else None, "reached": float(reached),
             "raised_m3": vol(np.where(ok & ~under, np.clip(now - z, 0, None), 0.0)), "under_m2": float(under.sum() * g.area),
-            "unseen_m2": float((g.inside & np.isfinite(g.z) & ~np.isfinite(dz)).sum() * g.area),
+            "skipped": True if change.left_out else None, "unseen_m2": float((g.inside & np.isfinite(g.z) & ~np.isfinite(dz)).sum() * g.area),
             "dump_due_m3": float(sum(y["dump_m3"] for y in rows[:year + 1])) if put else None}
 
     def shapes(self):
@@ -406,20 +517,22 @@ class Against:
         if f["under_m2"] > 0:
             out.append(f"On {f['under_m2']:,.0f} m² the plan has filled waste back by then. The digging under it cannot be seen and is taken as planned.")
         if f["unseen_m2"] > 0.01 * self.ground.limit.area:
-            out.append(f"{f['unseen_m2']:,.0f} m² of the pit are not in both files: nothing is known there.")
+            out.append(f"{f['unseen_m2']:,.0f} m² of the pit are not in both files" + (", or are water or vegetation that is left out" if f.get("skipped") else "") +
+                       ": nothing is known there, and what was dug there is missing above.")
         out.append(f"Mineral and cover are told apart by the cover of {d['cover_m']:g} m stated in the plan. Strips narrower than {STRIP_M:g} m along the faces are "
                    "not counted as differences.")
         return out
 
 
 # ------------------------------------------------------------------------------------------------ the whole comparison
-def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=None, lease=None, plan=None, year=None, max_cells=MAX_CELLS, tick=None):
-    """Everything about two surveys. areas: [{'uid', 'name', 'category', 'geom'}]; unchanged: polygons; lease: polygon or None; plan, year: see
-    Against (None: not compared). Returns {'record': figures to keep, 'change': Change, 'against': Against or None}."""
+def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=None, lease=None, plan=None, year=None, max_cells=MAX_CELLS, tick=None,
+            names=(), leave_out=()):
+    """Everything about two surveys. areas: [{'uid', 'name', 'category', 'geom'}]; unchanged: polygons, names: theirs; leave_out: water and trees, like
+    areas; lease: polygon or None; plan, year: see Against (None: not compared). Returns {'record': figures to keep, 'change': Change, 'against': Against or None}."""
     a, b = parse_date(base_date, "date of the survey in step 5"), parse_date(other_date, "date of the other survey")
     if a == b:
         raise SurveyError("Both surveys have the same date. Type the date of each survey.")
-    c = Change(base, other, a < b, unchanged, limit, max_cells, tick)
+    c = Change(base, other, a < b, unchanged, limit, max_cells, tick, names, leave_out)
     rows = []
     for q in areas:
         f = c.of(q["geom"])
@@ -436,7 +549,9 @@ def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=No
             if out[k] >= 1:
                 notes.append(f"{out[k]:,.0f} m³ was {t} OUTSIDE the lease boundary.")
     if areas and max(rest["dug_m3"], rest["put_m3"]) > max(20.0, 0.02 * (whole["dug_m3"] + whole["put_m3"])):
-        notes.append(f"Outside all the drawn areas {rest['dug_m3']:,.0f} m³ was dug and {rest['put_m3']:,.0f} m³ put down: see the list of places.")
+        notes.append(f"Outside all the drawn areas {rest['dug_m3']:,.0f} m³ was dug and {rest['put_m3']:,.0f} m³ put down: see the list of places."
+                     + (" That is more than inside them. If it is water, trees or the edge of a survey, draw it in Map & review as water or vegetation and accept it: it is then "
+                        "left out." if rest["dug_m3"] + rest["put_m3"] > 0.5 * (whole["dug_m3"] + whole["put_m3"]) else ""))
     lost = [r for r in rows if r["missing_m2"] > 0]
     if lost:
         notes.append("Not all of these areas is in both files, and what is missing is not counted: " + ", ".join(
@@ -457,7 +572,8 @@ def compare(base, other, base_date, other_date, areas=(), unchanged=(), limit=No
     record = {"earlier": {"name": first.name, "kind": first.kind, "datum": first.datum, "date": f"{min(a, b):%d-%m-%Y}"},
               "later": {"name": last.name, "kind": last.kind, "datum": last.datum, "date": f"{max(a, b):%d-%m-%Y}"}, "days": days,
               "cell_m": c.cell, "limit_m": c.limit, "typed_limit": c.typed_limit, "shift_m": s.metres, "noise_m": s.noise, "spread_m": s.spread, "blocks": s.blocks,
-              "unchanged_m2": s.area_m2, "rows": rows, "whole": whole, "rest": rest if areas else None, "places": c.places[:12], "place_count": len(c.places),
+              "unchanged_m2": s.area_m2, "pieces": s.pieces, "left_out": c.left_out, "rows": rows, "whole": whole, "rest": rest if areas else None,
+              "places": c.places[:12], "place_count": len(c.places),
               "notes": notes + c.warnings, "plan": against.figures if against else None,
               "plan_words": against.words(plan["design"]) if against else []}
     return {"record": record, "change": c, "against": against}
@@ -468,4 +584,4 @@ def _holds(geom, p):
     return geom.contains(Point(p["x"], p["y"]))
 
 
-__all__ = ["compare", "Change", "Against", "Shift", "parse_date", "DUG", "PUT", "BEHIND", "EARLY", "NEVER", "AS_PLANNED"]
+__all__ = ["compare", "LEAVE", "Change", "Against", "Shift", "parse_date", "DUG", "PUT", "BEHIND", "EARLY", "NEVER", "AS_PLANNED"]

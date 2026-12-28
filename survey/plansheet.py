@@ -27,20 +27,23 @@ STYLE = {"road / track": ("#f47230", 0.35, None), "structure": ("#6a4ce2", 0.45,
          "disturbed / excavated ground": ("#257de0", 0.18, None), "water (candidate)": ("#00b894", 0.4, None),
          "stockpile (candidate)": ("#f2a600", 0.3, "xx"), MARKER: ("#191919", 0.0, None)}
 OTHER = ("#666666", 0.08, None)
+SMALL = (5000, 10000)                                     # only for maps to look at: see choose()
 
 
-def choose(area, scale=None):
-    """(sheet, scale) for an area in metres: the most detailed scale on the smallest useful sheet, A3 or larger."""
-    if scale is not None and scale not in SCALES:
-        raise SurveyError("The scale must be 1:500, 1:1000 or 1:2000.")
+def choose(area, scale=None, small=False):
+    """(sheet, scale) for an area in metres: the most detailed scale on the smallest useful sheet, A3 or larger. small: a site too large for
+    1:2000 may be drawn at 1:5000 or 1:10000 (a map to look at, not a plan the rules want at a larger scale)."""
+    if scale is not None and scale not in SCALES + (SMALL if small else ()):
+        raise SurveyError("The scale must be 1:500, 1:1000 or 1:2000" + (", 1:5000 or 1:10000." if small else "."))
     x0, y0, x1, y1 = area
     order = ([(s, scale) for s in ("A3", "A2", "A1", "A0")] if scale else
-             [("A3", 500), ("A3", 1000), ("A2", 1000), ("A1", 1000), ("A2", 2000), ("A1", 2000), ("A0", 2000)])
+             [("A3", 500), ("A3", 1000), ("A2", 1000), ("A1", 1000), ("A2", 2000), ("A1", 2000), ("A0", 2000)]
+             + ([(s, k) for k in SMALL for s in ("A3", "A2", "A1", "A0")] if small else []))
     for s, k in order:
         w, h = map_size(s)
         if (x1 - x0) / k * 1000 <= w - 6 and (y1 - y0) / k * 1000 <= h - 6:
             return s, k
-    raise SurveyError(f"This area ({x1 - x0:,.0f} × {y1 - y0:,.0f} m) does not fit an A0 sheet at 1:{scale or 2000}. Choose a smaller area.")
+    raise SurveyError(f"This area ({x1 - x0:,.0f} × {y1 - y0:,.0f} m) does not fit an A0 sheet at 1:{scale or (SMALL[-1] if small else 2000)}. Choose a smaller area.")
 
 
 def map_size(sheet):
@@ -48,9 +51,9 @@ def map_size(sheet):
     return W - 2 * BORDER - PANEL - 2 * EDGE, H - 2 * BORDER - STRIP - BAR - HEAD - EDGE
 
 
-def frame_of(area, scale=None):
+def frame_of(area, scale=None, small=False):
     """The bounds of the ground the whole map part of the sheet covers, `area` in its middle."""
-    size, k = choose(area, scale)
+    size, k = choose(area, scale, small)
     w, h = map_size(size)
     cx, cy = (area[0] + area[2]) / 2, (area[1] + area[3]) / 2
     return cx - w * k / 2000, cy - h * k / 2000, cx + w * k / 2000, cy + h * k / 2000
@@ -59,14 +62,14 @@ def frame_of(area, scale=None):
 class _Map:
     """One sheet with its map axes; keeps names from being printed on top of each other."""
 
-    def __init__(self, title, area, sheet, ctx, scale, notes):
-        self.size, self.k = choose(area, scale)
+    def __init__(self, title, area, sheet, ctx, scale, notes, small=False):
+        self.size, self.k = choose(area, scale, small)
         W, H = SHEETS[self.size]
         self.fig, self.page, self.pt = sheet_page(self.size, title)
         w, h = map_size(self.size)
         self.x0, self.y0, self.w, self.h = BORDER + EDGE, BORDER + STRIP + BAR + EDGE - 1, w, h
         ax = self.ax = self.fig.add_axes([self.x0 / W, self.y0 / H, w / W, h / H])
-        self.frame = frame_of(area, scale)
+        self.frame = frame_of(area, scale, small)
         ax.set_xlim(self.frame[0], self.frame[2])
         ax.set_ylim(self.frame[1], self.frame[3])
         for sp in ax.spines.values():

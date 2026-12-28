@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from guided_ui import Page, open_path
 from survey.drawings import SCALES
+from survey.plansheet import SMALL
 from survey.setbacks import LEASE
 from survey.terrain_ui import _write_csv
 from survey.ui import SheetFields, _scroll_body
@@ -62,6 +63,9 @@ class SurveyComparePage(Page):
         self.steady.pack(side="left", fill="x", expand=True)
         bar.pack(side="left", fill="y")
         self._uids = []                       # of the lines of the list
+        self.leave = tk.BooleanVar(value=True)
+        self.leave_box = ttk.Checkbutton(b, variable=self.leave)
+        self.leave_box.pack(anchor="w", pady=(6, 0))
         r = ttk.Frame(b)
         r.pack(anchor="w", pady=(8, 0))
         ttk.Label(r, text="Smallest change that counts (m; blank = from the unchanged ground)").pack(side="left")
@@ -82,7 +86,7 @@ class SurveyComparePage(Page):
         ttk.Button(r, text="Make the report with the coloured map (PDF)", command=self.make_report).pack(side="left")
         ttk.Label(r, text="scale of the map").pack(side="left", padx=(8, 4))
         self.scale = tk.StringVar(value="automatic")
-        ttk.Combobox(r, textvariable=self.scale, values=("automatic", *(f"1:{v}" for v in SCALES)), state="readonly", width=10).pack(side="left")
+        ttk.Combobox(r, textvariable=self.scale, values=("automatic", *(f"1:{v}" for v in SCALES + SMALL)), state="readonly", width=10).pack(side="left")
         ttk.Button(r, text="Keep it in the quantity register", command=lambda: shell.pages["survey_register"].add()).pack(side="left", padx=(10, 0))
         self.sheet_fields = SheetFields(b, self.ss)
         self.sheet_fields.pack(anchor="w", pady=(6, 0))
@@ -130,8 +134,10 @@ class SurveyComparePage(Page):
         self.app.status.set(f"{info.name}: chosen as the other survey.")
         self.shell.refresh()
 
-    def _job(self, unchanged, year, date, other_date, limit):
-        """A function running the comparison on the worker, with its inputs read now. unchanged: uids; year: index of a plan year or None."""
+    def _job(self, unchanged, year, date, other_date, limit, leave):
+        """A function running the comparison on the worker, with its inputs read now. unchanged: uids; year: index of a plan year or None; leave:
+        whether water and vegetation are left out."""
+        from survey.compare import LEAVE
         ss = self.ss
         own, other = ss.dem(), ss.other_dem()
         if own is None:
@@ -141,9 +147,11 @@ class SurveyComparePage(Page):
         kinds, lease = ss.setback_state()["kinds"], ss.lease_area(own)
         polygons = [f for f in ss.project.features("accepted") if f.kind == "polygon"]
         geoms = {f.uid: ss.on_dem(f.uid, own) for f in polygons}
+        out = {f.uid: f for f in polygons if leave and f.category in LEAVE and f.uid not in unchanged}
         areas = sorted((dict(uid=f.uid, name=f.name, category=f.category or "", geom=geoms[f.uid]) for f in polygons
-                        if f.uid not in unchanged and kinds.get(f.uid, {}).get("kind") != LEASE), key=lambda q: -q["geom"].area)
-        steady = [geoms[u] for u in unchanged if u in geoms]
+                        if f.uid not in unchanged and f.uid not in out and kinds.get(f.uid, {}).get("kind") != LEASE), key=lambda q: -q["geom"].area)
+        steady, names = [geoms[u] for u in unchanged if u in geoms], {f.uid: f.name for f in polygons}
+        names, leave_out = [names[u] for u in unchanged if u in geoms], [dict(name=f.name, geom=geoms[f.uid]) for f in out.values()]
         plan = None
         if year is not None:
             plan = self.shell.pages["survey_plan"].source()
@@ -160,7 +168,8 @@ class SurveyComparePage(Page):
             def tick(f):
                 token.check()
                 progress(0.1 + 0.85 * f, "Two surveys: comparing the heights…")
-            res = compare(own, other, date, other_date, areas[:MOST_AREAS], steady, limit, lease, made["plan"] if made else None, year, tick=tick)
+            res = compare(own, other, date, other_date, areas[:MOST_AREAS], steady, limit, lease, made["plan"] if made else None, year, tick=tick,
+                          names=names, leave_out=leave_out)
             if len(areas) > MOST_AREAS:
                 res["record"]["notes"].append(f"Only the {MOST_AREAS} largest of {len(areas)} drawn areas are listed; the rest count as outside.")
             return res, made
@@ -179,7 +188,8 @@ class SurveyComparePage(Page):
             from survey.compare import parse_date
             parse_date(date, "date of the survey in step 5")
             parse_date(other_date, "date of the other survey")
-            job = self._job(unchanged, year, date, other_date, limit)
+            leave = bool(self.leave.get())
+            job = self._job(unchanged, year, date, other_date, limit, leave)
         except Exception as exc:
             self._error(exc)
             return
@@ -191,7 +201,7 @@ class SurveyComparePage(Page):
                 return
             result, plan = res
             r = result["record"]
-            ss.save_comparison({"when": when, "record": r, "typed": typed, "unchanged": unchanged, "year": year, "limit": limit})
+            ss.save_comparison({"when": when, "record": r, "typed": typed, "unchanged": unchanged, "year": year, "limit": limit, "leave": leave})
             self.made = {"when": when, "result": result, "plan": plan}
             self.app.status.set(f"{r['whole']['dug_m3']:,.0f} m³ dug and {r['whole']['put_m3']:,.0f} m³ put down between {r['earlier']['date']} and "
                                 f"{r['later']['date']}.")
@@ -208,7 +218,7 @@ class SurveyComparePage(Page):
             messagebox.showinfo("Two surveys", "Press 'Compare the two surveys' first: maps and reports are made from a comparison that still holds.", parent=self)
             return None
         try:
-            job = self._job(rec["unchanged"], rec["year"], rec["typed"]["date"], rec["typed"]["other_date"], rec["limit"])
+            job = self._job(rec["unchanged"], rec["year"], rec["typed"]["date"], rec["typed"]["other_date"], rec["limit"], rec.get("leave", False))
         except Exception as exc:
             self._error(exc)
             return None
@@ -320,12 +330,17 @@ class SurveyComparePage(Page):
             for k, v in self.vars.items():
                 v.set((rec or {}).get("typed", {}).get(k, ""))
             chosen = set((rec or {}).get("unchanged", []))
+            self.leave.set((rec or {}).get("leave", True))
             self.year.set(years[rec["year"]] if rec and rec["year"] is not None and rec["year"] < len(years) else NO_PLAN)
             other = (ss.project.get("other_dem") if ss.active else None) or {}
             self.kind.set(other.get("kind", "DSM"))
             self.datum.set(other.get("datum", ""))
         if self.year.get() not in (NO_PLAN, *years):
             self.year.set(NO_PLAN)
+        from survey.compare import LEAVE
+        soft = sum(f.category in LEAVE for f in feats)
+        self.leave_box.configure(text="Leave out water and vegetation: their heights are not ground (" + (
+            f"{soft} accepted area{'s' * (soft != 1)} with these categories)" if soft else "none drawn yet: give an accepted area the category water or vegetation)"))
         uids = [f.uid for f in feats]
         lines = [f"{f.name}  ({f.category or 'no category'})" for f in feats]
         if uids != self._uids or lines != list(self.steady.get(0, "end")) or chosen != {self._uids[i] for i in self.steady.curselection()}:
