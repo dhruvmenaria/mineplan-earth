@@ -26,7 +26,8 @@ from ui_layout import FlowRow
 STEPS = (("drawing", "1  Drawing"), ("checks", "2  Checks"), ("review", "3  Review"), ("export", "4  Export"),
          ("results", "5  Results"))
 # The second workflow: drone survey image -> reviewed geographic layer -> KML/KMZ (package survey/)
-SURVEY_STEPS = (("survey", "1  Survey image"), ("survey_map", "2  Map & review"), ("survey_export", "3  Survey export"),
+SURVEY_STEPS = (("survey_folder", "Folder → plans + KML"),
+                ("survey", "1  Survey image"), ("survey_map", "2  Map & review"), ("survey_export", "3  Survey export"),
                 ("survey_score", "4  Assist scorecard"), ("survey_terrain", "5  Heights & volumes"),
                 ("survey_setbacks", "6  Distance checks"),
                 ("survey_plan", "7  Year-wise plan"), ("survey_compare", "8  Two surveys"),
@@ -734,13 +735,13 @@ class GuidedShell(ttk.Frame):
             b = ttk.Button(self.nav, text=label, style="Nav.TButton", command=lambda n=name: self.show(n))
             b.pack(fill="x", pady=1)
             self.nav_buttons[name] = b
-        ttk.Separator(self.nav).pack(fill="x", pady=8)
+        ttk.Separator(self.nav).pack(fill="x", pady=6)
         ttk.Label(self.nav, text="DRONE SURVEY → KML/KMZ", style="NavHead.TLabel").pack(fill="x", pady=(0, 2))
         for name, label in SURVEY_STEPS:
             b = ttk.Button(self.nav, text=label, style="Nav.TButton", command=lambda n=name: self.show(n))
             b.pack(fill="x", pady=1)
             self.nav_buttons[name] = b
-        ttk.Separator(self.nav).pack(fill="x", pady=8)
+        ttk.Separator(self.nav).pack(fill="x", pady=6)
         b = ttk.Button(self.nav, text="Advanced", style="Nav.TButton", command=lambda: self.show("advanced"))
         b.pack(fill="x")
         self.nav_buttons["advanced"] = b
@@ -757,6 +758,7 @@ class GuidedShell(ttk.Frame):
         from survey.accuracy_ui import SurveyAccuracyPage
         from survey.register_ui import SurveyRegisterPage
         from survey.books_ui import SurveyBooksPage
+        from survey.folder_ui import SurveyFolderPage
         self.pages.update({"survey": SurveyPage(self), "survey_map": SurveyMapPage(self),
                            "survey_export": SurveyExportPage(self), "survey_score": SurveyScorePage(self),
                            "survey_terrain": SurveyTerrainPage(self),
@@ -765,7 +767,8 @@ class GuidedShell(ttk.Frame):
                            "survey_compare": SurveyComparePage(self),
                            "survey_accuracy": SurveyAccuracyPage(self),
                            "survey_register": SurveyRegisterPage(self),
-                           "survey_books": SurveyBooksPage(self)})
+                           "survey_books": SurveyBooksPage(self),
+                           "survey_folder": SurveyFolderPage(self)})
         self.legacy_page = ttk.Frame(self.content, style="Panel.TFrame")
         self.pages["advanced"] = self.legacy_page
         # the persistent bar: the step's one primary action, what runs (stage, elapsed, last update) and Cancel
@@ -787,9 +790,9 @@ class GuidedShell(ttk.Frame):
     def _styles(self):
         st = ttk.Style(self)
         st.configure("Nav.TFrame", background="#eaf1f3")
-        st.configure("Nav.TButton", anchor="w", padding=(12, 4), background="#eaf1f3", font=("Segoe UI", 10))
+        st.configure("Nav.TButton", anchor="w", padding=(12, 3), background="#eaf1f3", font=("Segoe UI", 10))
         st.map("Nav.TButton", background=[("active", "#dce8eb")])
-        st.configure("NavCurrent.TButton", anchor="w", padding=(12, 4), background="#ffffff", foreground="#08746b",
+        st.configure("NavCurrent.TButton", anchor="w", padding=(12, 3), background="#ffffff", foreground="#08746b",
                      font=("Segoe UI Semibold", 10))
         st.configure("NavNote.TLabel", background="#eaf1f3", foreground="#667b83", font=("Segoe UI", 8))
         st.configure("NavHead.TLabel", background="#eaf1f3", foreground="#3d5961", font=("Segoe UI Semibold", 8))
@@ -841,7 +844,7 @@ class GuidedShell(ttk.Frame):
     def _survey_marks(self):
         ss = getattr(self, "survey", None)
         if ss is None or not ss.active:
-            return {k: "" for k, _ in SURVEY_STEPS}
+            return {k: self.pages[k].mark() if k == "survey_folder" else "" for k, _ in SURVEY_STEPS}
         c = ss.project.counts()
         return {"survey": "⚠" if (ss.source_state[0] != "ok" or ss.needs_overviews) else "✓",
                 "survey_map": (f"✎ {c['draft']}" if c["draft"] else "") + (f"  ✓ {c['accepted']}" if c["accepted"] else ""),
@@ -854,7 +857,8 @@ class GuidedShell(ttk.Frame):
                 "survey_compare": "✓" if ss.project.get("compare") else "",
                 "survey_accuracy": self.pages["survey_accuracy"].mark(),
                 "survey_register": self.pages["survey_register"].mark(),
-                "survey_books": self.pages["survey_books"].mark()}
+                "survey_books": self.pages["survey_books"].mark(),
+                "survey_folder": self.pages["survey_folder"].mark()}
 
     def refresh(self):
         if not hasattr(self, "pages"):

@@ -193,10 +193,13 @@ the CSV; `survey/books_ui.py` is the page.
 
 1. The trial with real files goes on. Steps 5, 8 and 10 were run on ten public drone surveys of a beach on 27 December 2026; seven faults were
    found and fixed (`TRIAL_BEACH_20261227.md`). Steps 5 to 8 and 10 were run on a public granite quarry the same day, and its faults fixed
-   (`TRIAL_QUARRY_20261227.md`). Next: a set with ground points, then two surveys of the own lease with a surveyor's list and a few months of
-   books. Steps 9 and 11, and the haul road, backfill and dump of step 7, have still only seen made-up ground.
-2. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
+   (`TRIAL_QUARRY_20261227.md`). Steps 5, 8 and 9 were run on a glacier front with ground points on 28 December (`TRIAL_GLACIER_20261228.md`).
+   Next: two surveys of the own lease with a surveyor's list and a few months of books. Step 11, and the haul road, backfill and dump of
+   step 7, have still only seen made-up ground.
+2. The link to the separate plan maker (*Folder → plans + KML*, `survey/folderplan.py`) has seen a public quarry with made-up yearly figures.
+   Next: the folder of a real lease, with its height map, pillar list and mining scheme.
+3. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some
-other way to compare with. So far it has been checked against made-up terrain of known volume and two public surveys. The comparison
+other way to compare with. So far it has been checked against made-up terrain of known volume and three public surveys. The comparison
 needs two surveys of one site, and the accuracy check a surveyor's list of points on it.

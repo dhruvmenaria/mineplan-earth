@@ -90,7 +90,7 @@ def test_the_window_offers_both_workflows(shell):
     nav = shell.nav_buttons
     assert all(k in nav for k in ("drawing", "checks", "review", "export", "results", "survey", "survey_map",
                                   "survey_export", "survey_score", "survey_terrain", "survey_setbacks",
-                                  "survey_plan", "survey_compare", "survey_accuracy", "survey_register", "survey_books", "advanced"))
+                                  "survey_plan", "survey_compare", "survey_accuracy", "survey_register", "survey_books", "survey_folder", "advanced"))
     shell.show("survey")
     assert shell.primary_btn.cget("text") == "Add survey image…"
     assert shell.app.header_state.get() == "No survey image chosen"
