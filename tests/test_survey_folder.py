@@ -85,7 +85,8 @@ def build_plan_set(scan, out, progress=None):
     if Path(scan.folder, 'slow').exists():
         for i in range(600):
             progress(0.5, 'waiting')
-            Path(scan.folder, 'beat').write_text(str(i))
+            with open(Path(scan.folder, 'beat'), 'ab', buffering=0) as fh:
+                fh.write(b'.')
             time.sleep(0.05)
     if Path(scan.folder, 'bad').exists():
         raise InputError('The pillars are 12 km from the drone survey.')
@@ -103,9 +104,12 @@ def make_plate_kmls(path, out, dtm_path='', names=None):
         raise InputError('no INDEX')
     os.makedirs(out, exist_ok=True)
     k = out + '/S.kml'
-    Path(k).write_text('<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>S</name><Placemark><name>LEASE</name><LineString><coordinates>'
-                       + Path(dtm_path).with_name('line.txt').read_text() + '</coordinates></LineString></Placemark></Document></kml>')
-    return [N(kml=k, items=[('LEASE BOUNDARY', 'OK', 1), ('GRID LINE', 'NOT FOUND', 0)], error='', skipped='', off_m=0.0)]
+    line = Path(dtm_path).with_name('line.txt').read_text()
+    shape = lambda name: f'<Placemark><name>{name}</name><LineString><coordinates>{line} {line.split()[0]}</coordinates></LineString></Placemark>'
+    drawn = shape('7.5M. STATUTORY BARRIER') if Path(dtm_path).with_name('drawn').exists() else ''
+    Path(k).write_text(f'<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>S</name>{shape("LEASE BOUNDARY")}{drawn}</Document></kml>')
+    items = [('LEASE BOUNDARY', 'OK', 1), ('7.5M. STATUTORY BARRIER', 'OK' if drawn else 'NOT FOUND', bool(drawn)), ('GRID LINE', 'NOT FOUND', 0)]
+    return [N(kml=k, items=items, error='', skipped='', off_m=0.0)]
 def make_all_plans(krs):
     return None
 """}
@@ -200,14 +204,22 @@ def test_the_drawn_shapes_take_the_place_of_the_guessed_ones(maker, site):
     (area, x, y, holes), = got["pit"]
     assert area == pytest.approx(true.area, rel=1e-6) and (x, y) == pytest.approx(true.centroid.coords[0], abs=1e-3) and holes == 1 and got["dump"] == 0
     assert [(f["name"], f["width_m"], f["kind"]) for f in got["features"]] == [("EXIST. ROAD", 6.0, "line")]
-    assert r["used"] == ["1 pit(s)", "EXIST. ROAD"] and r["away"] == ["another site"] and r["notes"] == []
+    assert r["used"] == ["1 pit(s)", "EXIST. ROAD"] and r["away"] == ["another site"]
     assert [bool(p["kml"]) for p in r["plans"]] == [True, False] and r["plans"][1]["error"] == "no INDEX" and r["plans"][0]["missing"] == ["GRID LINE"]
+    # the barrier the plan maker did not find is worked out from the lease line; the file it made says so
+    assert [p["barrier"] for p in r["plans"]] == ["added", ""] and "added to 1 of 1 files" in r["notes"][0] and "not read from the drawing" in r["notes"][1] and len(r["notes"]) == 2
+    from survey import barrier, overlay
+    lease, line = (Polygon([t.transform(*c) for c in q["coords"]]) for q in overlay.read_file(r["plans"][0]["kml"])["features"])
+    assert line.exterior.distance(lease.exterior) == pytest.approx(barrier.WIDTH, abs=0.01) and lease.contains(line)
     assert r["summary"].endswith("SUMMARY.docx") and steps == sorted(steps) and steps[-1] > 0.9
     after = SS.folder_state(folder)
     assert {k: v for k, v in after.items() if F.OUTPUT not in str(k)} == before                              # the survey's own files are untouched
     # without leave to use them, the pits are the guessed ones again; the road still goes
     got = json.loads(Path(F.make(folder, shapes, use_drawn=False)["out"], "got.json").read_text())
     assert len(got["pit"]) == 46 and len(got["features"]) == 1
+    (folder / "drawn").write_text("")                                                                       # a drawn one stays, but not without a word:
+    r = F.make(folder)                                                                                      # here it lies on the lease line itself
+    assert r["plans"][0]["barrier"] == "drawn" and len(r["notes"]) == 1 and "as near as 0.0 m" in r["notes"][0]
 
 
 def test_an_old_plan_in_the_folder_goes_first_and_that_is_said(maker, site):
@@ -236,15 +248,21 @@ def test_a_failure_says_why_and_leaves_nothing_behind(maker, site):
 def test_cancel_stops_the_program_and_takes_its_half_files_away(maker, site):
     _ss, folder, _img = site
     (folder / "slow").write_text("")
-    token = cad.CancellationToken()
-    threading.Timer(1.5, token.cancel).start()
-    t = time.monotonic()
+    token, beat, when = cad.CancellationToken(), folder / "beat", []
+
+    def cancel():                                                                                         # once it is at work, however long the start takes
+        until = time.monotonic() + 60
+        while time.monotonic() < until and not (beat.exists() and beat.stat().st_size > 3):
+            time.sleep(0.05)
+        when.append(time.monotonic())
+        token.cancel()
+    threading.Thread(target=cancel, daemon=True).start()
     with pytest.raises(cad.CancelledError):
         F.make(folder, token=token)
-    assert time.monotonic() - t < 15 and list((folder / F.OUTPUT).iterdir()) == []
-    beat = (folder / "beat").read_text()
+    assert time.monotonic() - when[0] < 15 and list((folder / F.OUTPUT).iterdir()) == []
+    size = beat.stat().st_size
     time.sleep(0.5)
-    assert int(beat) > 0 and (folder / "beat").read_text() == beat                                        # really stopped, not only left alone
+    assert size > 3 and beat.stat().st_size == size                                                       # really stopped, not only left alone
 
 
 def test_where_the_plan_maker_is(maker, tmp_path, monkeypatch):
@@ -322,12 +340,26 @@ def test_the_page_from_the_folder_to_a_layer_on_the_photo(maker, site, shell, mo
         _pump(a)
         assert F.typed_values(folder)["lease"] == {"ml_no": "7/2001", "village": "typed in the other window"} and "From the photo: 1 pit(s)" in p.head.cget("text")
         rows = [p.plans.item(q, "values") for q in p.plans.get_children()]
-        assert rows[0][0] == "Surface Plan" and "✓ made; nothing drawn for: GRID LINE" in rows[0][2] and "✗ no INDEX" in rows[1][2]
+        assert rows[0][0] == "Surface Plan" and "✓ made; 7.5 m barrier added; nothing drawn for: GRID LINE" in rows[0][2] and "✗ no INDEX" in rows[1][2]
         assert "Type the EC limit." in p.todo.cget("text") and str(p.after[3].cget("state")) == "disabled" and str(p.after[4].cget("state")) == "normal"
         assert "✓" in shell.nav_buttons["survey_folder"].cget("text")
         p.show_on_photo()
         _pump(a)
         assert shell.current == "survey_map" and [o["name"] for o in shell.survey.overlays()] == ["S.kml"] and shell.survey.overlays()[0]["coverage"]
+        # files made before: the barrier goes into copies, and the page says into which
+        from survey import barrier
+        shell.show("survey_folder")
+        p.barrier_out, old = "", folder / "older.kml"
+        monkeypatch.setattr(filedialog, "askopenfilenames", lambda **k: ())
+        p.add_barrier()
+        assert not a.busy
+        old.write_text(Path(p.result["plans"][0]["kml"]).read_text().split("<Folder>")[0].rstrip() + "</Document></kml>")
+        monkeypatch.setattr(filedialog, "askopenfilenames", lambda **k: (str(old),))
+        text = old.read_text()
+        p.add_barrier()
+        _pump(a)
+        assert "added to 1 of 1 files" in p.barrier_lbl.cget("text") and str(p.barrier_btn.cget("state")) == "normal" and old.read_text() == text
+        assert barrier.NAME in (folder / barrier.COPIES / "older.kml").read_text() and p.barrier_out == str(folder / barrier.COPIES)
         # a folder that lacks the heights cannot be started, and a failure is shown in the maker's own words
         (folder / "DTM.tif").unlink()
         shell.show("survey_folder")
@@ -342,7 +374,10 @@ def test_the_page_from_the_folder_to_a_layer_on_the_photo(maker, site, shell, mo
         _pump(a)
         shell._primary()
         _pump(a)
-        assert "12 km from the drone survey" in shell.boxes["error"][-1][1]
+        before = len(shell.boxes["error"])
+        shell._primary()
+        _pump(a)
+        assert "12 km from the drone survey" in shell.boxes["error"][-1][1] and len(shell.boxes["error"]) == before + 1              # said once
         _resize(a, *a.wm_minsize())
         for name in ("survey_folder", "advanced"):                                                        # the longer menu still fits the smallest window
             b = shell.nav_buttons[name]
@@ -353,6 +388,82 @@ def test_the_page_from_the_folder_to_a_layer_on_the_photo(maker, site, shell, mo
         small = [(str(c.cget("text")), c.winfo_ismapped(), c.winfo_width(), c.winfo_reqwidth()) for c in inside(p._scroll_canvas)      # Tk hides or cuts what
                  if c.winfo_class() in ("TButton", "TCheckbutton") and not (c.winfo_ismapped() and c.winfo_width() >= c.winfo_reqwidth())]   # does not fit
         assert not small, small
+    finally:
+        a.withdraw()
+        a.attributes("-alpha", 1.0)
+        p.folder, p.found, p.result = "", None, None
+
+
+def test_the_page_suggests_and_only_what_is_accepted_is_used(maker, tmp_path, shell, monkeypatch):  # noqa: F811
+    """Folder -> photo with the lease line and the suggested pit -> accept -> plans, and what was judged stays judged."""
+    import numpy as np
+    import rasterio
+    from pyproj import Transformer
+    from survey import roads
+    folder, (x0, y0) = tmp_path / "lease 2", (500000.0, 2800000.0)
+    folder.mkdir()
+    SS.geotiff(folder / "ORTHO.tif", width=800, height=600, transform=rasterio.transform.from_origin(x0, y0, 0.5, 0.5))
+    y, x = np.mgrid[0:300, 0:400] + 0.5
+    side = np.minimum.reduce([x - 120, 240 - x, y - 100, 190 - y])                                         # a pit of 120 x 90 m with steep sides
+    with rasterio.open(folder / "DTM.tif", "w", driver="GTiff", width=400, height=300, count=1, dtype="float32", crs="EPSG:32643",
+                       transform=rasterio.transform.from_origin(x0, y0, 1, 1)) as ds:
+        bund = np.where((abs(y - 225) > 3.5) & (abs(y - 225) < 5), 0.7, 0)                                 # and a road south of it, 8 cells wide, from edge to edge
+        ds.write((300 + 0.01 * x - np.clip(side * 2, 0, 9) + bund).astype("float32"), 1)
+    t = Transformer.from_crs(32643, 4326, always_xy=True)
+    ll = [t.transform(x0 + u, y0 - v) for u, v in ((50, 50), (350, 50), (350, 250), (50, 250))]
+    (folder / "pillars.csv").write_text("name,lat,lon\n" + "\n".join(f"{n},{la:.9f},{lo:.9f}" for n, (lo, la) in zip("ABCD", ll)), encoding="utf-8")
+    (folder / "line.txt").write_text(" ".join(f"{lo:.9f},{la:.9f}" for lo, la in ll), encoding="utf-8")
+    a, p = shell.app, shell.pages["survey_folder"]
+    _show(a)
+    try:
+        shell.show("survey_folder")
+        p.look(str(folder))
+        _pump(a)
+        assert "disabled" in str(p.again_btn.cget("state"))
+        p.open_photo()
+        _pump(a)
+        project = shell.survey.project
+        assert shell.boxes["error"] == []
+        assert [f.name for f in project.features()] == ["Lease boundary", "Pillar A", "Pillar B", "Pillar C", "Pillar D", "Pit 1", "Road 1"]
+        assert "The lease line through 4 pillars was drawn" in a.status.get() and "1 pit and 1 road suggested as drafts" in a.status.get()
+        assert shell.current in ("survey", "survey_map") and shell.boxes["error"] == []
+        shell.show("survey_folder")
+        rows = {p.drafts.item(u, "values")[0]: u for u in p.drafts.get_children()}
+        assert len(rows) == 7 and "Still drafts, so not used: Pit 1, Road 1" in p.drawn_lbl.cget("text") and "Pillar A" not in p.drawn_lbl.cget("text")
+        p.drafts.selection_set([rows["Pit 1"]])
+        p.show_shape()
+        assert shell.current == "survey_map" and shell.pages["survey_map"].selected == rows["Pit 1"]
+        shell.show("survey_folder")
+        p.drafts.selection_set(list(rows.values()))
+        a.update()
+        p.judge("accepted")
+        assert project.counts()["accepted"] == 7 and "EXIST. PIT: 1 (Pit 1)\nEXIST. ROAD: 1 (Road 1)" in p.drawn_lbl.cget("text") and "drafts" not in p.drawn_lbl.cget("text")
+        project.undo()
+        assert project.counts()["draft"] == 7                                                             # one step
+        project.redo()
+        shell._primary()
+        _pump(a)
+        assert "From the photo: 1 pit(s)" in p.head.cget("text")
+        got = json.loads(Path(p.result["out"], "got.json").read_text())
+        assert len(got["pit"]) == 1 and got["pit"][0][0] == pytest.approx(120 * 90, rel=0.05)
+        (way,) = got["features"]                                                                          # the road, as wide as the heights show it
+        assert (way["name"], way["kind"], way["width_m"]) == ("EXIST. ROAD", "line", pytest.approx(8, abs=0.6)) and way["coords"][0][1] == pytest.approx(y0 - 225, abs=2)
+        # opened again: nothing is drawn twice; asked again: the accepted pit is known
+        p.open_photo()
+        _pump(a)
+        assert len(shell.survey.project.features()) == 7
+        shell.show("survey_folder")
+        p.suggest()
+        _pump(a)
+        assert "2 already drawn" in a.status.get() and len(shell.survey.project.features()) == 7 and shell.boxes["error"] == []
+        # heights that are too coarse for roads do not cost the pit
+        project = shell.survey.project
+        project.delete(rows["Pit 1"])
+        monkeypatch.setattr(roads, "COARSEST_M", 0.9)
+        p.suggest()
+        _pump(a)
+        assert "1 pit suggested as drafts" in a.status.get() and "Roads are not suggested here" in a.status.get() and shell.boxes["error"] == []
+        assert [f.name for f in project.features()][-2:] == ["Road 1", "Pit 1"]
     finally:
         a.withdraw()
         a.attributes("-alpha", 1.0)

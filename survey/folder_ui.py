@@ -1,6 +1,6 @@
 """The 'Folder → plans + KML' step: choose the folder of one lease, see what it gives, draw on its photo what stands there today, and
-get the plan drawings, the Google Earth files and a summary. The plans are made by the separate program MinePlan Generator
-(survey/folderplan.py)."""
+get the plan drawings, the Google Earth files and a summary. The lease line comes from the pillar list; pits, dumps and roads are suggested from the heights
+(survey/suggest.py, survey/roads.py), all as drafts to accept. The plans are made by the separate program MinePlan Generator (survey/folderplan.py)."""
 from __future__ import annotations
 
 import tkinter as tk
@@ -9,7 +9,11 @@ from tkinter import filedialog, messagebox, ttk
 
 from guided_ui import Page, open_path
 from ui_layout import FlowRow
+from survey import barrier as B
 from survey import folderplan as F
+from survey import roads as R
+from survey import suggest as G
+from survey.raster import SurveyError
 from survey.ui import _scroll_body
 from survey.yearplan_ui import number
 
@@ -33,7 +37,7 @@ class SurveyFolderPage(Page):
         r = ttk.Frame(b)
         r.pack(anchor="w")
         ttk.Button(r, text="1  Choose the survey folder…", command=self.choose).pack(side="left")
-        self.photo_btn = ttk.Button(r, text="2  Open its photo and draw", command=self.open_photo, state="disabled")
+        self.photo_btn = ttk.Button(r, text="2  Open its photo and suggest", command=self.open_photo, state="disabled")
         self.photo_btn.pack(side="left", padx=6)
         ttk.Button(r, text="Look again", command=self.look_again).pack(side="left")
         ttk.Button(r, text="Where is the plan maker…", command=self.locate).pack(side="left", padx=6)
@@ -44,8 +48,20 @@ class SurveyFolderPage(Page):
         k = ttk.LabelFrame(b, text="What is drawn on the photo", padding=8)
         k.pack(fill="x", pady=(10, 0))
         ttk.Label(k, wraplength=840, style="Muted.TLabel", text=(
-            "The photo is not read by itself. Draw the pits, dumps, roads and buildings that stand there today in Map & review, name them (Pit 1, Dump 2, Office …) "
-            "and accept them. Without them the pits and dumps are guessed from the heights, and that goes wrong on uneven ground.")).pack(anchor="w")
+            "Button 2 draws the lease line from the pillar list, and suggests pits, dumps and roads from the height map. They are drafts: look at each one on the photo, "
+            "correct or delete what is wrong, and accept the rest. A road that is level with the ground beside it is not found: draw it yourself in Map & review, and the "
+            "buildings too, and name them (Road 1, Office …). Only accepted shapes are used.")).pack(anchor="w")
+        self.drafts = self._tree(k, (("name", "From the folder", 170), ("state", "", 90), ("text", "How it was found", 570)), 6, "extended")
+        self.drafts.bind("<Double-1>", lambda _e: self.show_shape())
+        self.drafts.bind("<<TreeviewSelect>>", lambda _e: self._draft_buttons())
+        r = FlowRow(k)
+        r.pack(fill="x", pady=(4, 0))
+        self.draft_btns = [ttk.Button(r, text=t, command=c, state="disabled") for t, c in (
+            ("Show it on the photo", self.show_shape), ("Accept the chosen", lambda: self.judge("accepted")), ("Reject the chosen", lambda: self.judge("rejected")))]
+        self.again_btn = ttk.Button(r, text="Suggest again", command=self.suggest, state="disabled")
+        self.small = tk.BooleanVar(value=False)
+        for w in (*self.draft_btns, self.again_btn, ttk.Checkbutton(r, text="also the small and less clear ones", variable=self.small)):
+            r.add(w)
         self.drawn_lbl = ttk.Label(k, wraplength=840, justify="left")
         self.drawn_lbl.pack(anchor="w", pady=(6, 0))
         r = ttk.Frame(k)
@@ -95,9 +111,23 @@ class SurveyFolderPage(Page):
         self.todo = ttk.Label(b, wraplength=860, justify="left")
         self.todo.pack(anchor="w", pady=(8, 0))
 
+        k = ttk.LabelFrame(b, text="7.5 m barrier for Google Earth files you already have", padding=8)
+        k.pack(fill="x", pady=(12, 0))
+        ttk.Label(k, wraplength=840, style="Muted.TLabel", text=(
+            "Files made above get it by themselves. For older ones choose the KML or KMZ files: where a plan has no barrier, the line is worked out 7.5 m inside its lease "
+            "boundary. Your files stay as they are; those that needed it are written as copies into a new folder beside them.")).pack(anchor="w")
+        r = FlowRow(k)
+        r.pack(fill="x", pady=(4, 0))
+        self.barrier_out = ""
+        r.add(ttk.Button(r, text="Choose KML or KMZ files…", command=self.add_barrier))
+        self.barrier_btn = ttk.Button(r, text="Open the folder with the copies", command=lambda: open_path(self.barrier_out, self), state="disabled")
+        r.add(self.barrier_btn)
+        self.barrier_lbl = ttk.Label(k, wraplength=840, justify="left")
+        self.barrier_lbl.pack(anchor="w", pady=(6, 0))
+
     @staticmethod
-    def _tree(master, cols, height):
-        t = ttk.Treeview(master, columns=[c for c, _t, _w in cols], show="headings", height=height, selectmode="browse")
+    def _tree(master, cols, height, mode="browse"):
+        t = ttk.Treeview(master, columns=[c for c, _t, _w in cols], show="headings", height=height, selectmode=mode)
         for c, text, w in cols:
             t.heading(c, text=text)
             t.column(c, width=w, stretch=c in ("text", "state"))
@@ -107,10 +137,8 @@ class SurveyFolderPage(Page):
     def _error(self, text):
         messagebox.showerror(self.title, str(text), parent=self)
 
-    def _stop(self, status, msg):
-        if status != "cancelled":
-            self._error((msg or status).strip().splitlines()[0])
-        self.refresh()
+    def _stop(self, _status, _msg):
+        self.refresh()                                              # the app itself has said why
 
     def _idle(self):
         return not self.app.busy
@@ -196,8 +224,107 @@ class SurveyFolderPage(Page):
         return True
 
     def open_photo(self):
-        if self._idle() and self.found and self.found["ortho"]:
-            self.shell.open_survey_image(self.found["ortho"])
+        """Open the folder's photo, draw the lease line, and the first time suggest the pits, dumps and roads."""
+        if not (self._idle() and self.found and self.found["ortho"]):
+            return
+        self.shell.open_survey_image(self.found["ortho"])
+        ss = self.ss
+        if not ss.active or Path(ss.info.path) != Path(self.found["ortho"]).resolve():
+            return
+        if ss.georef() is None:
+            self.app.status.set("The photo has no position of its own: give it one here, then come back for the lease line and the suggestions.")
+            return
+        said = ""
+        if self.found["pillar_rows"]:
+            try:
+                said = G.add_lease(ss, self.found["pillar_rows"], self.found["pillar_file"] or "of the folder's papers")
+            except Exception as exc:
+                self._error(exc)
+        if self.found["dtm"] and not ss.project.get("suggested"):
+            self.suggest(said)
+        else:
+            self.app.status.set(said or "The photo is open.")
+            self.shell.refresh()
+
+    # ------------------------------------------------------------------ suggestions
+    def _lease(self):
+        """The lease in longitude and latitude, or None when the folder gives no line."""
+        try:
+            return G.lease_polygon(self.found["pillar_rows"])
+        except Exception:
+            return None
+
+    def suggest(self, said=""):
+        """Outline pits, dumps and roads from the folder's height map and keep them as drafts on the open photo."""
+        ss = self.ss
+        if not (self._idle() and self.found and self.found["dtm"] and ss.active and ss.georef() is not None):
+            return
+        path, lease, small, project = self.found["dtm"], self._lease(), self.small.get(), ss.project.path
+
+        def work(token, log, progress):
+            import numpy as np
+            import shapely
+            from pyproj import Transformer
+            from survey import terrain
+            progress(0.1, "Reading the height map…")
+            dem = terrain.inspect_dem(path, "DSM" if "dsm" in Path(path).name.lower() else "DTM")
+            token.check()
+            area = None
+            if lease is not None:
+                t = Transformer.from_crs(4326, dem.crs_wkt, always_xy=True)
+                area = shapely.transform(lease, lambda c: np.column_stack(t.transform(c[:, 0], c[:, 1])))
+            progress(0.3, "Looking for pits and dumps…")
+            found, info = G.find(dem, area, small=small, check=token.check)
+            progress(0.5, "Looking for roads…")
+            try:
+                roads, more = R.find(dem, area, pits=[q.geom for q in found if q.kind == "pit"], small=small, check=token.check)
+                return dem, found, info, roads, f"{more['left_out']} lines were not clear enough for a road." if more["left_out"] and not roads else ""
+            except SurveyError as exc:                                              # the pits and dumps are good without them
+                return dem, found, info, None, str(exc)
+
+        def done(res):
+            dem, found, info, roads, more = res
+            if not (ss.active and ss.project.path == project):
+                return
+            n = G.add_found(ss, found, dem, roads)
+            got = [f"{n[k]} {k}{'' if n[k] == 1 else 's'}" for k in ("pit", "dump", "road") if n.get(k)]
+            got = " and ".join(t for t in (", ".join(got[:-1]), *got[-1:]) if t)
+            text = " ".join(t for t in (
+                said, f"{got} suggested as drafts: check them on the photo." if got else "Nothing new was found in the heights.",
+                f"{n['there']} already drawn." if n["there"] else "", f"{n['outside']} not on this photo." if n["outside"] else "",
+                f"{info['left_out']} small ones left out." if info["left_out"] else "", more) if t)
+            self.shell.show("survey" if ss.pixels_available and ss.needs_overviews else "survey_map")
+            self.app.status.set(text)
+        self.app._run(work, done, on_stop=self._stop)
+
+    def _from_folder(self):
+        return [f for f in self.ss.project.features() if f.origin.startswith((G.ORIGIN, G.PILLARS))] if self.ss.active else []
+
+    def show_shape(self):
+        s = self.drafts.selection()
+        if s and self.ss.active:
+            self.shell.show("survey_map")
+            mp = self.shell.pages["survey_map"]
+            mp.select(s[0])
+            mp.zoom_to()
+
+    def judge(self, status):
+        """Accept or reject every chosen shape, as one step that can be undone."""
+        if not (self._idle() and self.ss.active):
+            return
+        p = self.ss.project
+        try:
+            with p.group(f"mark {len(self.drafts.selection())} shapes {status}"):
+                for uid in self.drafts.selection():
+                    if p.feature(uid).status != status:
+                        p.set_status(uid, status)
+        except Exception as exc:
+            self._error(exc)
+        self.shell.refresh()
+
+    def _draft_buttons(self):
+        for w in self.draft_btns:
+            w.configure(state="normal" if self.drafts.selection() else "disabled")
 
     # ------------------------------------------------------------------ making
     def _shapes(self):
@@ -224,6 +351,22 @@ class SurveyFolderPage(Page):
             self.app.status.set(f"{len(res['plans'])} plans and {made} Google Earth files are in {res['out']}")
             self.shell.refresh()
         self.app._run(lambda token, log, progress: F.make(folder, shapes, use, token, progress, log), done, on_stop=self._stop)
+
+    def add_barrier(self):
+        """The 7.5 m barrier for files that were made before: copies, never the files themselves."""
+        if not self._idle():
+            return
+        paths = filedialog.askopenfilenames(parent=self, title="Google Earth files that may lack the 7.5 m barrier", filetypes=[("Google Earth files", "*.kml *.kmz")])
+        if not paths:
+            return
+        out = B.new_folder(paths)
+
+        def done(rows):
+            self.barrier_out = str(out) if any(r["out"] for r in rows) else ""
+            self.barrier_btn.configure(state="normal" if self.barrier_out else "disabled")
+            self.barrier_lbl.configure(text="\n".join([*B.in_words(rows), *([f"The copies are in {out}. DRAFT: a Qualified Person must check the line."] if self.barrier_out else [])]))
+            self.app.status.set("The barrier was added to the copies." if self.barrier_out else "No file was written, see below the buttons.")
+        self.app._run(lambda token, log, progress: B.add_to_files(paths, out, token, progress), done, on_stop=self._stop)
 
     # ------------------------------------------------------------------ what was made
     def _chosen(self):
@@ -305,8 +448,18 @@ class SurveyFolderPage(Page):
         for q in shapes:
             rows.setdefault(q["row"], []).append(q["name"] or "no name")
         few = lambda names: ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        mine = self._from_folder()
+        chosen = self.drafts.selection()
+        self.drafts.delete(*self.drafts.get_children())
+        for q in mine:
+            self.drafts.insert("", "end", iid=q.uid, values=(q.name, q.status, q.note))
+        self.drafts.selection_set([u for u in chosen if self.drafts.exists(u)])
+        self._draft_buttons()
+        self.again_btn.configure(state="normal" if f and f["dtm"] and self.ss.active and self.ss.georef() is not None else "disabled")
+        wait = [q.name for q in mine if q.status == "draft" and q.origin.startswith(G.ORIGIN)]
         self.drawn_lbl.configure(text="\n".join(
-            [f"{row}: {len(names)} ({few(names)})" for row, names in sorted(rows.items())]
+            ([f"⚠ Still drafts, so not used: {few(wait)}"] if wait else [])
+            + [f"{row}: {len(names)} ({few(names)})" for row, names in sorted(rows.items())]
             + ([f"Not used, because the name or category does not say what it is today: {few(left)}"] if left else [])
             or ["Nothing is drawn and accepted on an open photo yet."]))
         self._refresh_result()
@@ -323,7 +476,7 @@ class SurveyFolderPage(Page):
             return
         for i, p in enumerate(r["plans"]):
             state = (f"✗ {p['error'] or 'not made'}" if not p["kml"] else
-                     "✓ made" + (f"; nothing drawn for: {', '.join(p['missing'])}" if p["missing"] else ""))
+                     "✓ made" + ("; 7.5 m barrier added" if p.get("barrier") == "added" else "") + (f"; nothing drawn for: {', '.join(p['missing'])}" if p["missing"] else ""))
             self.plans.insert("", "end", iid=str(i), values=(p["title"].title(), p["legends"], state))
         bad = [p for p in r["plans"] if not p["kml"]]
         self.head.configure(bg="#fff4e5" if bad or r["notes"] else "#eef5f6", fg="#7a3d00" if bad or r["notes"] else "#18333b", text="\n".join([

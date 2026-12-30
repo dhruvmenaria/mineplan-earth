@@ -46,8 +46,10 @@ def check(job, progress):
     scan = scan_folder(job["folder"])
     needs, facts = check_folder(scan, progress=lambda f, m: progress(0.2 + 0.8 * f, m))
     rows = facts.pillars.rows if facts.pillars else []
+    from core.georef import make_pillars
+    pillars = [{"name": str(p.name), "lat": p.lat, "lon": p.lon} for p in make_pillars(rows)[0]] if len(rows) >= 3 else []
     return {"needs": [_need(n) for n in needs], "ortho": scan.ortho, "orthos": list(scan.orthos), "dtm": scan.dtm, "drawing": scan.drawing,
-            "notes": list(scan.notes), "pillars": len(rows), "version": getattr(core, "__version__", "")}
+            "notes": list(scan.notes), "pillars": len(rows), "pillar_rows": pillars, "pillar_file": os.path.basename(getattr(scan, "pillar_file", "") or ""), "version": getattr(core, "__version__", "")}
 
 
 def _place(shapes, rows):

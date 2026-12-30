@@ -46,6 +46,10 @@ def made_by(f):
         return "Assist (" + " ".join(o.split()[1:]) + "), reviewed"
     if o.startswith("import:"):
         return "imported from " + o[len("import:"):].rsplit(" ", 1)[0] + ", reviewed"
+    if o.startswith("suggest:"):
+        return "suggested from the heights in " + o[len("suggest:"):] + ", reviewed"
+    if o.startswith("pillars:"):
+        return "from the pillar list " + o[len("pillars:"):] + ", reviewed"
     return "drawn by the reviewer"
 
 

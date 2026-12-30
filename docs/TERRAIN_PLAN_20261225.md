@@ -198,6 +198,20 @@ the CSV; `survey/books_ui.py` is the page.
    step 7, have still only seen made-up ground.
 2. The link to the separate plan maker (*Folder → plans + KML*, `survey/folderplan.py`) has seen a public quarry with made-up yearly figures.
    Next: the folder of a real lease, with its height map, pillar list and mining scheme.
+   Pits and dumps are suggested from the heights (`survey/suggest.py`), as drafts. On that quarry: one pit and seven dumps, which follow the rim and
+   the heaps on the photo. On 40 random made-up sites 134 of 136 pits and dumps were found, the outlines agreeing by 98 % (pits) and 95 % (dumps) in the
+   middle case; the two others end level with the ground on one side. Nothing was suggested on made-up hills up to 20 m without workings. On a beach and
+   a glacier it names woods, dunes and ice walls: it is made for mines. It has not seen a mine in Rajasthan.
+   Roads are suggested too (`survey/roads.py`, 30 December): centre line and level width, from the heights only. Its weights were fitted to 22 roads (5.3 km)
+   traced by eye on the photo of the same quarry, so this is no independent proof: 78 % (north half) and 85 % (south half) of them came out within 5 m; of the
+   suggested length 60 % lay on such a road, 6 to 11 % on a faint track, and a third on neither (edges of yards and fields, banks). With heights every 0.7 m
+   and 1 m it did about as well. On made-up roads with a small bund the line is right within 3 m and the width within 0.6 m; a road flush with the ground is not
+   found. No road was suggested on made-up ground without one, nor on 98 ha of the beach and 115 ha of the glacier. Next: a second site with roads.
+   Buildings are still drawn by hand.
+   Google Earth files made straight from old drawings often lack the 7.5 m barrier; `survey/barrier.py` works it out from the lease line in the file.
+   Tried on 133 files of nine sets on 30 December: 73 got it, 7.50 m inside everywhere. Where the same drawing has one on another plate the two
+   agree within 1 m, but for one drawing: there the coordinates of one pillar lie 5 m off the drawn lease line, which the barrier check brought to
+   light. The rule behind the 7.5 m is still to be named.
 3. GeoPackage exchange with the outside tool, once its layer definitions can be read from its code.
 
 Needs real data before it is trusted: a DSM/DTM of one lease with its height reference, and a volume measured some

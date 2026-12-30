@@ -9,7 +9,7 @@ One Tk desktop app (`app.py`, Python 3.13 in `.venv`), all on branch `main`:
 * **Drawings:** CAD drawing to reviewed KML/KMZ. The engine is in `ibm_engine/`, the older tools are under Advanced.
 * **Drone survey:** `survey/`. Photo viewer, positioning, drawing and assisted drawing, KML/KMZ/DXF export.
 * **Mine planning:** also `survey/`. Heights and volumes, distance checks, year-wise plan, sheets and report, two surveys compared, accuracy check, quantity register, weighbridge check.
-* **Folder → plans + KML:** `survey/folderplan.py` starts MinePlan Generator, a separate private program in its own folder with its own Python. It has no licence and this repository is public: copy none of its code here. The tests use a small stand-in; set `MINEPLAN_GENERATOR` to its folder to run the one that uses the real program.
+* **Folder → plans + KML:** `survey/folderplan.py` starts MinePlan Generator, a separate private program in its own folder with its own Python. It has no licence and this repository is public: copy none of its code here. The tests use a small stand-in; set `MINEPLAN_GENERATOR` to its folder to run the one that uses the real program. The lease line and the suggested pits and dumps are drafts made by `survey/suggest.py`, the suggested roads come from `survey/roads.py`. `survey/barrier.py` adds the 7.5 m barrier to Google Earth files that lack it.
 
 Automatic proposals (M3 in `docs/ORTHOMOSAIC_ROADMAP.md`) are not built.
 

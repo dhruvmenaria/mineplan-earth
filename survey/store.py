@@ -251,6 +251,17 @@ class Project:
         self.con.execute("INSERT INTO history(uid, action, at, detail) VALUES(?, ?, ?, ?)",
                          (uid, action, _now(), json.dumps(detail)))
 
+    def mark(self, key, value):
+        """Keep one small fact about the project, with its time in the history."""
+        with self._tx():
+            self._set(key, value)
+            self._log(None, key, value)
+
+    def untouched(self, uid):
+        """Whether nobody has changed or judged this shape since it was made."""
+        row = self.con.execute("SELECT revision, status FROM features WHERE uid=?", (uid,)).fetchone()
+        return bool(row) and row[0] == 1 and row[1] == "draft"
+
     @property
     def folder(self):
         return self.path.parent
@@ -476,6 +487,8 @@ class Project:
         f = self.feature(uid)
         if on and f.kind != "polygon":
             raise SurveyError("Only a polygon can be a reference outline (Assist proposes polygons).")
+        if on and f.origin.startswith("suggest:"):
+            raise SurveyError("This outline was suggested from the heights, so it is no reference. Draw the reference by hand with the Polygon tool.")
         if on and f.origin.startswith("proposal:"):
             raise SurveyError("This polygon came from an Assist proposal, so it cannot be a reference: Assist would be "
                               "scored against its own output. Draw the reference by hand with the Polygon tool (or "

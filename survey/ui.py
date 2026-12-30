@@ -2211,7 +2211,7 @@ class SurveyMapPage(Page):
         self.btn_delete.configure(state=st(f))
         self.btn_zoom.configure(state=st(f))
         self.btn_edit.configure(state=st(f and not self.view.editing))
-        self.ref_chk.configure(state=st(f and f.kind == "polygon" and not f.origin.startswith("proposal:")))
+        self.ref_chk.configure(state=st(f and f.kind == "polygon" and not f.origin.startswith(("proposal:", "suggest:"))))
         proj = self.ss.project if self.ss.active else None
         u, r = (proj.can_undo(), proj.can_redo()) if proj else (None, None)
         self.undo_btn.configure(state=st(u and not self.view.editing))

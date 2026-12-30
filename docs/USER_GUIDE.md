@@ -202,7 +202,17 @@ The first line of the second group, **Folder → plans + KML**, makes a whole se
    | Old plan | if there is one | DXF or DWG |
 
 2. **Choose the survey folder…** The table says what was found, what the tool makes itself and what is missing. Your files are only read.
-3. **Open its photo and draw.** The photo is not read by itself. On *Map & review* draw the pits, dumps, roads and buildings that stand there today, name them and accept them. The page then lists which of them go on the plans, and as what:
+3. **Open its photo and suggest.** The app opens the photo, draws the lease line and the pillars from the pillar list, and suggests pits, dumps and roads from the height map (up to half a minute). All of them are **drafts**.
+   * Click a line in the list and press **Show it on the photo**. If the outline is right, press **Accept the chosen**. If not, correct it in *Map & review* (**Edit shape**) or press **Reject the chosen**. Several lines can be chosen at once with Ctrl or Shift. Undo works.
+   * A suggestion says how deep or high it is and how much of its edge is steep. The heights cannot tell waste from a mineral stack, a crusher's ramp or a natural mound: rename it (*Stack 1*) or delete it.
+   * Where a pit or dump ends level with the ground on one side, as in a quarry open to a hillside, the outline comes out too small or is missed. Draw it yourself. A pit filled to the old level is not seen. On steep hills and in woods look twice.
+   * Very small pieces are only counted. Tick **also the small and less clear ones** and press **Suggest again** to get them. What you accepted, corrected or rejected stays as it is.
+   * A road is suggested as a line along its middle, with the width that is level across. Drains and bunds are not in that width: correct it in *Distance checks*. Only roads in the lease and up to 50 m around it are suggested.
+   * Look at every suggested road. The edge of a yard or a field, a bank or a heap's foot can look like one: on the quarry it was tried on, about one third of the suggested length was no road, and about one fifth of the real roads was missing. A road that is level with the ground beside it, without a bank or bund, is not found: draw it yourself. Level benches in a pit are left out; a ramp is kept.
+   * Roads need a height map with a cell of 1 m or finer. If yours is coarser, the page says so and suggests only pits and dumps.
+   * Buildings, ponds and power lines are not suggested. Draw them in *Map & review*, name them and accept them.
+
+   The page then lists which accepted shapes go on the plans, and as what:
    * by the name: *Pit*, *Quarry*, *Dump*, *OB*, *Road*, *Office*, *Crusher*, *Shed*, *Temple*, *Nala*, *Well*, *Wall*, *Electric line*, and so on;
    * otherwise by the category (excavated ground, road, structure, water, stockpile, vegetation).
    * Names with *limit*, *lease*, *boundary*, *proposed*, *planned* or *year* are left out: they are not what stands there today. What is left out is listed.
@@ -212,10 +222,23 @@ The first line of the second group, **Folder → plans + KML**, makes a whole se
 
 Good to know:
 
-* Without drawn pits and dumps the plan maker guesses them from the heights. On one large quarry it guessed 46 pits and 63 dumps where there is one pit. So draw them.
+* Without accepted pits and dumps the plan maker guesses them itself. On one large quarry it guessed 46 pits and 63 dumps where there is one pit. So accept or draw them first.
 * When the folder holds an old plan drawing, the pits, dumps and roads come from that plan and not from the photo. The page says so.
 * *Nothing drawn for* beside a plan names the lines of its index that were not found. Look at them before the plan is used.
 * Everything made here is a DRAFT. A Qualified Person must check it.
+
+### The 7.5 m barrier in files you already have
+
+Google Earth files that the plan maker makes straight from an old drawing often lack the 7.5 m barrier, because the line lies on a layer that does not say what it is. At the bottom of the same page:
+
+1. Press **Choose KML or KMZ files…** and choose one or many files of one folder.
+2. Every plan in every file is looked at. Where the barrier is missing, it is worked out 7.5 m inside the `LEASE BOUNDARY` of that file.
+3. The files that needed it are written as copies into a new folder, `7.5 m barrier`, beside them. Your files stay as they are.
+
+* A barrier that is there is never changed or doubled. If it comes nearer than 6.5 m to the lease line, the page says so. Then either that line is wrong, or the coordinates of a pillar do not agree with the lease line on the drawing: check both.
+* The added line says in Google Earth that it was worked out and not read from the drawing. The width of 7.5 m is the one the plans name; the Qualified Person confirms it.
+* No line is made where the file has no closed lease boundary, more than one, or a lease too narrow for it. The reason is shown.
+* Files made with **Make the plans and KML files** are checked in the same way by themselves.
 
 ## What the figures do not mean
 

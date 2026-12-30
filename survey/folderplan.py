@@ -3,7 +3,8 @@
 That program is not part of this one and none of its code is here. It lies in a folder of its own with its own Python; it is
 started as a process (survey/folderplan_run.py), told what to do in a small file, and answers line by line. What this program
 adds is what the other cannot know: the pits, dumps, roads and buildings a person drew on the photo and accepted. Without
-them it guesses the pits and dumps from the heights alone.
+them it guesses the pits and dumps from the heights alone. Where a Google Earth file it made lacks the 7.5 m barrier, that line is worked out from the
+lease line in the same file and added here (survey/barrier.py).
 
 Nothing here is read from the photo by itself, and no figure is invented: what the folder does not give is named."""
 from __future__ import annotations
@@ -119,7 +120,8 @@ def drawn(ss, road_width=None):
         said = kinds.get(f.uid) or {}
         row = "" if said.get("kind") == LEASE else row_of(f.name, f.category, f.kind)
         if not row:
-            left.append(f.name or f.kind)
+            if not f.origin.startswith("pillars:"):           # the lease line and the pillars come from the folder itself
+                left.append(f.name or f.kind)
             continue
         ll = g.to_lonlat(f.geometry())
         width = (said.get("width_m") or road_width) if row == "EXIST. ROAD" and f.kind == "line" else None
@@ -278,15 +280,33 @@ def check(folder, token=None, progress=None, log=None):
 
 def make(folder, shapes=(), use_drawn=True, token=None, progress=None, log=None):
     """Plans, Google Earth files and the summary of one folder, in a new folder below '<folder>/MinePlan Output'. When it is cancelled or fails, that new
-    folder is taken away again; the files of the survey are never changed."""
+    folder is taken away again; the files of the survey are never changed. Each plan of the answer says under 'barrier' whether its 7.5 m barrier was
+    'drawn', 'added' here, or '' (neither)."""
     name = time.strftime("%Y-%m-%d_%H%M%S")
     base = next(p for p in (Path(folder) / OUTPUT / (name + (f"_{i}" if i else "")) for i in range(1000)) if not p.exists())
     base.mkdir(parents=True)
     try:
-        return run({"do": "make", "folder": str(folder), "out": str(base), "shapes": list(shapes), "use_drawn": bool(use_drawn)}, token, progress, log)
+        res = run({"do": "make", "folder": str(folder), "out": str(base), "shapes": list(shapes), "use_drawn": bool(use_drawn)}, token, progress, log)
+        _barriers(res, base, token)
+        return res
     except BaseException:
         shutil.rmtree(base, ignore_errors=True)
         raise
+
+
+def _barriers(res, base, token):
+    """Put the 7.5 m barrier into the new Google Earth files that lack it, also those with several plans, and say so in the answer."""
+    from survey import barrier as B
+    rows = B.add_to_files(sorted((base / "KML").glob("*.kml")), token=token)
+    by = {Path(r["file"]).resolve(): r for r in rows}
+    for p in res["plans"]:
+        r = by.get(Path(p["kml"]).resolve()) if p["kml"] else None
+        p["barrier"] = "" if r is None else "added" if r["added"] else "drawn" if r["there"] else ""
+        if p["barrier"] == "added":
+            p["missing"] = [n for n in p["missing"] if not B.is_barrier(n)]
+    res["notes"] = [*res["notes"], *B.in_words(rows, had_too=False)]
+    if any(r["added"] for r in rows):
+        res["notes"].append("The added barrier was not read from the drawing. Look whether the DXF plan shows it too, and draw it there if not.")
 
 
 if __name__ == "__main__":
